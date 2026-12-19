@@ -40,7 +40,13 @@ variable "gateway_models" {
 }
 
 variable "anthropic_secret_name" {
-  description = "Databricks secret reference for the Anthropic API key (scope/key)."
+  description = "Unity Catalog secret reference for the Anthropic API key, in the form secrets/<catalog>.<schema>.<name>."
   type        = string
-  default     = "claude-api/anthropic_api_key"
+  default     = "secrets/dbx_dev.default.anthropic_api_key"
+}
+
+variable "create_smoke_test_directory" {
+  description = "Create the empty smoke-test folder. Off by default so CI only manages the AI gateway resources."
+  type        = bool
+  default     = false
 }

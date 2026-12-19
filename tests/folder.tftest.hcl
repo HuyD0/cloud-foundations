@@ -14,8 +14,12 @@ mock_provider "databricks" {
 run "default_name_includes_user_name" {
   command = plan
 
+  variables {
+    create_smoke_test_directory = true
+  }
+
   assert {
-    condition     = databricks_directory.tf_smoke_test.path == "/terraform-local-test-jane_doe"
+    condition     = databricks_directory.tf_smoke_test[0].path == "/terraform-local-test-jane_doe"
     error_message = "Default folder should be /terraform-local-test-<lower-case user name>."
   }
 }
@@ -24,11 +28,12 @@ run "custom_name_is_used" {
   command = plan
 
   variables {
-    directory_name = "my-terraform-test"
+    create_smoke_test_directory = true
+    directory_name              = "my-terraform-test"
   }
 
   assert {
-    condition     = databricks_directory.tf_smoke_test.path == "/my-terraform-test"
+    condition     = databricks_directory.tf_smoke_test[0].path == "/my-terraform-test"
     error_message = "A custom directory_name should be used as the folder name."
   }
 }

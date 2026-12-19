@@ -2,8 +2,10 @@ name: terraform
 
 on:
   pull_request:
+    paths-ignore: ["bootstrap/**"]
   push:
     branches: [main]
+    paths-ignore: ["bootstrap/**"]
   workflow_dispatch:
 
 permissions:
