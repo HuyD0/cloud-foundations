@@ -9,8 +9,10 @@ locals {
 }
 
 # Create a small, empty directory at the root of the Databricks workspace.
+# Off by default (CI does not need it). Set create_smoke_test_directory = true to use it.
 resource "databricks_directory" "tf_smoke_test" {
-  path = "/${local.directory_name}"
+  count = var.create_smoke_test_directory ? 1 : 0
+  path  = "/${local.directory_name}"
 }
 
 # Optional example: grant the signed-in user CAN_MANAGE on this folder.

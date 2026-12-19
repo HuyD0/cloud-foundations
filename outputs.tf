@@ -1,6 +1,6 @@
 output "created_directory_path" {
   description = "Full workspace path of the test folder managed by Terraform."
-  value       = databricks_directory.tf_smoke_test.path
+  value       = try(databricks_directory.tf_smoke_test[0].path, null)
 }
 
 output "workspace_url" {

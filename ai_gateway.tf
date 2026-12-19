@@ -12,7 +12,7 @@ resource "databricks_ai_gateway_model_provider_service" "anthropic_direct" {
       direct = {
         api_key = {
           secret_reference = {
-            name = var.anthropic_secret_name
+            name = var.anthropic_secret_name # UC secret reference: secrets/<catalog>.<schema>.<name>
           }
         }
       }
