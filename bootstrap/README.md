@@ -22,3 +22,7 @@ Sign in to Azure (`az login`) and to the account profile (`databricks auth login
 ## Rebuilding from zero
 
 The storage account must exist before the state can be stored in it. On an empty subscription, run the first apply with the backend block removed (local state), then restore the backend and migrate the state.
+
+## Claude Workload Identity Federation (disabled)
+
+`claude-wif.tf.example` documents an unmanaged Claude WIF test: the audience app, a test Databricks service principal and federation policy, and a Container Apps environment. Those resources exist but aren't managed by Terraform. The iOS app doesn't use them; it calls Claude directly. Rename the file to `claude-wif.tf` only if a backend is built and these should be managed.
