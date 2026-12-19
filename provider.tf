@@ -1,7 +1,6 @@
-# Local runs sign in with the Databricks CLI profile named by var.databricks_profile
-# (create it with 'databricks auth login', see README.md step 3).
-# CI sets TF_VAR_databricks_profile="" so the provider uses the environment instead:
-#   DATABRICKS_AUTH_TYPE=github-oidc, DATABRICKS_HOST, DATABRICKS_CLIENT_ID
+# Local runs sign in with your Azure CLI login ('az login'); your Entra account has
+# access to the workspace. CI overrides auth_type to github-oidc (TF_VAR_databricks_auth_type).
 provider "databricks" {
-  profile = var.databricks_profile == "" ? null : var.databricks_profile
+  host      = var.databricks_host
+  auth_type = var.databricks_auth_type
 }

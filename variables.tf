@@ -1,7 +1,13 @@
-variable "databricks_profile" {
-  description = "Name of the Databricks CLI profile to sign in with, as created by 'databricks auth login --profile'."
+variable "databricks_host" {
+  description = "Databricks workspace URL (dev workspace)."
   type        = string
-  default     = "sample-dbx-tf"
+  default     = "https://adb-7405609799238491.11.azuredatabricks.net"
+}
+
+variable "databricks_auth_type" {
+  description = "Databricks provider auth: azure-cli for local runs, github-oidc in CI."
+  type        = string
+  default     = "azure-cli"
 }
 
 variable "directory_name" {
