@@ -1,0 +1,48 @@
+# DISABLED: Claude Workload Identity Federation test setup. Rename to claude-wif.tf to
+# have Terraform manage it. Until then these resources exist in Azure/Databricks but are
+# NOT managed by any config (created by hand during the test, 2026-12-19).
+#
+# Purpose: let an Azure workload (managed identity claude-inference-mi) call Claude and
+# Databricks without a stored key. The iOS BotLane app does NOT use this; it calls Claude
+# directly. Revisit only if a server-side backend is built.
+#
+# Verified in the test:
+#   - Entra token for api://<audience app> has iss=https://login.microsoftonline.com/<tenant>/v2.0,
+#     sub=oid=managed identity object ID, aud=<audience app client ID>, ver=2.0.
+#   - Databricks token exchange (accounts endpoint) returned 200 for the test service principal.
+# NOT verified: the Claude token exchange (POST /v1/oauth/token). The Console rule must use the
+# audience app's client ID as its audience. Set that in the Console (manual; no Terraform provider).
+#
+# Resource IDs (test):
+#   audience app client ID   348c9337-6d39-4761-9b4c-c5e1ae88d589
+#   managed identity         claude-inference-mi, principal 200fa481-3746-46b4-b223-7c4ef34a52f2
+#   test service principal   sp-claude-mi-test (ID 148573290748642, app ID 71252ca0-be6e-4394-b4d2-03e4fab3e5e5)
+#   Container Apps env       cae-claude-test (no apps)
+
+# resource "azuread_application" "claude_api_audience" {
+#   display_name     = "claude-api-audience"
+#   sign_in_audience = "AzureADMyOrg"
+#   identifier_uris  = ["api://348c9337-6d39-4761-9b4c-c5e1ae88d589"]
+#   api {
+#     requested_access_token_version = 2
+#   }
+# }
+#
+# resource "azuread_service_principal" "claude_api_audience" {
+#   client_id = azuread_application.claude_api_audience.client_id
+# }
+#
+# resource "databricks_service_principal" "claude_mi_test" {
+#   provider     = databricks.account
+#   display_name = "sp-claude-mi-test"
+# }
+#
+# resource "databricks_service_principal_federation_policy" "claude_mi_test" {
+#   provider             = databricks.account
+#   service_principal_id = databricks_service_principal.claude_mi_test.id
+#   oidc_policy = {
+#     issuer    = "https://sts.windows.net/7f6a2cf9-5e4e-46ae-95d4-74016c1df1a6/"
+#     audiences = ["2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"]
+#     subject   = "200fa481-3746-46b4-b223-7c4ef34a52f2"
+#   }
+# }
