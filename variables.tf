@@ -1,7 +1,13 @@
-variable "databricks_profile" {
-  description = "Name of the Databricks CLI profile to sign in with, as created by 'databricks auth login --profile'."
+variable "databricks_host" {
+  description = "Databricks workspace URL (dev workspace)."
   type        = string
-  default     = "sample-dbx-tf"
+  default     = "https://adb-7405609799238491.11.azuredatabricks.net"
+}
+
+variable "databricks_auth_type" {
+  description = "Databricks provider auth: azure-cli for local runs, github-oidc in CI."
+  type        = string
+  default     = "azure-cli"
 }
 
 variable "directory_name" {
@@ -13,4 +19,28 @@ variable "directory_name" {
     condition     = var.directory_name == null || (can(regex("^[A-Za-z0-9._-]+$", var.directory_name)) && !contains([".", ".."], coalesce(var.directory_name, ".")))
     error_message = "directory_name must be a single folder name using only letters, numbers, '.', '_' and '-' (no spaces or slashes), and must not be '.' or '..'."
   }
+}
+
+variable "gateway_catalog" {
+  description = "Unity Catalog catalog that holds the AI gateway resources."
+  type        = string
+  default     = "dbx_dev"
+}
+
+variable "gateway_schema" {
+  description = "Unity Catalog schema that holds the AI gateway resources."
+  type        = string
+  default     = "default"
+}
+
+variable "gateway_models" {
+  description = "Anthropic models the provider service may route to."
+  type        = list(string)
+  default     = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+}
+
+variable "anthropic_secret_name" {
+  description = "Databricks secret reference for the Anthropic API key (scope/key)."
+  type        = string
+  default     = "claude-api/anthropic_api_key"
 }
