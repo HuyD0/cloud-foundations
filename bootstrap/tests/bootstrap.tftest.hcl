@@ -23,6 +23,9 @@ mock_provider "databricks" {
   mock_resource "databricks_group" {
     defaults = { id = "7" }
   }
+  mock_data "databricks_user" {
+    defaults = { id = "9" }
+  }
 }
 mock_provider "github" {}
 
@@ -99,5 +102,17 @@ run "admins_group" {
   assert {
     condition     = azuread_group.admins.display_name == "sg-platform-dev-admins" && length(azuread_group_member.admin) == 0
     error_message = "The group is named after the platform, and holds only you by default."
+  }
+}
+
+run "a_second_databricks_name_joins_the_group" {
+  command = plan
+  variables {
+    databricks_admins = ["me@example.com"]
+  }
+
+  assert {
+    condition     = keys(databricks_group_member.admin) == ["me@example.com"] && databricks_group_member.admin["me@example.com"].member_id == "9"
+    error_message = "A name listed in databricks_admins must be put in the Databricks group."
   }
 }

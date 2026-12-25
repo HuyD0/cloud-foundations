@@ -26,6 +26,11 @@ management on. That is how Databricks learns who is in the admins group. It can 
 a new member, so wait that long after the first `bootstrap` before the first `./stack.sh up`.
 If `databricks/` still fails with a permission error, run it again a few minutes later.
 
+**If you sign in with a personal Microsoft account,** Databricks may know you under two usernames: your e-mail
+and the name Entra gave you. Entra puts only the second in the group, while `az login` uses the first. In the
+account console, open the group and look at its members. If your e-mail is missing, add it to
+`databricks_admins` in `bootstrap/terraform.tfvars` and run `bootstrap` again.
+
 The first run keeps its state in a local file, because the storage does not exist yet, and then
 moves it to Azure. If that is interrupted, run the same command again.
 

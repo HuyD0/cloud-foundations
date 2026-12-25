@@ -38,3 +38,20 @@ resource "databricks_group" "admins" {
 
   depends_on = [azuread_group_member.me, azuread_group_member.admin]
 }
+
+# Databricks can know one person under two usernames, for example a personal Microsoft account's
+# e-mail and the name Entra gave it. Entra only puts the second in the group. This adds the first.
+data "databricks_user" "admin" {
+  provider = databricks.account
+  for_each = var.databricks_admins
+
+  user_name = each.value
+}
+
+resource "databricks_group_member" "admin" {
+  provider = databricks.account
+  for_each = data.databricks_user.admin
+
+  group_id  = databricks_group.admins.id
+  member_id = each.value.id
+}
