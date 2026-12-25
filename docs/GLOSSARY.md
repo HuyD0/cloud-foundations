@@ -4,6 +4,12 @@
 |---|---|
 | Root (Terraform) | A folder you run `terraform apply` in. It has its own state |
 | State | Terraform's record of what it built. Here it is kept in an Azure storage account |
+| Provider (Terraform) | The plugin that turns Terraform code into calls to one cloud or service |
+| `azurerm`, `azapi` | Two providers for Azure. The first is hand-written and easier to read; the second passes your settings straight to Azure's API, so it can do everything Azure can. [Which one, and why](LEARN.md#3-two-providers-for-one-cloud-azurerm-and-azapi) |
+| Drift | The cloud no longer matches the code. The next plan shows it as a change |
+| Token, claim | A short-lived signed note saying who a caller is, and one fact in it, such as `sub` (who) or `aud` (for whom) |
+| Audience | Who a token is meant for. A receiver refuses tokens addressed to someone else |
+| Express mode | A kind of Container Apps environment that wakes quickly and has fewer features |
 | Remote state | One folder reading another folder's recorded outputs |
 | Managed identity | An identity Azure gives to a resource. It has no password; Azure hands out its tokens only to that resource |
 | Service principal | An identity for a program instead of a person. Entra ID and Databricks each have their own kind |

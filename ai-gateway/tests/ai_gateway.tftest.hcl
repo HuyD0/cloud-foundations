@@ -32,6 +32,11 @@ mock_provider "random" {
   }
 }
 
+override_resource {
+  target = azapi_resource.app
+  values = { output = { hostname = "ca.example.com" } }
+}
+
 override_data {
   target = data.terraform_remote_state.foundation
   values = {
@@ -75,11 +80,11 @@ run "express_and_small" {
     error_message = "The environment must be express, with no log destination."
   }
   assert {
-    condition     = azurerm_container_app.gateway.template[0].min_replicas == 0 && azurerm_container_app.gateway.template[0].max_replicas == 1 && azurerm_container_app.gateway.template[0].container[0].cpu == 0.25 && azurerm_container_app.gateway.template[0].container[0].memory == "0.5Gi"
+    condition     = azapi_resource.app.body.properties.template.scale.maxReplicas == 1 && !can(azapi_resource.app.body.properties.template.scale.minReplicas) && azapi_resource.app.body.properties.template.containers[0].resources == { cpu = 0.25, memory = "0.5Gi" }
     error_message = "One small copy at most, and none while idle."
   }
   assert {
-    condition     = azurerm_container_app.gateway.ingress[0].external_enabled && azurerm_container_app.gateway.ingress[0].target_port == 8080
+    condition     = azapi_resource.app.body.properties.configuration.ingress.external && azapi_resource.app.body.properties.configuration.ingress.targetPort == 8080
     error_message = "The gateway listens on port 8080 and is reachable from outside."
   }
   assert {
@@ -90,7 +95,7 @@ run "express_and_small" {
 
 run "settings_and_no_secrets" {
   assert {
-    condition = toset([for e in azurerm_container_app.gateway.template[0].container[0].env : e.name]) == toset([
+    condition = toset([for e in azapi_resource.app.body.properties.template.containers[0].env : e.name]) == toset([
       "AZURE_CLIENT_ID", "ANTHROPIC_WIF_AUDIENCE", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID",
       "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID", "ANTHROPIC_MODEL", "OPENAI_WIF_AUDIENCE",
       "OPENAI_IDENTITY_PROVIDER_ID", "OPENAI_SERVICE_ACCOUNT_ID", "OPENAI_MODEL", "DATABRICKS_HOST",
@@ -107,7 +112,7 @@ run "settings_and_no_secrets" {
     error_message = "The service must be told where its spend counters are."
   }
   assert {
-    condition     = length(azurerm_container_app.gateway.secret) == 0 && length(azurerm_container_app.gateway.registry) == 0 && azurerm_container_app.gateway.identity[0].type == "UserAssigned"
+    condition     = keys(azapi_resource.app.body.properties.configuration) == ["activeRevisionsMode", "ingress"] && azapi_resource.app.identity[0].type == "UserAssigned"
     error_message = "The real service stores no secret and uses only the foundation's identity."
   }
 }
@@ -135,17 +140,6 @@ run "traces_in_unity_catalog" {
   assert {
     condition     = databricks_service_principal.gateway.application_id == "00000000-0000-4000-8000-000000000021" && databricks_service_principal.gateway.display_name != "ai-gateway-front"
     error_message = "The gateway is the foundation's identity, under a new name."
-  }
-}
-
-run "probe_token_is_a_secret" {
-  command = plan
-  variables {
-    probe_token = "made-up"
-  }
-  assert {
-    condition     = one([for e in azurerm_container_app.gateway.template[0].container[0].env : e.secret_name if e.name == "PROBE_TOKEN"]) == "probe-token"
-    error_message = "The token must reach the test image as a secret, not as a plain setting."
   }
 }
 

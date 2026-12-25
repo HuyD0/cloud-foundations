@@ -50,6 +50,9 @@ the old OpenAI mapping and provider, and delete the old identity and its audienc
    - Workspace: the gateway's one
    - Scope: `workspace:inference` only. The picker takes one scope; choosing a second replaces the first.
    - Token lifetime: 10 minutes
+
+   Check the workspace, the scope and the lifetime before you save: the form starts with the Default workspace,
+   `workspace:developer` and one hour.
 5. Note four IDs: the organization, the workspace, the service account and the rule.
 
 Archiving an issuer, a rule or a service account cannot be undone.
@@ -65,6 +68,9 @@ Archiving an issuer, a rule or a service account cannot be undone.
 4. **Mapping.** Map the provider to that service account:
    - Subject: `identity_object_id`
    - Tenant: `tenant_id`
+   - Permissions: Restricted, with "Model capabilities" set to Request and everything else to None
+
+   The form starts with all permissions and with making a new service account. Change both.
 5. Note two IDs: the identity provider and the service account. The service account's ID is not
    shown on the project's members page; read it from the mapping's edit dialog.
 

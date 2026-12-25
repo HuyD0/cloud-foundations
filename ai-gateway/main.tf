@@ -17,9 +17,6 @@ locals {
 
   resource_group_id = "/subscriptions/${var.subscription_id}/resourceGroups/${local.foundation.resource_group_name}"
 
-  # Whether there is a token is not a secret; the token is.
-  has_probe_token = nonsensitive(var.probe_token != null)
-
   audience = "api://${local.foundation.audience_client_id}"
 
   # Exactly what the service reads. Lab IDs are not secrets, but they stay out of this public repo.
@@ -81,74 +78,63 @@ resource "azapi_resource" "environment" {
   }
 }
 
-resource "azurerm_container_app" "gateway" {
-  name                         = "ca-${local.name}"
-  resource_group_name          = local.foundation.resource_group_name
-  container_app_environment_id = azapi_resource.environment.id
-  revision_mode                = "Single"
-  workload_profile_name        = "Consumption" # the only one express has
-  tags                         = local.tags
+# Also azapi: azurerm always sends traffic, cooldown and polling settings, which express does not keep,
+# so every plan would show a change (seen with 5.16.0). Only what express has is written here.
+resource "azapi_resource" "app" {
+  type      = "Microsoft.App/containerApps@2026-07-01"
+  name      = "ca-${local.name}"
+  parent_id = local.resource_group_id
+  location  = local.settings.location
+  tags      = local.tags
 
   identity {
     type         = "UserAssigned"
     identity_ids = [local.foundation.identity_id]
   }
 
-  ingress {
-    external_enabled = true
-    target_port      = 8080
-    transport        = "http"
+  body = {
+    properties = {
+      environmentId       = azapi_resource.environment.id
+      workloadProfileName = "Consumption" # the only one express has
 
-    traffic_weight {
-      latest_revision = true
-      percentage      = 100
-    }
-  }
-
-  template {
-    min_replicas = 0
-    max_replicas = 1
-
-    container {
-      name   = "gateway"
-      image  = var.image
-      cpu    = 0.25
-      memory = "0.5Gi"
-
-      dynamic "env" {
-        for_each = local.environment
-        content {
-          name  = env.key
-          value = env.value
+      configuration = {
+        activeRevisionsMode = "Single"
+        ingress = {
+          external      = true
+          allowInsecure = false
+          targetPort    = 8080
+          transport     = "Http"
         }
       }
 
-      dynamic "env" {
-        for_each = local.has_probe_token ? ["probe-token"] : []
-        content {
-          name        = "PROBE_TOKEN"
-          secret_name = env.value
+      template = {
+        containers = [{
+          name  = "gateway"
+          image = var.image
+          resources = {
+            cpu    = 0.25
+            memory = "0.5Gi"
+          }
+          env = [for name, value in local.environment : { name = name, value = value }]
+        }]
+
+        scale = {
+          # No minimum: Azure then goes down to none while idle. It drops a written 0 and plans would differ.
+          maxReplicas = 1
+          # Azure adds this rule by itself. Naming it here keeps it from showing up as a change.
+          rules = [{
+            name = "http-scaler"
+            http = { metadata = { concurrentRequests = "10" } }
+          }]
         }
       }
     }
-
-    # Azure adds this rule by itself. Naming it here keeps it from showing up as a change.
-    http_scale_rule {
-      name                = "http-scaler"
-      concurrent_requests = "10"
-    }
   }
 
-  dynamic "secret" {
-    for_each = local.has_probe_token ? ["probe-token"] : []
-    content {
-      name  = secret.value
-      value = var.probe_token
-    }
-  }
+  response_export_values = { hostname = "properties.configuration.ingress.fqdn" }
 
   # The deploy script puts each new build's digest here. Terraform sets it only when the app is made.
   lifecycle {
-    ignore_changes = [template[0].container[0].image]
+    ignore_changes = [body.properties.template.containers[0].image]
   }
 }

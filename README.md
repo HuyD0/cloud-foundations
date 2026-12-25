@@ -20,7 +20,9 @@ An app's own infrastructure stays in that app's repo, under `infra/`.
 New here? Read [how it fits together](docs/ARCHITECTURE.md), then [why it is built this way](docs/DECISIONS.md).
 Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? See [common changes](docs/MAINTAINING.md).
 
-**None of this has been applied yet.**
+Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
+
+Every folder except `gcp/` has been built. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## Build, destroy, rebuild
 
