@@ -75,10 +75,3 @@ variable "spend_tables" {
     error_message = "Table names are 3 to 63 letters and numbers, starting with a letter."
   }
 }
-
-variable "probe_token" {
-  description = "Only for the test image, which refuses calls without it. Leave null for the real service. Set it with TF_VAR_probe_token. Terraform keeps it in the state."
-  type        = string
-  default     = null
-  sensitive   = true
-}

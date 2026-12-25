@@ -1,10 +1,10 @@
 output "hostname" {
   description = "The gateway's public address, without https://. It changes when the app is rebuilt."
-  value       = azurerm_container_app.gateway.ingress[0].fqdn
+  value       = azapi_resource.app.output.hostname
 }
 
 output "app_name" {
-  value = azurerm_container_app.gateway.name
+  value = azapi_resource.app.name
 }
 
 output "environment_name" {

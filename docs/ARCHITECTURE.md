@@ -88,7 +88,11 @@ flowchart LR
   B["bootstrap<br/>(stays)"] --> AZ["azure"] --> DB["databricks"] --> GW["databricks-gateway"]
   B --> FO["foundry"] --> DB
   B --> DB
-  GCP["gcp"]
+  B --> AG["ai-gateway"]
+  AZ --> AG
+  DB --> AG
+  AF["ai-gateway-foundation<br/>(stays)"] --> AG
+  AF -. "looked up by name" .-> GCP["gcp"]
 ```
 
 This is why the order matters, and why `stack.sh` exists: it applies them in order and destroys
@@ -101,6 +105,7 @@ them in reverse. Splitting them buys three things:
 
 ## What to read next
 
+- [`LEARN.md`](LEARN.md): a guided tour of the ideas used here, with things to try.
 - [`../README.md`](../README.md): how to build it, the names, who can do what.
 - [`DECISIONS.md`](DECISIONS.md): why it is built this way, and what has not been proven yet.
 - [`MAINTAINING.md`](MAINTAINING.md): how to make the common changes.

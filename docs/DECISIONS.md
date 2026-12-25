@@ -27,29 +27,18 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | The AI gateway is two folders | Its identity must stay, because the labs' trust is typed in by hand. Everything else can be rebuilt freely | [`ai-gateway-foundation/README.md`](../ai-gateway-foundation/README.md) |
 | One token audience for both labs | Simpler: one registration and one value to type. The cost: a token meant for one lab would also pass the other's rule, for the day it lasts. Both rules still pin the gateway's identity | [`ai-gateway-foundation/main.tf`](../ai-gateway-foundation/main.tf) |
 | An app's experiments live with the app | They are the gateway's, not the platform's, so they are built and destroyed with it | [`ai-gateway/README.md`](../ai-gateway/README.md) |
+| `azurerm` first, `azapi` only when it cannot do the job | `azurerm` is easier to read and has sensible defaults. `azapi` is used for the serverless workspace and for express Container Apps, with the reason beside each | [`LEARN.md`](LEARN.md#3-two-providers-for-one-cloud-azurerm-and-azapi), [Microsoft's comparison](https://learn.microsoft.com/azure/developer/terraform/provider-selection-azurerm-vs-azapi) |
 | Budgets everywhere | A budget only sends e-mail. On Google a script also switches model calls off at the limit. On Foundry the per-minute limits and the budget are the only brakes | |
 
 ## Not proven yet
 
-Nothing has been applied. These were checked against documentation and provider source only:
+Every folder except `gcp/` has been built once. These were checked against documentation and provider source only:
 
-- Signing the gateway in to Foundry with a managed identity. Databricks documents it; its API
-  reference marks it as beta.
-- `foundry_provider` uses the "Azure OpenAI" provider type, whose address format is documented.
-  The "Microsoft Foundry" type would also cover non-OpenAI models, but its address format is not.
-- Whether `gpt_mini` answers Daily Drill's address, `/ai-gateway/mlflow/v1/chat/completions`, with
-  streaming. The docs say the gateway translates it.
-- Whether the four trace tables exist as soon as Terraform makes an experiment. If not, the first
-  `./stack.sh up ai-gateway` fails at the table permissions: run it again.
-- Container Apps express built by Terraform. It was proven with the CLI only, and the azurerm provider
-  sends settings the CLI did not. After the first `./stack.sh up ai-gateway`, run `./stack.sh plan ai-gateway`:
-  it should show no changes. If not, the app moves to azapi like its environment.
 - Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
-- Tagging model services through Terraform.
 - The `gateway` workflow, end to end.
-- `./stack.sh settings save` and `restore` against the real storage.
+- The Google folder, built for real.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.

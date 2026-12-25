@@ -42,6 +42,12 @@ GitHub Actions does not deploy this folder: it never sees that file.
   new after a rebuild; the gateway is given the new IDs by the same `up`. The apps need the new address.
 - **Spend counters.** The service finds them through `SPEND_STORAGE_ACCOUNT` and `SPEND_TABLE`. It signs
   in to the table with its identity; there is no key.
+- **Testing the labs.** The labs trust only the container's identity, so only the container can test them. The
+  test version of the service has routes for that, which stay off until it gets a `PROBE_TOKEN` of at least 32
+  characters. Set it with the Azure CLI, never with Terraform, which would save it in its state.
+  Remove the setting afterwards.
+- **Express does not let go of a secret.** When one was removed from the app, Azure reported success and kept it
+  (seen December 2026), and `plan` did not show it. Overwrite the value with a harmless one, and check.
 - **The shared warehouse** is needed to read traces, not to write them. This folder owns its whole
   permission list.
 
