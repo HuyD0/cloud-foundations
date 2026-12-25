@@ -152,7 +152,8 @@ down() {
   for folder in $reversed; do
     if [ "$folder" = "$KEPT" ] && [ -z "$named" ]; then say "$folder: kept. To remove it: ./stack.sh down $folder"; continue; fi
     say "$folder"
-    for later in $(built_on "$folder"); do
+    # gcp/ looks the kept identity up by name, and could not even be destroyed without it.
+    for later in $(built_on "$folder") $([ "$folder" != "$KEPT" ] || echo gcp); do
       if built "$later"; then fail "$later is built on $folder. Destroy it first: ./stack.sh down $later"; fi
     done
     if ! built "$folder"; then echo "Nothing to destroy."; continue; fi

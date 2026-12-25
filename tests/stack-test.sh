@@ -28,7 +28,7 @@ folder="${1#-chdir=}"; shift
 case "$1" in
   init)    case "$*" in *-reconfigure*-backend-config*) case "$*" in *-lockfile=readonly*) ;; *) echo "unlocked $folder" >>"$LOG" ;; esac ;; esac
            case "$*" in *-migrate-state*) echo "migrate $folder" >>"$LOG" ;; esac ;;
-  state)   [ "$folder" = "$EMPTY" ] || grep -qx "destroy $folder" "$LOG" || printf 'data.x.y\nx.y\n' ;;
+  state)   case " $EMPTY " in *" $folder "*) exit ;; esac; grep -qx "destroy $folder" "$LOG" || printf 'data.x.y\nx.y\n' ;;
   show)    echo "{\"resource_changes\":[{\"address\":\"x.y\",\"change\":{\"actions\":[\"$ACTION\"]}}]}" ;;
   *)       echo "$1 $folder" >>"$LOG"
            [ "$folder" != "$FAIL_ON" ] || exit 1
@@ -57,7 +57,8 @@ check "up includes the optional folders once they have settings" \
 check "down is the reverse and leaves bootstrap and the gateway's identity" \
   "destroy gcp,destroy ai-gateway,destroy databricks-gateway,destroy databricks,destroy foundry,destroy azure" down
 check "the gateway's identity is not removed while the gateway exists" "exit" down ai-gateway-foundation
-EMPTY=ai-gateway check "the gateway's identity is removed only by name" "destroy ai-gateway-foundation" down ai-gateway-foundation
+EMPTY=ai-gateway check "the gateway's identity is not removed while gcp trusts it" "exit" down ai-gateway-foundation
+EMPTY="ai-gateway gcp" check "the gateway's identity is removed only by name" "destroy ai-gateway-foundation" down ai-gateway-foundation
 check "named folders keep the build order" "apply azure,apply databricks" up databricks azure
 check "an unknown folder is refused" "exit" down bootstrap
 check "a folder others are built on is not destroyed first" "exit" down databricks

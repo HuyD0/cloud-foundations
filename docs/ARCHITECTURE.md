@@ -86,8 +86,8 @@ folder reads what an earlier one recorded, through `terraform_remote_state`.
 
 ```mermaid
 flowchart LR
-  B["bootstrap<br/>(stays)"] --> AZ["azure"] --> FO["foundry"] --> DB["databricks"] --> GW["databricks-gateway"]
-  AZ --> DB
+  B["bootstrap<br/>(stays)"] --> AZ["azure"] --> DB["databricks"] --> GW["databricks-gateway"]
+  B --> FO["foundry"] --> DB
   B --> DB
   GCP["gcp"]
 ```

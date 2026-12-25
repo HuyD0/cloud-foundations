@@ -22,7 +22,8 @@ Two things cannot be made by Terraform: your Google account and its billing acco
 
 ```shell
 brew install --cask gcloud-cli
-gcloud auth application-default login     # Google
+gcloud auth application-default login     # Google, for Terraform
+gcloud auth login                         # Google, for the gcloud command below
 az login                                  # Azure: the state and the sign-in link
 gcloud billing accounts list              # the ID for terraform.tfvars
 ```
@@ -41,6 +42,9 @@ terraform apply tfplan
 ```
 
 Or, from the top folder: `./stack.sh up gcp`. State is kept in Azure, so it outlives the Google project.
+
+If `azure_workloads` names an identity, that identity must exist first:
+`./stack.sh up ai-gateway-foundation gcp`.
 
 If Google refuses to create the project, which can happen on a personal account with no
 organization, create one in the console and set `existing_project_id`. The rest works the same.
