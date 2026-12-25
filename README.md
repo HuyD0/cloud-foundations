@@ -1,356 +1,182 @@
-# Databricks Terraform Folder Test
+# Cloud foundations
 
-## Start here
+What my projects share on Azure, Databricks and Google Cloud, all in Terraform. It can be
+destroyed and rebuilt. Each folder has its own state, and each is built from what the ones
+before it recorded, so nothing needs editing after a rebuild.
 
-Follow the numbered steps in order. The first run creates **one empty folder**
-at the root of your Databricks workspace, for example `/terraform-local-test`.
-It does not create a cluster, run code, or create Azure resources.
+| Order | Folder | What it makes | Deployed by |
+|---|---|---|---|
+| Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipelines' identities, this repo's GitHub protections | You, from your machine |
+| 1 | [`azure/`](azure/README.md) | Databricks workspace and its storage | `deploy` workflow, or you |
+| 2 | [`foundry/`](foundry/README.md) | Microsoft Foundry: the models, the gateway's identity, a budget | `deploy` workflow, or you |
+| 3 | [`databricks/`](databricks/README.md) | Catalog, schemas, SQL warehouse, who may use what | `deploy` workflow, or you |
+| 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, `deploy`, or you |
+| 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust | You, once |
+| 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | You, after the console steps |
+| 7 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
 
-**Important:** Use a test workspace. `terraform apply` changes the workspace;
-`terraform destroy` removes the folder managed by this project.
+An app's own infrastructure stays in that app's repo, under `infra/`.
 
-### Terraform words in plain English
+New here? Read [how it fits together](docs/ARCHITECTURE.md), then [why it is built this way](docs/DECISIONS.md).
+Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? See [common changes](docs/MAINTAINING.md).
 
-- **Resource:** the thing Terraform creates or manages. Here, it is the folder.
-- **Plan:** a preview of the change Terraform intends to make.
-- **Apply:** make the change shown in the plan.
-- **State file:** Terraform's local record of what it manages. Keep it safe and
-  run Terraform from the same project folder each time.
+**None of this has been applied yet.**
 
-## 1. Get the tools
+## Build, destroy, rebuild
 
-You need access to an Azure Databricks workspace, its workspace URL, Git, and a
-browser to sign in.
-
-Choose the instructions for your computer.
-
-### Windows (PowerShell)
-
-Install Terraform and the Databricks CLI:
-
-```powershell
-winget install --id Hashicorp.Terraform -e
-winget install Databricks.DatabricksCLI
-```
-
-Close and reopen PowerShell after installation. Check that both tools work:
-
-```powershell
-terraform -version
-databricks version
-git --version
-```
-
-You should see version numbers. Terraform must be version 1.5.0 or newer; the
-Databricks CLI must be version 0.205.0 or newer.
-
-### macOS (Terminal)
-
-Install Terraform and the Databricks CLI with Homebrew:
+You need Terraform 1.9 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
+the Azure subscription, Global Administrator in Entra ID, a Databricks account admin, and admin of the
+GitHub repo, which must already have the name in `settings.json`.
 
 ```shell
-brew tap hashicorp/tap
-brew install hashicorp/tap/terraform
-brew install databricks/tap/databricks
+az login && gh auth login
+./stack.sh bootstrap     # once
+./stack.sh plan          # what would change, without changing it
+./stack.sh up            # everything, in order
+./stack.sh down          # everything, in reverse; bootstrap stays
+./stack.sh up gcp        # only the folders you name
 ```
 
-Check that the tools work:
+Terraform shows its plan at every folder and waits for you to type `yes`. If a step fails, fix
+the cause and run the same command again.
 
-```shell
-terraform -version
-databricks version
-git --version
-```
+- **`down` deletes all data** in the workspace, its catalog, Foundry and the Google project. Do not
+  keep the only copy of anything there.
+- That includes Daily Drill's progress, prompts and traces. Its progress cannot be recreated: export it first.
+  See [after a rebuild](databricks/README.md#daily-drill-after-a-rebuild).
+- `ai-gateway-foundation/`, `ai-gateway/` and `gcp/` are skipped until their `terraform.tfvars` exists.
+- `down` leaves `ai-gateway-foundation/` alone. Rebuilding it would break the gateway's sign-in to Anthropic and OpenAI.
+- **The workspace gets a new address on every rebuild.** Daily Drill must be given the new one, and `./stack.sh up ai-gateway` gives it to the gateway:
+  `terraform -chdir=databricks output -raw workspace_host`
+- While things are down, the `gateway` workflow fails. That is expected.
 
-You should see version numbers. Terraform must be version 1.5.0 or newer; the
-Databricks CLI must be version 0.205.0 or newer.
+## Deploying from GitHub
 
-If you do not have Homebrew, install it from [brew.sh](https://brew.sh/).
+After `bootstrap`, GitHub Actions can do the rest. No passwords or keys are stored: Azure and Databricks
+trust GitHub's own token, only for this repo, and only after you approve the job.
 
-## 2. Open the project folder
+| Workflow | Runs | Can sign in to a cloud? |
+|---|---|---|
+| `checks` | On every pull request and on `main` | **No.** Offline tests only, so a pull request from a stranger is harmless |
+| `gateway` | When a change to `databricks-gateway/` is merged | Yes, after approval, as an identity that can change only the gateway |
+| `deploy` | When you start it: **Actions > deploy > Run workflow** | Yes, after approval, as an identity that can build every folder |
 
-In PowerShell or Terminal, run:
+1. Open a pull request. `main` accepts only pull requests whose checks passed.
+2. Merge it.
+3. Run `deploy` with `plan` and read what would change. Then run it with `deploy`. It refuses to delete or
+   replace anything unless you tick `allow_delete`.
 
-```shell
-git clone https://github.com/HuyD0/sample-dbx-tf.git
-cd sample-dbx-tf
-```
+Both workflows run only from `main`. This repo is public, so their logs are too: they show the names of things
+that change, not their IDs or values. There is no destroy workflow. That stays on your machine.
 
-If you already cloned the project, do not clone it again; open a terminal in
-that existing `sample-dbx-tf` folder instead.
+## Who uses this
 
-**Check:** The current folder must be `sample-dbx-tf` before you run Terraform.
-You can check with `Get-Location` in PowerShell or `pwd` in Terminal.
+| App | How it gets in | What it uses here |
+|---|---|---|
+| **Daily Drill** (`langgraph` repo) | A Databricks App. Databricks makes its identity, and its own bundle asks for what it needs | The workspace, the catalog, model service `gpt_mini` or Databricks' own Claude |
+| **Phone apps** (`botlane`, `botlane-play`) | Not at all. They call the personal AI gateway, a small service with an Azure identity | A trace experiment each, which the gateway writes to |
 
-## 3. Sign in to your workspace
+The gateway calls the model providers itself, without keys, so the phone apps' model calls do not pass
+through the Databricks gateway. Only their traces reach Databricks. It is built by `ai-gateway-foundation/`
+and `ai-gateway/`, and only a test version of the service exists so far.
 
-Ask your Databricks administrator for the **workspace URL**. It looks like
-`https://adb-1234567890123456.7.azuredatabricks.net`. Do not use
-`https://accounts.azuredatabricks.net`.
+Do not add an app here just because it exists. Add something when an app needs it and cannot make it itself.
 
-Replace `<workspace-url>` with your workspace's host name, then run:
+## How it is laid out
 
-```shell
-databricks auth login --host https://<workspace-url>
-```
+One subscription. Microsoft's guidance is a subscription per environment, and allows one
+subscription when the same person runs every environment under the same rules, which is the case
+here. The environment is in every name and tag, so a second one would not collide.
 
-Complete sign-in in the browser. Keep using the same terminal window for the
-remaining steps.
+Inside it, a resource group holds things that are built and destroyed together:
 
-Set the workspace host in that terminal:
+| Resource group | Holds | Lifetime |
+|---|---|---|
+| `rg-tfstate-shared-eastus2` | Terraform state | Permanent |
+| `rg-platform-dev-eastus2-<random>` | Databricks workspace and its storage | Rebuilt |
+| `rg-ai-platform-dev-eastus2-<random>` | Microsoft Foundry and the gateway's identity for it | Rebuilt |
+| `rg-ai-gateway-dev-eastus2` | The personal AI gateway: its identity (kept), and its container, storage and tables (rebuilt) | Permanent |
+| each app's own | The app | The app's repo decides |
 
-**Windows PowerShell**
+Entra ID is the one place that says who is in a group. Azure roles and Databricks both follow it.
 
-```powershell
-$env:DATABRICKS_HOST = "https://<workspace-url>"
-```
+Foundry's models are reached through the Databricks AI gateway only. That gives one place for
+permissions, limits and usage. Apps cannot call Foundry directly.
 
-**macOS Terminal**
+## Names and tags
 
-```shell
-export DATABRICKS_HOST="https://<workspace-url>"
-```
+Shared settings, tags included, are in `settings.json`. Where state lives is in `backend.json`. Neither
+holds secrets. Do not put personal details in names or tags.
 
-**Check:** The following command should print the workspace URL you signed in
-to.
+Azure names follow Microsoft's
+[convention](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming)
+and [abbreviations](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations):
+`<type>-<workload>-<environment>-<region>-<instance>`. Things that are rebuilt get a random instance,
+because deleted names stay reserved for a while.
 
-Windows:
+| Thing | Pattern | Example |
+|---|---|---|
+| Resource group | `rg-...` | `rg-platform-dev-eastus2-a1b2c3` |
+| Databricks workspace, access connector | `dbw-...`, `dbac-...` | `dbw-platform-dev-eastus2-a1b2c3` |
+| Storage account (no hyphens, 24 characters) | `st...` | `stplatformdeveus2a1b2c3` |
+| Foundry account | `aif-...` | `aif-ai-platform-dev-eastus2-a1b2c3` |
+| Model deployment in Foundry | the model's own name | `gpt-5.4-mini` |
+| Budget | `budget-<workload>-<environment>` | `budget-ai-platform-dev` |
+| An app's identity | `id-<app>-<environment>-<region>` | `id-ai-gateway-dev-eastus2` |
+| Container Apps environment, container app | `cae-...`, `ca-...` | `ca-ai-gateway-dev-eastus2` |
+| Entra group | `sg-<workload>-<environment>-<role>` | `sg-platform-dev-admins` |
+| A pipeline, in Entra and Databricks | `github-actions-<repo>-<GitHub environment>` | `github-actions-cloud-foundations-gateway` |
+| Databricks-only group | `<workload>-<environment>-<role>` | `platform-dev-deployers` |
+| Catalog | `<workload>_<environment>` | `platform_dev` |
+| Schema | the app or purpose | `platform_dev.ai_gateway`, `platform_dev.ai_gateway_traces` |
+| Credential, external location | `<catalog>_<purpose>` | `platform_dev_storage`, `platform_dev_foundry` |
+| Gateway model service | the model's family, no version | `platform_dev.ai_gateway.gpt_mini` |
+| Gateway provider service | `<provider>_provider` | `platform_dev.ai_gateway.foundry_provider` |
+| Trace experiment | `/ai-gateway-traces/<app>` | `/ai-gateway-traces/botlane` |
+| SQL warehouse | `<workload>-<environment>-<purpose>` | `platform-dev-shared` |
+| Google project | `<workload>-<environment>-<random>` | `ai-platform-dev-a1b2c3` |
 
-```powershell
-Write-Output $env:DATABRICKS_HOST
-```
+Unity Catalog names use underscores so that SQL needs no quotes. A model service is named after
+the family so that moving it to a newer model changes nothing in the apps.
 
-macOS:
+Everything that can be tagged carries the same six: `workload`, `env`, `owner`, `cost_center`,
+`managed_by`, `repo`. On Google they are labels. Schemas set their own `workload`,
+and model services are tagged with their `provider`.
 
-```shell
-printf '%s\n' "$DATABRICKS_HOST"
-```
+## Who can do what
 
-If you open a new terminal later, sign in again if needed and set
-`DATABRICKS_HOST` again.
+No identity made here has a password or a key. Permissions go to groups.
 
-## 4. Check the configuration
+| Who | Is | Can do |
+|---|---|---|
+| You | Subscription Owner, Databricks account admin | Everything. Approves every deployment |
+| `github-actions-...-foundations` | The `deploy` workflow | Build every folder: Contributor on the subscription, Databricks account admin. Can hand out only the three Azure roles listed in `bootstrap/pipelines.tf` |
+| `sg-platform-dev-admins` | You, the `deploy` workflow, and anyone in `admins` | Administer the workspace, own the catalog, build in Foundry |
+| `platform-dev-deployers` | The `gateway` workflow | Manage the `ai_gateway` schema and use the Foundry credential |
+| The personal AI gateway | `id-ai-gateway-dev-eastus2` | Write to its trace experiments and its spend tables, use the shared warehouse. No model service |
+| Daily Drill | An identity Databricks makes | What its own bundle asks for |
+| `dbac-platform-...` | The workspace | Data on one storage account |
+| `dbac-ai-platform-...` | The gateway | Call OpenAI models on one Foundry account |
 
-These checks do not create or change anything in Databricks. They download the
-provider Terraform needs.
+On Azure the gateway pipeline can read all state and write only its own.
 
-Run the matching commands from the `sample-dbx-tf` folder.
+Rules for anything added later:
 
-**Windows PowerShell**
+- One identity per app or pipeline, never shared. Sign-in links instead of passwords.
+- Give a role on the one resource or schema that needs it, not on the subscription or catalog.
+- A workflow that hands out permissions waits for approval and runs only from `main`. Pull requests never sign in.
 
-```powershell
-.\tests\check-config.ps1
-```
+**Know this:** the `deploy` identity is powerful, so your GitHub account is now a way into Azure and
+Databricks. Protect it with a passkey or two-factor sign-in, and read a plan before you approve it.
+Do not put secrets in Terraform state: the gateway pipeline can read it.
 
-**macOS Terminal**
+## Checks
+
+The `checks` workflow runs these without signing in to anything:
 
 ```shell
 terraform fmt -check -recursive
-terraform init -backend=false -input=false
-terraform validate
+terraform init -backend=false && terraform validate && terraform test    # in each folder
+shellcheck stack.sh tests/stack-test.sh
+tests/stack-test.sh
 ```
-
-**Check:** The last message should say `Success! The configuration is valid.`
-If a command reports an error, stop and use the [troubleshooting](#if-something-goes-wrong)
-section before continuing.
-
-`terraform fmt` checks the formatting of Terraform files. The `-check` option
-reports formatting problems without editing files; `-recursive` includes
-subfolders.
-
-## 5. Preview the change
-
-Initialize Terraform from the project folder:
-
-```shell
-terraform init
-```
-
-**Check:** Look for `Terraform has been successfully initialized!`
-
-Now preview the change:
-
-```shell
-terraform plan
-```
-
-For a new folder, the plan should show it will add one resource at
-`/terraform-local-test` and should not show unrelated resources to change or
-delete.
-
-If the plan says `No changes`, Terraform may already be managing the folder.
-Check the output path and Databricks UI before continuing.
-
-If you ran an earlier version of this project, the plan may show the old
-personal-home folder being removed and the workspace-root folder being added.
-Do not apply unless you have checked the old path and are okay with removing
-that old test folder.
-
-**Stop here if the workspace or path is wrong, or if the plan shows changes
-you do not understand. Do not apply that plan.** Check
-`DATABRICKS_HOST` and ask your administrator if you are unsure.
-
-## 6. Create the folder
-
-Only continue if the plan shows the folder you expect:
-
-```shell
-terraform apply
-```
-
-Terraform displays the plan again and asks for confirmation. Type `yes` only
-if it is the expected folder in the expected workspace. Otherwise, type `no`
-or press Ctrl+C.
-
-**Check:** Terraform should report that the apply is complete. It also prints
-the folder path. You can print it again with:
-
-```shell
-terraform output -raw created_directory_path
-```
-
-In the Databricks workspace UI, find the folder at the top level, alongside
-folders such as `Users` and `Shared`.
-
-## 7. Remove the test folder when finished
-
-From the same project folder and terminal state, run:
-
-```shell
-terraform destroy
-```
-
-Review the plan. Type `yes` only if it removes this project's test folder.
-This deletes the folder from Databricks.
-
-Do not delete or hand-edit `terraform.tfstate`. Terraform needs this file to
-know which folder it manages.
-
-## If something goes wrong
-
-| What you see | What to do |
-| --- | --- |
-| `terraform` or `databricks` is not recognized | Reopen PowerShell/Terminal and run the version checks in step 1. |
-| Sign-in or authentication error | Repeat `databricks auth login` with the workspace URL, then set `DATABRICKS_HOST` in the same terminal. |
-| Permission denied creating a folder | Stop. Ask your workspace administrator whether you can create folders at the workspace root. |
-| Terraform says the folder already exists but is not in state | Choose a different `directory_name` or ask an administrator for help; do not try to delete or import the folder blindly. |
-| The plan shows the wrong workspace or a different folder | Do not apply. Check `DATABRICKS_HOST`, the current project folder, and `directory_name`. |
-| `terraform output` or `destroy` cannot find state | Return to the same project folder and computer where you ran `terraform apply`. Do not delete the state file. |
-
-## Optional: run a live smoke test
-
-The script in [`tests/smoke-test.ps1`](./tests/smoke-test.ps1) creates a uniquely
-named temporary folder, checks the returned path, and then tries to remove the
-folder. It uses a separate temporary state, so it does not change this
-project's state.
-
-It still creates a real folder in Databricks. Complete step 3 first, review the
-plan, and type `YES` only if you want to proceed.
-
-Windows PowerShell:
-
-```powershell
-.\tests\smoke-test.ps1
-```
-
-macOS requires PowerShell to run this script. Install it with
-`brew install --cask powershell`, then run:
-
-```shell
-pwsh -File ./tests/smoke-test.ps1
-```
-
-If automatic cleanup fails, the script prints the temporary folder containing
-Terraform state. Follow its message and run `terraform destroy` from that
-folder.
-
-## Optional: learn how the Terraform files work
-
-Terraform files are instructions that describe what Terraform should create or
-manage. In [`main.tf`](./main.tf), this block declares the folder:
-
-```hcl
-resource "databricks_directory" "tf_smoke_test" {
-  path = "/${var.directory_name}"
-}
-```
-
-`resource` means Terraform should manage something. Here, `path` is the folder's
-location in the Databricks workspace; the leading `/` means the workspace
-root, not your computer's disk. The folder name comes from
-[`variables.tf`](./variables.tf) and defaults to `terraform-local-test`.
-
-| File | Purpose |
-| --- | --- |
-| [`main.tf`](./main.tf) | Declares the workspace folder and has a disabled permissions example. |
-| [`provider.tf`](./provider.tf) | Connects Terraform to Databricks using the CLI sign-in and `DATABRICKS_HOST`. |
-| [`variables.tf`](./variables.tf) | Sets and validates the folder name. |
-| [`outputs.tf`](./outputs.tf) | Prints the created folder's full workspace path. |
-| [`versions.tf`](./versions.tf) | Sets the minimum Terraform version and Databricks provider version constraint. |
-| [`terraform.tfvars.example`](./terraform.tfvars.example) | Example for choosing a different folder name. |
-| [`tests/`](./tests/) | Contains the configuration check and live smoke-test scripts. |
-
-Terraform also creates `.terraform/`, `.terraform.lock.hcl`, and
-`terraform.tfstate` locally. The state file records resources Terraform
-manages. The lock file records the selected provider version. Do not commit the
-state file, `.terraform/`, or your local `terraform.tfvars` file.
-
-### Change the folder name
-
-To use a different name, copy the example settings file.
-
-Windows PowerShell:
-
-```powershell
-Copy-Item terraform.tfvars.example terraform.tfvars
-```
-
-macOS Terminal:
-
-```shell
-cp terraform.tfvars.example terraform.tfvars
-```
-
-Edit `terraform.tfvars` and set `directory_name` to one folder name without
-`/` or `\`. Run `terraform plan` and review it before applying. Changing the
-name after creating a folder may cause Terraform to replace the old folder.
-
-### Optional example: grant folder access
-
-The commented-out example in `main.tf` shows how the provider can grant the
-signed-in user `CAN_MANAGE` access to the folder. The folder creator already
-has this permission, so it is mainly a learning example. Leave it commented
-unless you intend to manage folder permissions.
-
-`databricks_permissions` manages permissions authoritatively and can replace
-existing permissions on its target. Review the plan and the provider warnings
-before enabling it. For collaboration, grant the intended person or group the
-least powerful permission they need.
-
-Provider documentation:
-
-- [Databricks Terraform provider](https://registry.terraform.io/providers/databricks/databricks/latest/docs)
-- [`databricks_permissions` resource](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions)
-- [`databricks_current_user` data source](https://registry.terraform.io/providers/databricks/databricks/latest/docs/data-sources/current_user)
-- [Databricks folder access-control concepts](https://docs.databricks.com/security/access-control/workspace-acl.html#folder-permissions)
-
-In the provider docs, **Resources** are things Terraform creates or manages.
-**Data Sources** look up information about things that already exist. Check
-the page's examples, arguments, permissions, and warnings, and compare them
-with the provider version selected by `versions.tf` and `.terraform.lock.hcl`.
-
-### Optional example: see configuration drift
-
-Drift is a difference between the configuration Terraform expects and what is
-currently in Databricks. Try this only with the empty test folder:
-
-1. Make sure the folder has been created and Terraform state exists.
-2. In the Databricks UI, delete the empty test folder.
-3. Return to this project folder and run `terraform plan`.
-
-Terraform should notice the missing folder and propose creating it again.
-Review the plan; run `terraform apply` to restore the folder, or stop if you
-do not want it recreated. Finish with `terraform destroy` if you are done.
-
-Adding files inside the folder may not show drift because this configuration
-manages the folder itself, not its contents.

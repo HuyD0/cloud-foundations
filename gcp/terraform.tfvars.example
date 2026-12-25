@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars, which Git ignores, and fill in. Keep a copy: a rebuild needs it.
+
+# From: gcloud billing accounts list
+billing_account = "012345-6789AB-CDEF01"
+
+# In the billing account's currency. The budget emails you; the cap pauses model calls.
+monthly_budget     = 20
+gemini_monthly_cap = 15
+
+# Azure managed identities that may call Gemini. Each must already exist.
+# azure_workloads = {
+#   ai-gateway = { identity_name = "id-ai-gateway-dev-eastus2" }
+# }
+
+# Optional: other Google services to turn on.
+# extra_apis = ["bigquery.googleapis.com"]
+
+# Optional: app repos that deploy here. Get the ID with: gh api repos/OWNER/REPO --jq .id
+# apps = {
+#   my-app = { repository_id = "123456789" }
+# }
+
+# Only if Terraform is not allowed to create a project for you.
+# existing_project_id = "your-project-id"
