@@ -1,7 +1,7 @@
 # Common changes
 
-Each change is one or two lines in one file. Make it in a pull request. Once merged, either run the
-`deploy` workflow for the folders named here, or the command.
+Each change is one or two lines in one file. Make it in a pull request. Once merged, update your
+copy of `main` and run the command.
 
 | I want to | Change | Then run |
 |---|---|---|
@@ -14,7 +14,6 @@ Each change is one or two lines in one file. Make it in a pull request. Once mer
 | Change the monthly budget | `monthly_budget` in `foundry/`, `monthly_budget` in `gcp/terraform.tfvars` | `./stack.sh up foundry gcp` |
 | Rename the GitHub repo | `github_repo` in `settings.json`, after renaming on GitHub | `./stack.sh bootstrap` |
 | Use newer provider versions | In the folder: `terraform init -upgrade`, then `terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=windows_amd64` | The checks |
-| Let the `deploy` workflow assign another Azure role | `assignable_roles` in [`bootstrap/pipelines.tf`](../bootstrap/pipelines.tf) | `./stack.sh bootstrap` |
 
 ## Adding a provider to the gateway
 
@@ -30,7 +29,7 @@ Each change is one or two lines in one file. Make it in a pull request. Once mer
 2. Read what you need from earlier folders with `terraform_remote_state`. Do not copy values.
 3. Take names and tags from `settings.json`, following the table in the top README.
 4. Add the folder to `FOLDERS` in `stack.sh`, in build order, and to `built_on` if a later folder reads it.
-5. Add it to the lists in `.github/workflows/checks.yml` and `deploy.yml`, with a README and a test.
+5. Add it to the list in `.github/workflows/checks.yml`, with a README and a test.
 
 ## Rules that keep it easy to maintain
 

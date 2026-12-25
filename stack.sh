@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Build or destroy everything, in the right order.
 #
-#   ./stack.sh bootstrap       once: state storage, the pipelines' identities, GitHub's settings
+#   ./stack.sh bootstrap       once: state storage, the pipeline's identity, GitHub's settings
 #   ./stack.sh plan            what 'up' would change, without changing it
 #   ./stack.sh up              azure, foundry, databricks, then the optional ai-gateway and gcp
 #   ./stack.sh down            the same folders in reverse; bootstrap and the gateway's identity stay
 #   ./stack.sh up gcp          one or more named folders only
+#   ./stack.sh settings save      copy your terraform.tfvars files to the state storage
+#   ./stack.sh settings restore   get back the ones missing on this computer
 #
 # 'up' and 'down' show Terraform's plan and wait for you to type 'yes' at every folder.
-# GitHub Actions uses 'deploy', which does not ask: the approval happens in GitHub.
+# The gateway pipeline uses 'deploy', which does not ask: the approval happens in GitHub.
 # If a step fails, fix the cause and run the same command again.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -162,12 +164,45 @@ down() {
   done
 }
 
-# Plans can hold private values, so they never stay on disk.
+# The settings files Git ignores. Azure keeps the older versions of each one too.
+settings() {
+  local account folder file saved
+  account="$(setting backend.json storage_account_name)"
+  blob() { local action="$1"; shift; az storage blob "$action" --account-name "$account" --container-name settings --auth-mode login --only-show-errors "$@"; }
+
+  # Asked first, so that a refused sign-in is not taken for "nothing saved".
+  saved="$(blob list --query '[].name' -o tsv)" || fail "Could not open the settings storage. It exists after: ./stack.sh bootstrap"
+
+  for folder in bootstrap $FOLDERS; do
+    file="$folder/terraform.tfvars"
+    case "$1" in
+      save)
+        [ -f "$file" ] || continue
+        blob upload --file "$file" --name "$file" --overwrite --no-progress -o none
+        echo "saved     $file" ;;
+      restore)
+        grep -qxF "$file" <<<"$saved" || continue
+        if [ -f "$file" ]; then echo "kept      $file, already here"; continue; fi
+        (umask 077; blob download --name "$file" --file "$plans/settings" --no-progress -o none)
+        mv "$plans/settings" "$file"
+        echo "restored  $file" ;;
+    esac
+  done
+}
+
+# Plans and settings can hold private values, so no copy of them stays behind.
 plans="$(mktemp -d)"
 trap 'rm -rf "$plans"' EXIT
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
+
+if [ "$command" = settings ]; then
+  case "$*" in save|restore) ;; *) fail "Use: ./stack.sh settings save, or: ./stack.sh settings restore" ;; esac
+  check_sign_in
+  settings "$1"
+  exit
+fi
 
 named="$*"
 
@@ -188,5 +223,5 @@ case "$command" in
   up)        check_sign_in; up $chosen ;;
   deploy)    check_sign_in; deploy $chosen ;;
   down)      check_sign_in; down $chosen ;;
-  *)         sed -n '2,13s/^# \{0,1\}//p' stack.sh; exit 2 ;;
+  *)         sed -n '2,15s/^# \{0,1\}//p' stack.sh; exit 2 ;;
 esac

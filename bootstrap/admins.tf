@@ -1,6 +1,6 @@
 # Who administers the platform: one group in Entra, which Azure roles and Databricks both follow.
 # It is made here, not in azure/, because Databricks can take up to 40 minutes to notice a new
-# member. This way the foundations pipeline is a known member long before it needs to be.
+# member. This way the group exists long before a folder relies on it.
 
 data "azuread_user" "admin" {
   for_each = var.admins
@@ -21,11 +21,6 @@ resource "azuread_group_member" "me" {
   member_object_id = data.azurerm_client_config.me.object_id
 }
 
-resource "azuread_group_member" "foundations" {
-  group_object_id  = azuread_group.admins.object_id
-  member_object_id = azuread_service_principal.github["foundations"].object_id
-}
-
 resource "azuread_group_member" "admin" {
   for_each = data.azuread_user.admin
 
@@ -41,5 +36,5 @@ resource "databricks_group" "admins" {
   external_id  = azuread_group.admins.object_id
   force        = true # Databricks may have added it from Entra already
 
-  depends_on = [azuread_group_member.me, azuread_group_member.foundations, azuread_group_member.admin]
+  depends_on = [azuread_group_member.me, azuread_group_member.admin]
 }
