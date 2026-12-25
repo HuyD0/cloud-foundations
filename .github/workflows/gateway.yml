@@ -1,0 +1,39 @@
+# Deploys the AI gateway's settings when a change to them reaches main, after you approve it.
+# Its identity can change the gateway and nothing else. It needs databricks/ to be built.
+name: gateway
+
+on:
+  push:
+    branches: [main]
+    paths: ["databricks-gateway/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # GitHub's own token, which the clouds trust instead of a password
+
+concurrency:
+  group: gateway
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: gateway # waits for approval, main only
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_TOKEN_AUDIENCE: ${{ vars.DATABRICKS_TOKEN_AUDIENCE }}
+      TF_VAR_databricks_auth_type: github-oidc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+      - run: ./stack.sh deploy databricks-gateway

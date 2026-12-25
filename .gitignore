@@ -22,3 +22,8 @@ terraform.rc
 *.tfvars
 *.tfvars.json
 !terraform.tfvars.example
+# Non-secret settings the pipeline must see too.
+!gateway.auto.tfvars
+
+# Copy kept after bootstrap/ moves its first state to Azure.
+*.tfstate.backup

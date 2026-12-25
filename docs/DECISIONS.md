@@ -1,0 +1,56 @@
+# Why it is built this way
+
+Each choice, the reason, and where to check it. Use this to learn from, and to argue with.
+
+| Choice | Why | Source |
+|---|---|---|
+| Names are `<type>-<workload>-<environment>-<region>-<instance>` | Microsoft's convention. A name cannot be changed later, so it holds only what stays true; everything else goes in tags | [Naming](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming), [abbreviations](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations) |
+| Rebuilt things end in a random instance | Azure, Databricks and Google keep deleted names reserved for days or for ever. A fixed name could block a rebuild | |
+| One subscription, a resource group per lifetime | Microsoft prefers a subscription per environment, and allows one when the same team runs them under the same rules. A resource group should hold things that are created and deleted together | [Subscriptions](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/landing-zone/design-area/management-application-environments), [organising resources](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-setup-guide/organize-resources) |
+| Groups hold permissions, and live in Entra ID | Databricks recommends granting to groups and syncing them from Entra, so membership has one source | [Unity Catalog best practices](https://learn.microsoft.com/azure/databricks/data-governance/unity-catalog/best-practices), [groups](https://learn.microsoft.com/azure/databricks/admin/users-groups/groups) |
+| A group owns the catalog, not a person | The creator of an object becomes its owner. If that person leaves, nobody can manage it | Same |
+| Apps bring their own identity | Databricks Apps make one for each app, so a second one would go unused. The personal AI gateway's is made in a folder of its own that is never rebuilt, because Anthropic and OpenAI trust its object ID | [App authorization](https://learn.microsoft.com/azure/databricks/dev-tools/databricks-apps/auth) |
+| Phone apps do not use the Databricks gateway | A phone has no Databricks or Entra identity, and the gateway could not tell phones apart | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
+| Serverless Databricks workspace | No virtual network or NAT gateway, so nothing is billed while idle | [`azure/README.md`](../azure/README.md) |
+| The catalog is on our own storage | New workspaces in a region share one metastore, which here has no storage of its own. Our own storage is also what makes a clean destroy possible | |
+| One Foundry account, no projects | Projects are for building agents in Foundry, and no app does | [Foundry rollout](https://learn.microsoft.com/azure/foundry/concepts/planning) |
+| Foundry keys are switched off | A key gives full access with no roles and no record of who used it | [Foundry access control](https://learn.microsoft.com/azure/foundry/concepts/rbac-foundry) |
+| Apps reach Foundry through the Databricks gateway | One place for permissions, limits and usage. The gateway signs in with a managed identity | [Service credential for Foundry](https://learn.microsoft.com/azure/databricks/ai-gateway/create-model-provider-services#authenticate-azure-openai-or-microsoft-foundry-with-a-service-credential) |
+| Apps may call model services, not provider services | A provider service has no limits of its own and offers every model on its list. A model service is one model with a limit | [Model services](https://learn.microsoft.com/azure/databricks/ai-gateway/model-services) |
+| Model services are named after a family, not a version | Upgrading the model then needs no change in any app | |
+| One warehouse per permission list | Terraform replaces a warehouse's whole list of permissions. Two owners of one list would keep undoing each other, so Daily Drill has its own | [`databricks_permissions`](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions) |
+| No provider key is stored | Foundry takes a managed identity, Databricks hosts Claude itself, and the personal AI gateway signs in to the labs with its Entra token | [`databricks-gateway/README.md`](../databricks-gateway/README.md) |
+| Pull requests never sign in to a cloud | The repo is public, and a plan runs whatever code the pull request contains. The price is that the real plan is seen after merging, not before | [GitHub: OIDC](https://docs.github.com/actions/concepts/security/openid-connect) |
+| Two pipeline identities, each behind an approval | The one that runs on every merge can do little. The one that can build everything runs only when started by hand | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
+| The deploy pipeline can assign three roles only | Otherwise it could make itself Owner | [Delegating roles with conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview) |
+| The deploy pipeline is a Databricks account admin | Databricks lets a service principal register a managed identity only with that role | [Service credentials](https://learn.microsoft.com/azure/databricks/connect/unity-catalog/cloud-services/service-credentials) |
+| Actions are fixed to exact commits | A version tag can be moved to other code. Dependabot proposes updates | [GitHub: secure use](https://docs.github.com/actions/reference/security/secure-use) |
+| No destroy workflow | One wrong click should not be able to delete everything | |
+| The AI gateway is two folders | Its identity must stay, because the labs' trust is typed in by hand. Everything else can be rebuilt freely | [`ai-gateway-foundation/README.md`](../ai-gateway-foundation/README.md) |
+| One token audience for both labs | Simpler: one registration and one value to type. The cost: a token meant for one lab would also pass the other's rule, for the day it lasts. Both rules still pin the gateway's identity | [`ai-gateway-foundation/main.tf`](../ai-gateway-foundation/main.tf) |
+| An app's experiments live with the app | They are the gateway's, not the platform's, so they are built and destroyed with it | [`ai-gateway/README.md`](../ai-gateway/README.md) |
+| Budgets everywhere | A budget only sends e-mail. On Google a script also switches model calls off at the limit. On Foundry the per-minute limits and the budget are the only brakes | |
+
+## Not proven yet
+
+Nothing has been applied. These were checked against documentation and provider source only:
+
+- Signing the gateway in to Foundry with a managed identity. Databricks documents it; its API
+  reference marks it as beta.
+- `foundry_provider` uses the "Azure OpenAI" provider type, whose address format is documented.
+  The "Microsoft Foundry" type would also cover non-OpenAI models, but its address format is not.
+- Whether `gpt_mini` answers Daily Drill's address, `/ai-gateway/mlflow/v1/chat/completions`, with
+  streaming. The docs say the gateway translates it.
+- Whether the four trace tables exist as soon as Terraform makes an experiment. If not, the first
+  `./stack.sh up ai-gateway` fails at the table permissions: run it again.
+- Container Apps express built by Terraform. It was proven with the CLI only, and the azurerm provider
+  sends settings the CLI did not. After the first `./stack.sh up ai-gateway`, run `./stack.sh plan ai-gateway`:
+  it should show no changes. If not, the app moves to azapi like its environment.
+- Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
+- Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
+- Restoring Daily Drill's progress into a new workspace.
+- Tagging model services through Terraform.
+- The `deploy` and `gateway` workflows, end to end.
+- A real destroy and rebuild, end to end.
+
+When one of these is proven or fails, change this list.

@@ -1,0 +1,52 @@
+# Common changes
+
+Each change is one or two lines in one file. Make it in a pull request. Once merged, either run the
+`deploy` workflow for the folders named here, or the command.
+
+| I want to | Change | Then run |
+|---|---|---|
+| Trace another app behind the personal AI gateway | Add it to `traced_apps` in `ai-gateway/terraform.tfvars` | `./stack.sh up ai-gateway` |
+| Move a model service to a newer model | `model` on its line in `gateway.auto.tfvars`. For a Foundry model, add it to `models` in [`foundry/variables.tf`](../foundry/variables.tf) first | `./stack.sh up foundry databricks` if Foundry changed. The gateway deploys itself on merge |
+| Add a model service | A new line in `gateway.auto.tfvars`, named after the model's family | A pull request |
+| Change how many requests an app may make | `requests_per_minute` in `gateway.auto.tfvars` | A pull request |
+| Add an admin | `admins` in `bootstrap/terraform.tfvars`, which Git ignores because names do not belong in a public repo | `./stack.sh bootstrap` |
+| Change a tag, the region or the environment name | [`settings.json`](../settings.json) | `./stack.sh up`. A new region or name rebuilds everything |
+| Change the monthly budget | `monthly_budget` in `foundry/`, `monthly_budget` in `gcp/terraform.tfvars` | `./stack.sh up foundry gcp` |
+| Rename the GitHub repo | `github_repo` in `settings.json`, after renaming on GitHub | `./stack.sh bootstrap` |
+| Use newer provider versions | In the folder: `terraform init -upgrade`, then `terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=windows_amd64` | The checks |
+| Let the `deploy` workflow assign another Azure role | `assignable_roles` in [`bootstrap/pipelines.tf`](../bootstrap/pipelines.tf) | `./stack.sh bootstrap` |
+
+## Adding a provider to the gateway
+
+1. In [`databricks-gateway/ai_gateway.tf`](../databricks-gateway/ai_gateway.tf) copy the `foundry` provider block. Name it `<provider>_provider`.
+2. Give each entry in `model_services` a `provider`, and use it to pick the provider service.
+3. Prefer a managed identity. If the provider only takes a key, never put it in a `.tf` or `.tfvars`
+   file: Terraform writes it to its state.
+4. Add a test in `tests/`.
+
+## Adding a folder
+
+1. Copy `versions.tf` from a folder that uses the same cloud, and give the backend its own `key`.
+2. Read what you need from earlier folders with `terraform_remote_state`. Do not copy values.
+3. Take names and tags from `settings.json`, following the table in the top README.
+4. Add the folder to `FOLDERS` in `stack.sh`, in build order, and to `built_on` if a later folder reads it.
+5. Add it to the lists in `.github/workflows/checks.yml` and `deploy.yml`, with a README and a test.
+
+## Rules that keep it easy to maintain
+
+- One place for each fact. Names and tags are in `settings.json`, gateway settings in
+  `gateway.auto.tfvars`. Nothing is typed twice.
+- Every promise has a test. If you change who can do what, change the test in the same commit.
+- A comment says why, not what. Keep them short and in plain words.
+- When a doc and the code disagree, fix the doc in the same change.
+- When you prove something on the list in [`DECISIONS.md`](DECISIONS.md), take it off the list.
+
+## Checks
+
+```shell
+terraform fmt -check -recursive
+(cd <folder> && terraform init -backend=false && terraform validate && terraform test)
+tests/stack-test.sh
+```
+
+They need no sign-in and create nothing.

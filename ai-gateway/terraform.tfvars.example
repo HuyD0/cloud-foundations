@@ -1,0 +1,28 @@
+# Copy to terraform.tfvars, which Git ignores, and fill in. Keep a copy.
+
+# From: az account show
+subscription_id = "00000000-0000-0000-0000-000000000000"
+tenant_id       = "00000000-0000-0000-0000-000000000000"
+
+# From the Databricks account console, top right
+databricks_account_id = "00000000-0000-0000-0000-000000000000"
+
+image = "ghcr.io/my-account/my-gateway@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+traced_apps = ["my-app"]
+trace_app   = "my-app"
+
+# From docs/ai-gateway/CONSOLE-STEPS.md. Check each lab's pricing page before naming a model.
+anthropic = {
+  organization_id    = "..."
+  workspace_id       = "..."
+  service_account_id = "..."
+  federation_rule_id = "..."
+  model              = "..."
+}
+
+openai = {
+  identity_provider_id = "..."
+  service_account_id   = "..."
+  model                = "..."
+}

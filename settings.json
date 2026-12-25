@@ -1,0 +1,18 @@
+{
+  "subscription_id": "ea936670-dda1-4884-8467-49c225bf3e83",
+  "tenant_id": "7f6a2cf9-5e4e-46ae-95d4-74016c1df1a6",
+  "databricks_account_id": "617a10e3-e106-4d01-bc34-524981fc9683",
+  "location": "eastus2",
+  "location_short": "eus2",
+  "environment": "dev",
+  "github_owner": "HuyD0",
+  "github_owner_id": "151226205",
+  "github_repo": "cloud-foundations",
+  "github_repo_id": "1486499203",
+  "tags": {
+    "owner": "platform",
+    "cost_center": "personal",
+    "managed_by": "terraform",
+    "repo": "cloud-foundations"
+  }
+}

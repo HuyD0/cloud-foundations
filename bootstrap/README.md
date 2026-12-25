@@ -1,28 +1,52 @@
 # Bootstrap
 
-Creates the identities and state storage the main config depends on. Run it by hand, not in CI.
+The part that stays up when everything else is destroyed. Run it once, by hand:
 
-- **Azure:** state storage account `sttfstatehuydo` (container `tfstate`), Entra app `github-sample-dbx-tf` with GitHub OIDC trust, and a blob role for it.
-- **Databricks (account):** CI service principal `sp-github-sample-dbx-tf`, its workspace assignment, and two federation policies (main and pull requests).
-- **State:** stored in the same Azure Blob container under `bootstrap.tfstate`.
+```shell
+./stack.sh bootstrap      # from the top folder
+```
 
-## Run
+| File | What it makes |
+|---|---|
+| `main.tf` | State storage, `sttfstatesharedcf01`: sign-in only (no keys), old versions kept |
+| `pipelines.tf` | An identity for each pipeline, `gateway` and `foundations`, and exactly what each may do |
+| `admins.tf` | The group `sg-platform-dev-admins`: you, the `foundations` pipeline, and anyone in `admins` |
+| `github.tf` | The GitHub environments that wait for your approval, the IDs they need, the rules on `main`, and which actions may run |
 
-Sign in to Azure (`az login`) and to the account profile (`databricks auth login --profile dbx-sand-account`), then:
+It uses your own `az` and `gh` logins, and needs the most rights of any folder: Owner of the subscription,
+Global Administrator in Entra ID, Databricks account admin, and admin of the GitHub repo. That is why no
+pipeline runs it.
 
-    terraform -chdir=bootstrap init -backend-config="resource_group_name=rg-databricks-dbx-dev" -backend-config="storage_account_name=sttfstatehuydo" -backend-config="container_name=tfstate" -backend-config="key=bootstrap.tfstate" -backend-config="use_azuread_auth=true"
-    terraform -chdir=bootstrap plan
-    terraform -chdir=bootstrap apply
+**How a job proves who it is.** GitHub signs a token that says "this is repo X, in environment Y". Azure and
+Databricks each hold a rule that accepts exactly that sentence. GitHub gives out the token only after the
+environment's own rules are met: the job comes from `main`, and you approved it.
 
-## Not managed here
+If you create a new kind of role assignment in a folder, add the role to `assignable_roles` in
+`pipelines.tf` and run this again. Otherwise the `deploy` workflow is refused.
 
-- The Unity Catalog secret `dbx_dev.default.anthropic_api_key`. Its value is entered by hand (`databricks secrets-uc create-secret`), so it never lives in code or state.
-- GitHub repo variables (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, DATABRICKS_HOST, DATABRICKS_CLIENT_ID). These are IDs, not secrets, and can be set with `gh variable set`.
+**Check once, in the Databricks account console:** Security > Identity provider setup must have automatic identity
+management on. That is how Databricks learns who is in the admins group. It can take 40 minutes to notice
+a new member, so wait that long between the first `bootstrap` and the first `deploy`.
 
-## Rebuilding from zero
+The first run keeps its state in a local file, because the storage does not exist yet, and then
+moves it to Azure. If that is interrupted, run the same command again.
 
-The storage account must exist before the state can be stored in it. On an empty subscription, run the first apply with the backend block removed (local state), then restore the backend and migrate the state.
+## Renaming the repo
 
-## Claude Workload Identity Federation (disabled)
+GitHub puts the repo's name in its token. After a rename, change `github_repo` in
+`settings.json` and run `./stack.sh bootstrap`, or the pipeline cannot sign in.
 
-`claude-wif.tf.example` documents an unmanaged Claude WIF test: the audience app, a test Databricks service principal and federation policy, and a Container Apps environment. Those resources exist but aren't managed by Terraform. The iOS app doesn't use them; it calls Claude directly. Rename the file to `claude-wif.tf` only if a backend is built and these should be managed.
+## Removing it too
+
+Only after `./stack.sh down`. It deletes every state file, so anything still running would have
+to be cleaned up by hand.
+
+1. Delete the `prevent_destroy` block in `main.tf`.
+2. Move the state back to a local file:
+   ```shell
+   cd bootstrap
+   printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+   terraform init -migrate-state
+   terraform destroy
+   rm -f backend_override.tf terraform.tfstate*
+   ```
