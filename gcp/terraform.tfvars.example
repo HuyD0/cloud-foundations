@@ -22,3 +22,7 @@ gemini_monthly_cap = 15
 
 # Only if Terraform is not allowed to create a project for you.
 # existing_project_id = "your-project-id"
+
+# If your Google account belongs to an organization, name it, or Terraform shows a change on every plan.
+# From: gcloud organizations list
+# org_id = "000000000000"

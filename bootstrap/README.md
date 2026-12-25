@@ -26,7 +26,8 @@ If you create a new kind of role assignment in a folder, add the role to `assign
 
 **Check once, in the Databricks account console:** Security > Identity provider setup must have automatic identity
 management on. That is how Databricks learns who is in the admins group. It can take 40 minutes to notice
-a new member, so wait that long between the first `bootstrap` and the first `deploy`.
+a new member, so wait that long after the first `bootstrap` before the first `./stack.sh up` or `deploy`.
+If `databricks/` still fails with a permission error, run it again a few minutes later.
 
 The first run keeps its state in a local file, because the storage does not exist yet, and then
 moves it to Azure. If that is interrupted, run the same command again.
