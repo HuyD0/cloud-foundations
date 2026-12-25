@@ -21,9 +21,7 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | One warehouse per permission list | Terraform replaces a warehouse's whole list of permissions. Two owners of one list would keep undoing each other, so Daily Drill has its own | [`databricks_permissions`](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions) |
 | No provider key is stored | Foundry takes a managed identity, Databricks hosts Claude itself, and the personal AI gateway signs in to the labs with its Entra token | [`databricks-gateway/README.md`](../databricks-gateway/README.md) |
 | Pull requests never sign in to a cloud | The repo is public, and a plan runs whatever code the pull request contains. The price is that the real plan is seen after merging, not before | [GitHub: OIDC](https://docs.github.com/actions/concepts/security/openid-connect) |
-| Two pipeline identities, each behind an approval | The one that runs on every merge can do little. The one that can build everything runs only when started by hand | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
-| The deploy pipeline can assign three roles only | Otherwise it could make itself Owner | [Delegating roles with conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview) |
-| The deploy pipeline is a Databricks account admin | Databricks lets a service principal register a managed identity only with that role | [Service credentials](https://learn.microsoft.com/azure/databricks/connect/unity-catalog/cloud-services/service-credentials) |
+| One pipeline, for the model services only | It changes often and needs few rights. Building the other folders needs a Databricks account admin with control of the subscription, so that stays with you | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
 | Actions are fixed to exact commits | A version tag can be moved to other code. Dependabot proposes updates | [GitHub: secure use](https://docs.github.com/actions/reference/security/secure-use) |
 | No destroy workflow | One wrong click should not be able to delete everything | |
 | The AI gateway is two folders | Its identity must stay, because the labs' trust is typed in by hand. Everything else can be rebuilt freely | [`ai-gateway-foundation/README.md`](../ai-gateway-foundation/README.md) |
@@ -50,7 +48,8 @@ Nothing has been applied. These were checked against documentation and provider 
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
 - Tagging model services through Terraform.
-- The `deploy` and `gateway` workflows, end to end.
+- The `gateway` workflow, end to end.
+- `./stack.sh settings save` and `restore` against the real storage.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.

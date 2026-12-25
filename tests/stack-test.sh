@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo"
 cp "$repo/stack.sh" "$repo/settings.json" "$repo/backend.json" "$work/repo/"
 for folder in bootstrap azure foundry databricks databricks-gateway ai-gateway-foundation ai-gateway gcp; do mkdir -p "$work/repo/$folder"; done
-export LOG="$work/log" ACCOUNT_EXISTS="" EMPTY="" FAIL_ON="" SIGNED_OUT="" NO_GITHUB="" ACTION=create
+export LOG="$work/log" ACCOUNT_EXISTS="" EMPTY="" FAIL_ON="" SIGNED_OUT="" NO_GITHUB="" SAVED="" ACTION=create
 SUBSCRIPTION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["subscription_id"])' "$repo/settings.json")"
 export SUBSCRIPTION
 
@@ -18,6 +18,12 @@ cat >"$work/bin/az" <<'S'
 case "$*" in
   "account show"*) echo "$SUBSCRIPTION" ;;
   "storage account list"*) [ -z "$SIGNED_OUT" ] || exit 1; echo "$ACCOUNT_EXISTS" ;;
+  "storage blob list"*) [ -z "$SIGNED_OUT" ] || exit 1; printf '%s\n' $SAVED ;;
+  "storage blob "*)
+    action="$3" name="" file=""
+    while [ $# -gt 0 ]; do case "$1" in --name) name="$2" ;; --file) file="$2" ;; esac; shift; done
+    echo "$action $name" >>"$LOG"
+    if [ "$action" = download ]; then echo "from Azure" >"$file"; fi ;;
 esac
 S
 # shellcheck disable=SC2016 # expanded later, by the stand-in
@@ -83,3 +89,10 @@ if grep -q private "$work/out"; then echo "FAIL deploy printed IDs or outputs"; 
 FAIL_ON=azure check "deploy stops at a failure" "plan azure,exit" deploy
 ACTION=delete check "deploy refuses to delete" "plan azure,exit" deploy azure
 ACTION=delete ALLOW_DELETE=yes check "deploy deletes when allowed" "plan azure,apply azure" deploy azure
+
+echo "mine" >"$work/repo/gcp/terraform.tfvars"
+check "settings save copies the files that exist" "upload gcp/terraform.tfvars" settings save
+SAVED="gcp/terraform.tfvars ai-gateway/terraform.tfvars" check "settings restore gets only what is missing" "download ai-gateway/terraform.tfvars" settings restore
+if [ "$(cat "$work/repo/gcp/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" | paste -sd, -)" != "mine,from Azure" ]; then echo "FAIL restore replaced a local file"; exit 1; fi
+SIGNED_OUT=yes check "settings stops when the storage cannot be opened" "exit" settings restore
+check "settings needs to know which way" "exit" settings

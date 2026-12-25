@@ -35,7 +35,7 @@ spend caps do not work on reseller accounts.
 
 ```shell
 cd gcp
-cp terraform.tfvars.example terraform.tfvars    # then fill it in, and keep a copy
+cp terraform.tfvars.example terraform.tfvars    # then fill it in
 terraform init -backend-config=../backend.json
 terraform plan -out=tfplan
 terraform apply tfplan

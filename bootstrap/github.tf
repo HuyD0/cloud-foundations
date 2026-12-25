@@ -19,15 +19,10 @@ locals {
       # The provider would otherwise ask for a token meant for one workspace, and that changes.
       DATABRICKS_TOKEN_AUDIENCE = local.settings.databricks_account_id
     }
-    foundations = {
-      AZURE_CLIENT_ID       = azuread_application.github["foundations"].client_id
-      AZURE_TENANT_ID       = local.settings.tenant_id
-      AZURE_SUBSCRIPTION_ID = local.settings.subscription_id
-    }
   }
 }
 
-# A job in one of these waits for your approval, and may only come from main.
+# A job in a pipeline's environment waits for your approval, and may only come from main.
 resource "github_repository_environment" "pipeline" {
   for_each = local.pipelines
 

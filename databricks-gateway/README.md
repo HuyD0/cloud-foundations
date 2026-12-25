@@ -14,8 +14,8 @@ After the first build, change this through a pull request. When it is merged, th
 waits for your approval and then deploys it. Settings go in `gateway.auto.tfvars`, which is committed. Do not use
 `terraform.tfvars` or the command line: the workflow would not see the setting and would undo it.
 
-Removing or renaming a service deletes it, which this workflow refuses. Run the `deploy` workflow for
-`databricks-gateway` with `allow_delete` ticked.
+Removing or renaming a service deletes it, which this workflow refuses. After merging, update your copy of
+`main` and run `./stack.sh up databricks-gateway` yourself.
 
 To move a service to a newer model, change `model` in its line. Apps keep using the same name.
 Each app may make `requests_per_minute` requests to each service, 60 unless changed.

@@ -1,5 +1,5 @@
-# The part that stays up: where every folder keeps its state. Who the pipelines are is in
-# pipelines.tf, and what GitHub demands before it lets them run is in github.tf.
+# The part that stays up: where every folder keeps its state. Who the pipeline is, is in
+# pipelines.tf, and what GitHub demands before it lets it run is in github.tf.
 # Everything else can be destroyed and rebuilt without touching this.
 
 locals {
@@ -51,6 +51,14 @@ resource "azurerm_storage_container" "state" {
 # The gateway's state. Separate, so its pipeline cannot change the rest.
 resource "azurerm_storage_container" "pipeline_state" {
   name                  = "tfstate-pipeline"
+  storage_account_id    = azurerm_storage_account.state.id
+  container_access_type = "private"
+}
+
+# Copies of the terraform.tfvars files, which Git ignores: './stack.sh settings save'.
+# Apart from the state, so that the pipeline cannot read them.
+resource "azurerm_storage_container" "settings" {
+  name                  = "settings"
   storage_account_id    = azurerm_storage_account.state.id
   container_access_type = "private"
 }

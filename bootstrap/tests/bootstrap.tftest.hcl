@@ -31,10 +31,9 @@ run "only_approved_jobs_can_sign_in" {
 
   assert {
     condition = local.github_subjects == {
-      gateway     = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
-      foundations = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:foundations"
+      gateway = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
     }
-    error_message = "Only jobs in this repo's two environments may sign in. Never trust pull requests or a bare branch."
+    error_message = "Only jobs in this repo's gateway environment may sign in. Never trust pull requests or a bare branch."
   }
   assert {
     condition     = alltrue([for e in github_repository_environment.pipeline : length(e.reviewers[0].users) == 1 && !e.can_admins_bypass])
@@ -53,23 +52,9 @@ run "gateway_pipeline_is_limited" {
     condition     = azurerm_role_assignment.gateway_read_state.role_definition_name == "Storage Blob Data Reader"
     error_message = "The gateway pipeline may only read the other folders' state."
   }
-}
-
-run "foundations_pipeline_cannot_make_admins" {
-  command = plan
-
   assert {
-    condition     = length(regexall("GuidEquals \\{${local.assignable_role_ids}\\}", azurerm_role_assignment.foundations_roles.condition)) == 2
-    error_message = "Giving and taking away roles must both be limited to the list."
-  }
-  assert {
-    condition = length(setintersection(values(local.assignable_roles), [
-      "8e3af657-a8ff-443c-a75c-2fe8c4bcb635", # Owner
-      "b24988ac-6180-42a0-ab88-20f7382dd24c", # Contributor
-      "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9", # User Access Administrator
-      "f58310d9-a9f6-439a-9e8d-f62e7b41a168", # Role Based Access Control Administrator
-    ])) == 0
-    error_message = "The pipeline must never be able to hand out an administrator role."
+    condition     = keys(azuread_application.github) == ["gateway"]
+    error_message = "No other pipeline gets an identity. One that builds every folder would need administrator rights."
   }
 }
 
@@ -93,14 +78,18 @@ run "state_storage_is_closed" {
     condition     = !azurerm_storage_account.state.shared_access_key_enabled && !azurerm_storage_account.state.allow_nested_items_to_be_public
     error_message = "State storage must allow no keys and no public access."
   }
+  assert {
+    condition     = azurerm_storage_container.settings.name == "settings" && azurerm_storage_container.settings.container_access_type == "private"
+    error_message = "stack.sh keeps the settings files in a private container called settings."
+  }
 }
 
 run "github_gets_the_ids" {
   command = plan
 
   assert {
-    condition     = length(github_actions_environment_variable.id) == 8 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
-    error_message = "Each environment needs its own IDs."
+    condition     = length(github_actions_environment_variable.id) == 5 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
+    error_message = "The gateway environment needs its IDs."
   }
 }
 
@@ -109,6 +98,6 @@ run "admins_group" {
 
   assert {
     condition     = azuread_group.admins.display_name == "sg-platform-dev-admins" && length(azuread_group_member.admin) == 0
-    error_message = "The group is named after the platform, and holds only you and the foundations pipeline by default."
+    error_message = "The group is named after the platform, and holds only you by default."
   }
 }

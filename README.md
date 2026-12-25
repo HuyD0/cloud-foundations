@@ -6,11 +6,11 @@ before it recorded, so nothing needs editing after a rebuild.
 
 | Order | Folder | What it makes | Deployed by |
 |---|---|---|---|
-| Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipelines' identities, this repo's GitHub protections | You, from your machine |
-| 1 | [`azure/`](azure/README.md) | Databricks workspace and its storage | `deploy` workflow, or you |
-| 2 | [`foundry/`](foundry/README.md) | Microsoft Foundry: the models, the gateway's identity, a budget | `deploy` workflow, or you |
-| 3 | [`databricks/`](databricks/README.md) | Catalog, schemas, SQL warehouse, who may use what | `deploy` workflow, or you |
-| 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, `deploy`, or you |
+| Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipeline's identity, this repo's GitHub protections | You, from your machine |
+| 1 | [`azure/`](azure/README.md) | Databricks workspace and its storage | You |
+| 2 | [`foundry/`](foundry/README.md) | Microsoft Foundry: the models, the gateway's identity, a budget | You |
+| 3 | [`databricks/`](databricks/README.md) | Catalog, schemas, SQL warehouse, who may use what | You |
+| 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, or you |
 | 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust | You, once |
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | You, after the console steps |
 | 7 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
@@ -45,6 +45,7 @@ the cause and run the same command again.
 - That includes Daily Drill's progress, prompts and traces. Its progress cannot be recreated: export it first.
   See [after a rebuild](databricks/README.md#daily-drill-after-a-rebuild).
 - `ai-gateway-foundation/`, `ai-gateway/` and `gcp/` are skipped until their `terraform.tfvars` exists.
+- `./stack.sh settings save` copies those files to the state storage, and `settings restore` gets them back.
 - `down` leaves `ai-gateway-foundation/` alone. Rebuilding it would break the gateway's sign-in to Anthropic and OpenAI.
 - **The workspace gets a new address on every rebuild.** Daily Drill must be given the new one, and `./stack.sh up ai-gateway` gives it to the gateway:
   `terraform -chdir=databricks output -raw workspace_host`
@@ -52,22 +53,25 @@ the cause and run the same command again.
 
 ## Deploying from GitHub
 
-After `bootstrap`, GitHub Actions can do the rest. No passwords or keys are stored: Azure and Databricks
-trust GitHub's own token, only for this repo, and only after you approve the job.
+After `bootstrap`, GitHub Actions deploys the model services. Everything else you build from your own machine
+with `./stack.sh`. No passwords or keys are stored: Azure and Databricks trust GitHub's own token, only for
+this repo, and only after you approve the job.
 
 | Workflow | Runs | Can sign in to a cloud? |
 |---|---|---|
 | `checks` | On every pull request and on `main` | **No.** Offline tests only, so a pull request from a stranger is harmless |
 | `gateway` | When a change to `databricks-gateway/` is merged | Yes, after approval, as an identity that can change only the gateway |
-| `deploy` | When you start it: **Actions > deploy > Run workflow** | Yes, after approval, as an identity that can build every folder |
 
 1. Open a pull request. `main` accepts only pull requests whose checks passed.
 2. Merge it.
-3. Run `deploy` with `plan` and read what would change. Then run it with `deploy`. It refuses to delete or
-   replace anything unless you tick `allow_delete`.
+3. If it changed `databricks-gateway/`, approve the `gateway` job. For any other folder, update your copy of
+   `main` and run `./stack.sh plan`, then `./stack.sh up` with the folder's name.
 
-Both workflows run only from `main`. This repo is public, so their logs are too: they show the names of things
-that change, not their IDs or values. There is no destroy workflow. That stays on your machine.
+This repo is public, so its logs are too: they show the names of things that change, not their IDs or values.
+The `gateway` workflow refuses to delete or replace anything.
+
+There is no pipeline for the other folders on purpose. It would have to be a Databricks account admin and
+control the whole subscription, which is a lot to hand to GitHub for one person's deployments.
 
 ## Who uses this
 
@@ -150,8 +154,7 @@ No identity made here has a password or a key. Permissions go to groups.
 | Who | Is | Can do |
 |---|---|---|
 | You | Subscription Owner, Databricks account admin | Everything. Approves every deployment |
-| `github-actions-...-foundations` | The `deploy` workflow | Build every folder: Contributor on the subscription, Databricks account admin. Can hand out only the three Azure roles listed in `bootstrap/pipelines.tf` |
-| `sg-platform-dev-admins` | You, the `deploy` workflow, and anyone in `admins` | Administer the workspace, own the catalog, build in Foundry |
+| `sg-platform-dev-admins` | You, and anyone in `admins` | Administer the workspace, own the catalog, build in Foundry |
 | `platform-dev-deployers` | The `gateway` workflow | Manage the `ai_gateway` schema and use the Foundry credential |
 | The personal AI gateway | `id-ai-gateway-dev-eastus2` | Write to its trace experiments and its spend tables, use the shared warehouse. No model service |
 | Daily Drill | An identity Databricks makes | What its own bundle asks for |
@@ -166,8 +169,8 @@ Rules for anything added later:
 - Give a role on the one resource or schema that needs it, not on the subscription or catalog.
 - A workflow that hands out permissions waits for approval and runs only from `main`. Pull requests never sign in.
 
-**Know this:** the `deploy` identity is powerful, so your GitHub account is now a way into Azure and
-Databricks. Protect it with a passkey or two-factor sign-in, and read a plan before you approve it.
+**Know this:** your GitHub account can approve changes to the model services, so protect it with a passkey or
+two-factor sign-in.
 Do not put secrets in Terraform state: the gateway pipeline can read it.
 
 ## Checks

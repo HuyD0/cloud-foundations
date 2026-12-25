@@ -11,10 +11,8 @@ terraform {
   }
 }
 
-# Both sign in with the Azure CLI: yours, or in GitHub Actions the one the deploy workflow signs in.
-# It must be the CLI. Databricks checks a pipeline's Azure rights before it accepts a managed
-# identity, and only this way does the provider send the token that proves them. The workspace address comes from azure/, so
-# nothing here needs editing after a rebuild.
+# Both sign in with your Azure CLI login. The workspace address comes from azure/, so nothing here
+# needs editing after a rebuild.
 provider "databricks" {
   host            = local.azure.workspace.host
   azure_tenant_id = local.settings.tenant_id
