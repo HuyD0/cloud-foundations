@@ -84,6 +84,17 @@ class Tokens:
         config = providers.FoundryConfig.from_env(os.environ)
         return config, (await self.azure(providers.FOUNDRY_RESOURCE))[0]
 
+    async def google(self) -> tuple[providers.GoogleConfig, str]:
+        config = providers.GoogleConfig.from_env(os.environ)
+
+        async def fetch() -> tuple[str, int]:
+            asked = int(self._now())
+            token, _ = await self.azure(config.audience)
+            got = await providers.exchange_google(self._client, config, token)
+            return got.access_token, asked + (got.expires_in or 0)
+
+        return config, (await self._cached("google", fetch))[0]
+
     def forget(self, lab: str) -> None:
         """After the lab refused a token: the next call fetches a new one."""
         self._held.pop(f"azure:{providers.FOUNDRY_RESOURCE}" if lab == "foundry" else lab, None)

@@ -1,5 +1,5 @@
-# The personal AI gateway: one small container that calls Anthropic, OpenAI and Foundry and writes
-# traces to Databricks, all as the identity from ai-gateway-foundation/. It stores no keys.
+# The personal AI gateway: one small container that calls Anthropic, OpenAI, Foundry and
+# Google and writes traces to Databricks, all as the identity from ai-gateway-foundation/. It stores no keys.
 # Everything here can be destroyed and built again. Who the gateway is stays in the foundation.
 
 locals {
@@ -22,6 +22,10 @@ locals {
   # Foundry is connected only while a chosen model is in it.
   uses_foundry = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "foundry/")])
   foundry      = one(data.terraform_remote_state.foundry[*].outputs)
+
+  # The same for Google: gcp/ is read only while a chosen model is Google's.
+  uses_google = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "google/")])
+  google      = one(data.terraform_remote_state.gcp[*].outputs.gemini)
 
   # Exactly what the service reads. Lab IDs are not secrets, but they stay out of this public repo.
   environment = merge({
@@ -61,6 +65,12 @@ locals {
     }, local.uses_foundry ? {
 
     FOUNDRY_ENDPOINT = local.foundry.gateway.base_url
+    } : {}, local.uses_google ? {
+
+    GOOGLE_PROJECT_ID      = local.google.project_id
+    GOOGLE_WIF_AUDIENCE    = trimsuffix(local.google.token_scope, "/.default")
+    GOOGLE_WIF_PROVIDER    = local.google.provider
+    GOOGLE_SERVICE_ACCOUNT = local.google.service_accounts[local.workload]
   } : {})
 }
 
@@ -101,6 +111,21 @@ data "terraform_remote_state" "foundry" {
         try(self.outputs.gateway.models, []),
       )) == 0
       error_message = "models names a Foundry model that is not deployed. Add it in foundry/ and deploy that first."
+    }
+  }
+}
+
+data "terraform_remote_state" "gcp" {
+  count = local.uses_google ? 1 : 0
+
+  backend = "azurerm"
+  config  = merge(local.backend, { container_name = "tfstate", key = "gcp.tfstate" })
+
+  lifecycle {
+    # The right to call Gemini is given there too, after the spend cap exists.
+    postcondition {
+      condition     = can(self.outputs.gemini.service_accounts[local.workload])
+      error_message = "Deploy gcp/ first, with ai-gateway in its azure_workloads."
     }
   }
 }

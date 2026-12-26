@@ -9,6 +9,7 @@ models = {
   #   my-app-ask     = "claude-sonnet-5-6"
   #   my-app-capture = "openai/gpt-6-luna"
   #   my-app-plan    = "foundry/gpt-5.4-mini"
+  #   my-app-explain = "google/gemini-3.5-flash-lite"
   by_feature = {
     botlane-test = "foundry/gpt-5.4-mini" # a first real answer from Foundry: BotLane's Run checks, "Sort a reminder"
   }

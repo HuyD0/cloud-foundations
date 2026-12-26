@@ -63,16 +63,16 @@ Pick from the names in [`prices.py`](../services/ai-gateway/service/prices.py):
 | Anthropic's | its own name | `claude-haiku-5-5` |
 | OpenAI's, at OpenAI | `openai/<model>` | `openai/gpt-6-luna` |
 | OpenAI's, in Microsoft Foundry | `foundry/<deployment>` | `foundry/gpt-5.4-mini` |
-
-Google's come later.
+| Google's | `google/<model>` | `google/gemini-3.5-flash-lite` |
 
 1. If the model is not in that list, add its price from the lab's pricing page, merge it and run
    `make deploy WHAT=services/ai-gateway`. The gateway refuses a model without a price, so this comes first. One
    in Foundry must also be in `models` in [`foundry/`](../foundry/README.md). Before the first Foundry model is
    chosen, run `make deploy WHAT=foundry` once: it records the account's ID for the gateway.
+   Before the first Google model, set up and deploy [`gcp/`](../gcp/README.md), which needs a Google billing account.
 2. Try it on one feature: a line in `by_feature`, in a pull request. Say why, with the test scores once there are any.
-3. `make deploy WHAT=ai-gateway`, then use that feature on a phone. After the first Foundry model, wait a few
-   minutes: Azure needs them to pass a new permission on.
+3. `make deploy WHAT=ai-gateway`, then use that feature on a phone. After the first Foundry or
+   Google model, wait a few minutes: a new permission needs them to be passed on.
 4. To go back, undo the line and run the same command.
 
 ## Adding a service

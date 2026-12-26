@@ -4,12 +4,13 @@ Prices are whole nano-dollars per token (US$1 per million tokens = 1,000), so
 no sum is ever done with fractions. Results are whole micro-dollars, rounded up.
 
 A Claude model goes by its own name. One from another lab has the lab in front:
-openai/<model>, or foundry/<name of the deployment in foundry/>.
+openai/<model>, google/<model>, or foundry/<name of the deployment in foundry/>.
 
 Sources: Anthropic's "Pricing" page, "Model pricing" and "Long context
 pricing", read 25 December 2026. OpenAI's "Pricing" page, standard processing,
 and for Foundry Microsoft's public price list for global deployments in East US
-2, both read 26 December 2026. Check them when adding a model: a wrong price
+2, both read 26 December 2026. Google's "Gemini platform pricing", standard, in
+the `global` location, read the same day. Check them when adding a model: a wrong price
 here means the caps count wrong.
 """
 
@@ -48,6 +49,11 @@ def _gpt(input: int, cache_write: int, cache_read: int, output: int) -> Rates:
     return Rates(input, cache_write, cache_write, cache_read, output)
 
 
+def _gemini(input: int, cache_read: int, output: int) -> Rates:
+    """Google caches by itself and takes nothing extra for writing."""
+    return Rates(input, input, input, cache_read, output)
+
+
 # OpenAI's own limit for a long prompt, for every model below that has one.
 _LONG = 272_000
 
@@ -66,6 +72,9 @@ PRICES: dict[str, Price] = {
     # No price for writing to the cache is listed, so it counts as plain input.
     "openai/gpt-5.4-mini": Price(_gpt(750, 750, 75, 4500)),
     "foundry/gpt-5.4-mini": Price(_gpt(750, 750, 75, 4500)),
+    # Half this until 31 December 2026. The lasting price is used from the start.
+    "google/gemini-3.8-flash": Price(_gemini(1500, 150, 7500)),
+    "google/gemini-3.5-flash-lite": Price(_gemini(300, 30, 2500)),
 }
 
 

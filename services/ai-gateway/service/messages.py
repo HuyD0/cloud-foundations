@@ -1,7 +1,7 @@
 """One model call: check what the app sent, send it on, pass the reply back.
 
 This file is for Claude. responses.py does the same for OpenAI's models and
-shares what is here.
+gemini.py for Google's. Both share what is here.
 
 The request is checked against a list of what the apps really send. Anything
 else is refused, because an unknown option could cost money the ledger does not
@@ -35,7 +35,7 @@ BLOCKS = frozenset({"text", "tool_use", "thinking", "redacted_thinking"})
 
 # The most a picture counts for: 4,784 tokens on current Claude models. On
 # OpenAI's, 3,000 at the size responses.py asks for. OpenAI's table does not
-# list its newest models yet; this leaves room for them.
+# list its newest models yet; this leaves room for them. On Gemini, 1,120.
 IMAGE_TOKENS = 5_000
 # Room for what the lab adds by itself: tool instructions (up to 406 tokens)
 # and the note about the reply's schema, whose size is not published.
@@ -378,6 +378,8 @@ class Call:
         assert self._source is not None
         for item in self._first:
             yield item
+        if self.reply.finished:
+            return  # a short answer can arrive whole in the first piece
         try:
             async for frame in self._source:
                 for event, sent in self._translate(frame):

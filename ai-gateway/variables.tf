@@ -36,7 +36,7 @@ variable "anthropic" {
 }
 
 variable "models" {
-  description = "Which model answers: a Claude model, openai/<model> or foundry/<deployment>. by_feature gives one name in apps' models another model than the default. Set in models.auto.tfvars, which is committed."
+  description = "Which model answers: a Claude model, openai/<model>, google/<model> or foundry/<deployment>. by_feature gives one name in apps' models another model than the default. Set in models.auto.tfvars, which is committed."
   type = object({
     default    = string
     by_feature = optional(map(string), {})
@@ -48,8 +48,8 @@ variable "models" {
     error_message = "Every name in by_feature must be in the models of one of the apps."
   }
   validation {
-    condition     = alltrue([for model in concat([var.models.default], values(var.models.by_feature)) : can(regex("^((openai|foundry)/)?[a-z0-9][a-z0-9.-]*$", model))])
-    error_message = "A model is a Claude model's name, openai/<model> or foundry/<deployment>."
+    condition     = alltrue([for model in concat([var.models.default], values(var.models.by_feature)) : can(regex("^((openai|google|foundry)/)?[a-z0-9][a-z0-9.-]*$", model))])
+    error_message = "A model is a Claude model's name, openai/<model>, google/<model> or foundry/<deployment>."
   }
 }
 

@@ -24,6 +24,8 @@ OBJECT_ID = "22222222-2222-2222-2222-222222222222"
 TENANT_ID = "33333333-3333-3333-3333-333333333333"
 ANTHROPIC_ACCESS = "sk-ant-oat01-FAKE-ACCESS-TOKEN"
 OPENAI_ACCESS = "eyJ.FAKE-OPENAI-ACCESS-TOKEN.sig"
+GOOGLE_FEDERATED = "ya29.FAKE-FEDERATED-TOKEN"
+GOOGLE_ACCESS = "ya29.FAKE-GOOGLE-ACCESS-TOKEN"
 REPLY_TEXT = "MARKER-REPLY-TEXT"
 
 ALL_SETTINGS = [
@@ -51,6 +53,10 @@ ALL_SETTINGS = [
     "OPENAI_BASE_URL",
     "OPENAI_TOKEN_URL",
     "FOUNDRY_ENDPOINT",
+    "GOOGLE_PROJECT_ID",
+    "GOOGLE_WIF_AUDIENCE",
+    "GOOGLE_WIF_PROVIDER",
+    "GOOGLE_SERVICE_ACCOUNT",
 ]
 
 FULL_ENV = {
@@ -71,6 +77,10 @@ FULL_ENV = {
     "OPENAI_BASE_URL": "https://openai.test/v1",
     "OPENAI_TOKEN_URL": "https://auth.openai.test/oauth/token",
     "FOUNDRY_ENDPOINT": "https://foundry.test",
+    "GOOGLE_PROJECT_ID": "project-test",
+    "GOOGLE_WIF_AUDIENCE": "api://google-audience",
+    "GOOGLE_WIF_PROVIDER": "projects/1/locations/global/workloadIdentityPools/pool/providers/entra",
+    "GOOGLE_SERVICE_ACCOUNT": "gateway@" + "project-test.iam.gserviceaccount.com",
     "DATABRICKS_HOST": "https://databricks.test",
     "DATABRICKS_EXPERIMENT_ID": "4242",
 }
@@ -186,6 +196,13 @@ class FakeWorld:
             return "openai_call"
         if host == "foundry.test" and path == "/openai/v1/responses":
             return "foundry_call"
+        # Google's addresses cannot be set, so these are the real ones. The mock answers.
+        if host == "sts.googleapis.com" and path == "/v1/token":
+            return "google_exchange"
+        if host == "iamcredentials.googleapis.com" and path.endswith(":generateAccessToken"):
+            return "google_account"
+        if host == "aiplatform.googleapis.com" and path.endswith(":streamGenerateContent"):
+            return "google_call"
         if host == "databricks.test" and path == "/api/2.0/mlflow/experiments/get":
             return "databricks_read"
         if host == "databricks.test" and path.endswith("/set-experiment-tag"):
@@ -238,6 +255,14 @@ class FakeWorld:
                     "expires_at": 1_800_003_600,
                     "scope": "api.model.request",
                 },
+            )
+        if key == "google_exchange":
+            return httpx.Response(
+                200, json={"access_token": GOOGLE_FEDERATED, "token_type": "Bearer", "expires_in": 3600}
+            )
+        if key == "google_account":
+            return httpx.Response(
+                200, json={"accessToken": GOOGLE_ACCESS, "expireTime": "2027-01-15T09:00:00Z"}
             )
         if key == "openai_call":
             return httpx.Response(

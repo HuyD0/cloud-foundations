@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, identity, messages, prices, providers, responses, signin
+from . import attest, gemini, identity, messages, prices, providers, responses, signin
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -235,8 +235,11 @@ class Gateway:
                 )
             model = self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
-            ready = checked.ready(model) if lab == "anthropic" else responses.ready(checked, model)
-            body, prompt_tokens = ready
+            if lab == "anthropic":
+                body, prompt_tokens = checked.ready(model)
+            else:
+                translator = gemini if lab == "google" else responses
+                body, prompt_tokens = translator.ready(checked, model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
@@ -272,7 +275,7 @@ class Gateway:
         call: messages.Call | None = None
         try:
             async with self._until(deadline):
-                call = await self._call(lab, body)
+                call = await self._call(model, body)
                 await call.start()
         except BaseException as exc:
             # Nothing was billed when we never got as far as calling, or when
@@ -319,11 +322,15 @@ class Gateway:
             headers={"Cache-Control": "no-store", "X-Request-Id": request_id},
         )
 
-    async def _call(self, lab: str, body: bytes) -> messages.Call:
+    async def _call(self, model: str, body: bytes) -> messages.Call:
         """Sign in at the lab and get the call ready. Nothing is sent to a model yet."""
+        lab, name = providers.split_model(model)
         if lab == "anthropic":
             claude, token = await self.tokens.anthropic()
             return messages.claude(self.client, claude, token, body)
+        if lab == "google":
+            google, token = await self.tokens.google()
+            return gemini.Call(self.client, google, token, body, name)
         config, token = await (
             self.tokens.openai() if lab == "openai" else self.tokens.foundry()
         )

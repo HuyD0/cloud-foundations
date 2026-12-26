@@ -3,7 +3,7 @@
 The program that every model call from a few personal iPhone apps goes through. It checks that the caller is a
 genuine install of the app, enforces spending limits, calls the model chosen for that feature without holding an API key, and
 records the numbers of each call. It does not record what was asked or answered. The model can be Claude, one of
-OpenAI's, or one in Microsoft Foundry. Google comes later.
+OpenAI's, one in Microsoft Foundry, or one of Google's Gemini models.
 
 This folder is the code. What it runs on is Terraform, in two other folders:
 

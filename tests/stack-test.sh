@@ -59,9 +59,9 @@ check "up runs in order and skips what has no settings" \
   "apply azure,apply foundry,apply databricks,apply databricks-gateway" up
 touch "$work/repo/ai-gateway-foundation/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" "$work/repo/gcp/terraform.tfvars"
 check "up includes the optional folders once they have settings" \
-  "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply ai-gateway-foundation,apply ai-gateway,apply gcp" up
+  "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply ai-gateway-foundation,apply gcp,apply ai-gateway" up
 check "down is the reverse and leaves bootstrap and the gateway's identity" \
-  "destroy gcp,destroy ai-gateway,destroy databricks-gateway,destroy databricks,destroy foundry,destroy azure" down
+  "destroy ai-gateway,destroy gcp,destroy databricks-gateway,destroy databricks,destroy foundry,destroy azure" down
 check "the gateway's identity is not removed while the gateway exists" "exit" down ai-gateway-foundation
 EMPTY=ai-gateway check "the gateway's identity is not removed while gcp trusts it" "exit" down ai-gateway-foundation
 EMPTY="ai-gateway gcp" check "the gateway's identity is removed only by name" "destroy ai-gateway-foundation" down ai-gateway-foundation
@@ -72,7 +72,14 @@ EMPTY=gcp check "an empty folder is skipped" \
   "destroy ai-gateway,destroy databricks-gateway,destroy databricks,destroy foundry,destroy azure" down
 FAIL_ON=databricks check "a failure stops the build" "apply azure,apply foundry,apply databricks,exit" up
 FAIL_ON=databricks check "a failure stops the teardown before azure" \
-  "destroy gcp,destroy ai-gateway,destroy databricks-gateway,destroy databricks,exit" down
+  "destroy ai-gateway,destroy gcp,destroy databricks-gateway,destroy databricks,exit" down
+EMPTY=gcp check "the gateway does not wait for gcp while it uses no Google model" "plan ai-gateway" plan ai-gateway
+echo '  # x = "google/y"' >"$work/repo/ai-gateway/models.auto.tfvars"
+check "a comment about a Google model does not count" "destroy gcp" down gcp
+echo '  x = "google/y"' >"$work/repo/ai-gateway/models.auto.tfvars"
+check "gcp is not destroyed while the gateway uses a Google model" "exit" down gcp
+EMPTY=gcp check "the gateway cannot be planned before the Google project it uses" "" plan ai-gateway
+rm "$work/repo/ai-gateway/models.auto.tfvars"
 rm "$work/repo/ai-gateway-foundation/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" "$work/repo/gcp/terraform.tfvars"
 check "down does not skip gcp resources silently" "exit" down gcp
 SUBSCRIPTION=other check "the wrong subscription is refused" "exit" up
