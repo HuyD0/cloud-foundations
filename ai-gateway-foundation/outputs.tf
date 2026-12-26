@@ -40,3 +40,12 @@ output "identity_name" {
 output "resource_group_name" {
   value = azurerm_resource_group.gateway.name
 }
+
+output "environment_id" {
+  description = "The Container Apps environment the gateway runs in."
+  value       = azapi_resource.environment.id
+}
+
+output "environment_name" {
+  value = azapi_resource.environment.name
+}

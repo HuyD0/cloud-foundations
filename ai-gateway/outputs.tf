@@ -1,14 +1,10 @@
 output "hostname" {
-  description = "The gateway's public address, without https://. It changes when the app is rebuilt."
+  description = "The gateway's public address, without https://. It stays the same when this folder is rebuilt."
   value       = azapi_resource.app.output.hostname
 }
 
 output "app_name" {
   value = azapi_resource.app.name
-}
-
-output "environment_name" {
-  value = azapi_resource.environment.name
 }
 
 output "resource_group_name" {

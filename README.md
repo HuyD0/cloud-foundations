@@ -11,7 +11,7 @@ before it recorded, so nothing needs editing after a rebuild.
 | 2 | [`foundry/`](foundry/README.md) | Microsoft Foundry: the models, the gateway's identity, a budget | You |
 | 3 | [`databricks/`](databricks/README.md) | Catalog, schemas, SQL warehouse, who may use what | You |
 | 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, or you |
-| 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust | You, once |
+| 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust, and its address | You, once |
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | You, after the console steps |
 | 7 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
 
@@ -84,7 +84,7 @@ control the whole subscription, which is a lot to hand to GitHub for one person'
 
 The gateway calls the model providers itself, without keys, so the phone apps' model calls do not pass
 through the Databricks gateway. Only their traces reach Databricks. It is built by `ai-gateway-foundation/`
-and `ai-gateway/`, and only a test version of the service exists so far.
+and `ai-gateway/`. Its first real version runs, but no phone has used it yet.
 
 Do not add an app here just because it exists. Add something when an app needs it and cannot make it itself.
 
@@ -101,7 +101,7 @@ Inside it, a resource group holds things that are built and destroyed together:
 | `rg-tfstate-shared-eastus2` | Terraform state | Permanent |
 | `rg-platform-dev-eastus2-<random>` | Databricks workspace and its storage | Rebuilt |
 | `rg-ai-platform-dev-eastus2-<random>` | Microsoft Foundry and the gateway's identity for it | Rebuilt |
-| `rg-ai-gateway-dev-eastus2` | The personal AI gateway: its identity (kept), and its container, storage and tables (rebuilt) | Permanent |
+| `rg-ai-gateway-dev-eastus2` | The personal AI gateway: its identity and hosting environment (kept), and its container, storage and tables (rebuilt) | Permanent |
 | each app's own | The app | The app's repo decides |
 
 Entra ID is the one place that says who is in a group. Azure roles and Databricks both follow it.

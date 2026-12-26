@@ -74,4 +74,62 @@ variable "spend_tables" {
     condition     = alltrue([for table in var.spend_tables : can(regex("^[A-Za-z][A-Za-z0-9]{2,62}$", table))])
     error_message = "Table names are 3 to 63 letters and numbers, starting with a letter."
   }
+  validation {
+    condition     = length(var.spend_tables) == 1
+    error_message = "The service uses exactly one table."
+  }
+}
+
+variable "apps" {
+  description = "iPhone apps that may use the gateway. The name must be one of traced_apps. app_id is the Apple team ID, a dot, and the bundle ID. models are the names the app asks for."
+  type = map(object({
+    app_id  = string
+    models  = set(string)
+    day_usd = optional(number)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for name in keys(var.apps) : contains(var.traced_apps, name)])
+    error_message = "Every app must also be in traced_apps."
+  }
+  validation {
+    condition     = alltrue([for app in var.apps : can(regex("^[A-Z0-9]{10}\\.[A-Za-z0-9.-]+$", app.app_id)) && length(app.models) > 0])
+    error_message = "app_id must look like TEAMID1234.com.example.app, and each app needs at least one model name."
+  }
+
+  # The service refuses all apps when one entry is wrong, so mistakes are caught here.
+  validation {
+    condition     = alltrue([for name in keys(var.apps) : can(regex("^[a-z][a-z0-9-]{0,29}$", name))]) && alltrue(flatten([for app in var.apps : [for model in app.models : can(regex("^[a-z][a-z0-9-]{0,39}$", model))]]))
+    error_message = "App and model names are lower-case letters, numbers and hyphens, starting with a letter: at most 30 characters for an app, 40 for a model."
+  }
+  validation {
+    condition     = length(distinct([for app in var.apps : app.app_id])) == length(var.apps)
+    error_message = "Two apps cannot have the same app_id."
+  }
+  validation {
+    condition     = alltrue([for app in var.apps : app.day_usd == null ? true : app.day_usd > 0 && app.day_usd <= 2000])
+    error_message = "day_usd must be above 0 and at most 2000."
+  }
+}
+
+variable "limits" {
+  description = "Spending limits in US dollars, and how many new installs each app may add in a day. An install is one copy of one app on one phone."
+  type = object({
+    install_day_usd      = optional(number, 1)
+    install_month_usd    = optional(number, 10)
+    app_day_usd          = optional(number, 5)
+    provider_month_usd   = optional(number, 90)
+    new_installs_per_day = optional(number, 20)
+  })
+  default = {}
+
+  validation {
+    condition     = alltrue([for usd in [var.limits.install_day_usd, var.limits.install_month_usd, var.limits.app_day_usd, var.limits.provider_month_usd] : usd > 0 && usd <= 2000])
+    error_message = "Each amount must be above 0 and at most 2000."
+  }
+  validation {
+    condition     = var.limits.new_installs_per_day >= 1 && var.limits.new_installs_per_day <= 10000 && floor(var.limits.new_installs_per_day) == var.limits.new_installs_per_day
+    error_message = "new_installs_per_day must be a whole number from 1 to 10000."
+  }
 }
