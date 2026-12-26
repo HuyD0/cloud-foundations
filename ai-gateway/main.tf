@@ -20,7 +20,7 @@ locals {
   audience = "api://${local.foundation.audience_client_id}"
 
   # Exactly what the service reads. Lab IDs are not secrets, but they stay out of this public repo.
-  environment = {
+  environment = merge({
     AZURE_CLIENT_ID                 = local.foundation.identity_client_id
     ANTHROPIC_WIF_AUDIENCE          = local.audience
     ANTHROPIC_FEDERATION_RULE_ID    = var.anthropic.federation_rule_id
@@ -36,10 +36,22 @@ locals {
     DATABRICKS_TRACE_EXPERIMENT_ID  = databricks_mlflow_experiment.traces[var.trace_app].id
     MLFLOW_TRACING_SQL_WAREHOUSE_ID = local.platform.warehouse_id
 
-    # Where the spend counters are. With several tables, the names are separated by commas.
+    # Where the devices and the spend counters are.
     SPEND_STORAGE_ACCOUNT = azurerm_storage_account.spend.name
     SPEND_TABLE           = join(",", sort([for table in azurerm_storage_table.spend : table.name]))
-  }
+    }, length(var.apps) == 0 ? {} : {
+
+    # Without GATEWAY_APPS the service answers no app at all.
+    GATEWAY_APPS = jsonencode({ for name, app in var.apps : name => merge(
+      { app_id = app.app_id, models = sort(app.models), trace_experiment = databricks_mlflow_experiment.traces[name].id },
+      app.day_usd == null ? {} : { day_usd = app.day_usd },
+    ) })
+    INSTALL_DAY_USD      = tostring(var.limits.install_day_usd)
+    INSTALL_MONTH_USD    = tostring(var.limits.install_month_usd)
+    APP_DAY_USD          = tostring(var.limits.app_day_usd)
+    PROVIDER_MONTH_USD   = tostring(var.limits.provider_month_usd)
+    NEW_INSTALLS_PER_DAY = tostring(var.limits.new_installs_per_day)
+  })
 }
 
 data "terraform_remote_state" "foundation" {
@@ -62,23 +74,18 @@ data "terraform_remote_state" "databricks" {
   config  = merge(local.backend, { container_name = "tfstate", key = "databricks.tfstate" })
 }
 
-# Express wakes from zero in about 7 seconds; the standard mode took 23 to 35. The azurerm provider
-# has no setting for it (checked in 5.16.0), hence azapi. No log settings means no log destination.
-resource "azapi_resource" "environment" {
-  type      = "Microsoft.App/managedEnvironments@2026-07-01"
-  name      = "cae-${local.name}"
-  parent_id = local.resource_group_id
-  location  = local.settings.location
-  tags      = local.tags
+# The environment moved to the foundation, because the gateway's address comes from it. This makes
+# Terraform forget it here without deleting it. Only `up` works that way: `down` would still delete it.
+# So after moving an existing environment, run `up` here before any `down`.
+removed {
+  from = azapi_resource.environment
 
-  body = {
-    properties = {
-      environmentMode = "Express"
-    }
+  lifecycle {
+    destroy = false
   }
 }
 
-# Also azapi: azurerm always sends traffic, cooldown and polling settings, which express does not keep,
+# Not azurerm: it always sends traffic, cooldown and polling settings, which express does not keep,
 # so every plan would show a change (seen with 5.16.0). Only what express has is written here.
 resource "azapi_resource" "app" {
   type      = "Microsoft.App/containerApps@2026-07-01"
@@ -94,7 +101,7 @@ resource "azapi_resource" "app" {
 
   body = {
     properties = {
-      environmentId       = azapi_resource.environment.id
+      environmentId       = local.foundation.environment_id
       workloadProfileName = "Consumption" # the only one express has
 
       configuration = {

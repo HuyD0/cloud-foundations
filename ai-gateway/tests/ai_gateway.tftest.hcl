@@ -9,7 +9,7 @@ mock_provider "azurerm" {
 }
 mock_provider "azapi" {
   mock_resource "azapi_resource" {
-    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/managedEnvironments/cae" }
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/containerApps/ca" }
   }
 }
 mock_provider "databricks" {
@@ -47,6 +47,7 @@ override_data {
       identity_name       = "id-ai-gateway-dev-eastus2"
       audience_client_id  = "00000000-0000-4000-8000-000000000031"
       resource_group_name = "rg-ai-gateway-dev-eastus2"
+      environment_id      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/managedEnvironments/cae"
     }
   }
 }
@@ -70,14 +71,17 @@ variables {
   image                 = "ghcr.io/example/gateway@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   traced_apps           = ["app-one", "app-two"]
   trace_app             = "app-two"
+  apps                  = {}
+  limits                = {}
+  spend_tables          = ["spend"]
   anthropic             = { organization_id = "o", workspace_id = "w", service_account_id = "s", federation_rule_id = "r", model = "m" }
   openai                = { identity_provider_id = "p", service_account_id = "s", model = "m" }
 }
 
-run "express_and_small" {
+run "small_and_in_the_kept_environment" {
   assert {
-    condition     = azapi_resource.environment.body.properties == { environmentMode = "Express" }
-    error_message = "The environment must be express, with no log destination."
+    condition     = endswith(azapi_resource.app.body.properties.environmentId, "/managedEnvironments/cae") && azapi_resource.app.name == "ca-ai-gateway-dev-eastus2"
+    error_message = "The address stays the same only with the foundation's environment and an unchanged name."
   }
   assert {
     condition     = azapi_resource.app.body.properties.template.scale.maxReplicas == 1 && !can(azapi_resource.app.body.properties.template.scale.minReplicas) && azapi_resource.app.body.properties.template.containers[0].resources == { cpu = 0.25, memory = "0.5Gi" }
@@ -88,7 +92,7 @@ run "express_and_small" {
     error_message = "The gateway listens on port 8080 and is reachable from outside."
   }
   assert {
-    condition     = !contains(["cae-ai-gateway", "cae-gw-express"], output.environment_name) && !contains(["gw-probe", "gw-express"], output.app_name)
+    condition     = !contains(["gw-probe", "gw-express"], output.app_name)
     error_message = "The names must not collide with the hand-made test resources."
   }
 }
@@ -101,7 +105,7 @@ run "settings_and_no_secrets" {
       "OPENAI_IDENTITY_PROVIDER_ID", "OPENAI_SERVICE_ACCOUNT_ID", "OPENAI_MODEL", "DATABRICKS_HOST",
       "DATABRICKS_TRACE_EXPERIMENT_ID", "MLFLOW_TRACING_SQL_WAREHOUSE_ID", "SPEND_STORAGE_ACCOUNT", "SPEND_TABLE",
     ])
-    error_message = "The service gets exactly these sixteen settings."
+    error_message = "With no apps set, the service gets exactly these sixteen settings."
   }
   assert {
     condition     = local.environment.ANTHROPIC_WIF_AUDIENCE == "api://00000000-0000-4000-8000-000000000031" && local.environment.OPENAI_WIF_AUDIENCE == local.environment.ANTHROPIC_WIF_AUDIENCE && local.environment.AZURE_CLIENT_ID == "00000000-0000-4000-8000-000000000021"
@@ -115,6 +119,37 @@ run "settings_and_no_secrets" {
     condition     = keys(azapi_resource.app.body.properties.configuration) == ["activeRevisionsMode", "ingress"] && azapi_resource.app.identity[0].type == "UserAssigned"
     error_message = "The real service stores no secret and uses only the foundation's identity."
   }
+}
+
+run "apps_and_limits" {
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["b", "a"], day_usd = 2 } }
+    limits = { install_day_usd = 0.5 }
+  }
+  assert {
+    condition     = jsondecode(local.environment.GATEWAY_APPS) == { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a", "b"], trace_experiment = "111", day_usd = 2 } }
+    error_message = "The service must get each app with its models, its experiment and its own limit."
+  }
+  assert {
+    condition     = [local.environment.INSTALL_DAY_USD, local.environment.INSTALL_MONTH_USD, local.environment.APP_DAY_USD, local.environment.PROVIDER_MONTH_USD, local.environment.NEW_INSTALLS_PER_DAY] == ["0.5", "10", "5", "90", "20"]
+    error_message = "Limits that are not set must keep their defaults."
+  }
+}
+
+run "refuses_an_app_that_is_not_traced" {
+  command = plan
+  variables {
+    apps = { other = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+  }
+  expect_failures = [var.apps]
+}
+
+run "refuses_an_app_without_its_team" {
+  command = plan
+  variables {
+    apps = { app-one = { app_id = "com.example.one", models = ["a"] } }
+  }
+  expect_failures = [var.apps]
 }
 
 run "storage_without_keys" {
@@ -157,4 +192,36 @@ run "refuses_an_unknown_trace_app" {
     trace_app = "other"
   }
   expect_failures = [var.trace_app]
+}
+
+run "refuses_a_model_name_the_service_refuses" {
+  command = plan
+  variables {
+    apps = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["My_Model"] } }
+  }
+  expect_failures = [var.apps]
+}
+
+run "refuses_one_identity_for_two_apps" {
+  command = plan
+  variables {
+    apps = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] }, app-two = { app_id = "TEAMID1234.com.example.one", models = ["b"] } }
+  }
+  expect_failures = [var.apps]
+}
+
+run "refuses_a_limit_of_nothing" {
+  command = plan
+  variables {
+    limits = { new_installs_per_day = 0 }
+  }
+  expect_failures = [var.limits]
+}
+
+run "refuses_two_spend_tables" {
+  command = plan
+  variables {
+    spend_tables = ["spend", "devices"]
+  }
+  expect_failures = [var.spend_tables]
 }

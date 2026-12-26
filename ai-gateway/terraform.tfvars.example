@@ -12,6 +12,11 @@ image = "ghcr.io/my-account/my-gateway@sha256:0000000000000000000000000000000000
 traced_apps = ["my-app"]
 trace_app   = "my-app"
 
+# The iPhone apps that may use the gateway. Apple team ID, a dot, and the bundle ID.
+apps = {
+  my-app = { app_id = "TEAMID1234.com.example.my-app", models = ["my-app-ask"] }
+}
+
 # From docs/ai-gateway/CONSOLE-STEPS.md. Check each lab's pricing page before naming a model.
 anthropic = {
   organization_id    = "..."

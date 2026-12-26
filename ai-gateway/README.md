@@ -4,12 +4,12 @@ A small service that calls Anthropic and OpenAI for the owner's own apps and rec
 a trace in Databricks. It signs in everywhere as one Azure managed identity, so it stores no keys.
 It sleeps when nobody calls it and then costs nothing.
 
-Everything in this folder can be destroyed and built again. Who the gateway is lives in
+Everything in this folder can be destroyed and built again. Who the gateway is, and its address, live in
 [`ai-gateway-foundation/`](../ai-gateway-foundation/README.md), which stays.
 
 | File | What it makes |
 |---|---|
-| `main.tf` | A Container Apps environment in express mode and one container app, at most one copy |
+| `main.tf` | One container app, at most one copy, and its settings |
 | `storage.tf` | A storage account without keys, the spend tables, and the gateway's right to use those tables |
 | `databricks.tf` | The gateway as a Databricks service principal, a trace schema, an experiment per app, and its access to them |
 
@@ -38,9 +38,12 @@ GitHub Actions does not deploy this folder: it never sees that file.
   only when it first makes the app, and leaves it alone afterwards.
 - **Traces.** Each app in `traced_apps` gets an experiment under `/ai-gateway-traces` and four tables
   in `platform_dev.ai_gateway_traces`. The link between the two is fixed when the experiment is made.
-- **Destroying it deletes the traces and the spend counters.** The address and the experiment IDs are
-  new after a rebuild; the gateway is given the new IDs by the same `up`. The apps need the new address.
-- **Spend counters.** The service finds them through `SPEND_STORAGE_ACCOUNT` and `SPEND_TABLE`. It signs
+- **Destroying it deletes the traces, the spend counters and the list of phones.** Phones register again by
+  themselves, and one you had turned off can too. The address stays the same. The experiment IDs are new, and
+  the gateway is given them by the same `up`.
+- **Which apps may call.** `apps` lists them with their Apple identity, and `limits` holds the spending limits.
+  With no apps listed, the service answers none.
+- **Phones and spend counters.** The service finds them through `SPEND_STORAGE_ACCOUNT` and `SPEND_TABLE`. It signs
   in to the table with its identity; there is no key.
 - **Testing the labs.** The labs trust only the container's identity, so only the container can test them. The
   test version of the service has routes for that, which stay off until it gets a `PROBE_TOKEN` of at least 32

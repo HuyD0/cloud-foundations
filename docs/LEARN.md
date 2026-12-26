@@ -50,8 +50,8 @@ It is used three times:
 | Resource | Why not `azurerm` |
 |---|---|
 | Databricks workspace, [`azure/main.tf`](../azure/main.tf) | It cannot make a serverless workspace |
-| Container Apps environment, [`ai-gateway/main.tf`](../ai-gateway/main.tf) | It has no setting for express mode |
-| Container app, same file | It works, but never settles. See below |
+| Container Apps environment, [`ai-gateway-foundation/main.tf`](../ai-gateway-foundation/main.tf) | It has no setting for express mode |
+| Container app, [`ai-gateway/main.tf`](../ai-gateway/main.tf) | It works, but never settles. See below |
 
 How to read an `azapi_resource`:
 
