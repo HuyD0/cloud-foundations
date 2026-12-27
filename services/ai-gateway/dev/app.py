@@ -15,6 +15,9 @@ Settings, all optional:
     DEV_MODEL       the model that answers, as Ollama names it.
     DEV_MODELS      JSON: another model for a feature, {"my-app-ask": "qwen3:14b"}.
     DEV_RECORDS     the file the records go to.
+    DEV_PHONE_LOGIN whose own devices may sign in through Tailscale. Set by
+                    "make dev-phone" (tools/dev_phone.py); without it only
+                    this machine may.
 """
 
 from __future__ import annotations
@@ -41,6 +44,13 @@ from . import ollama
 
 SESSION_PATH = "/dev/session"
 THIS_MACHINE = frozenset({"127.0.0.1", "::1", "localhost"})
+# Any of these means the request came through something else on this machine.
+# Tailscale puts them on what it passes on, and takes them off what arrives:
+# https://tailscale.com/kb/1312/serve, "Identity headers", read 27 December 2026.
+# The last two are in its source only (ipn/ipnlocal/serve.go).
+LOGIN = "tailscale-user-login"
+PUBLIC = "tailscale-funnel-request"
+PASSED_ON = (LOGIN, PUBLIC, "x-forwarded-for", "x-forwarded-host", "forwarded")
 FREE = prices.Price(prices.Rates(0, 0, 0, 0, 0))
 # Nothing costs anything here, so the limits only have to be out of the way.
 PLENTY = 1_000_000_000_000
@@ -105,6 +115,7 @@ class DevGateway(gateway.Gateway):
             max_output_tokens=16_000,
             max_body_bytes=8_000_000,
         )
+        self.phone_login = env.get("DEV_PHONE_LOGIN") or None
         records = Records(Path(env.get("DEV_RECORDS") or ".dev/records.jsonl"))
         super().__init__(settings, client, MemoryStore(), records)
         now = lambda: datetime.now(UTC)  # noqa: E731
@@ -138,10 +149,22 @@ class DevGateway(gateway.Gateway):
         return f"{install}.{secret}"
 
 
+def _may_sign_in(request: Request, phone_login: str | None) -> bool:
+    """This machine, or the owner's own device through Tailscale. Never the internet."""
+    if not any(name in request.headers for name in PASSED_ON):
+        # The address asked for as well: a web page whose own name was pointed at
+        # this machine also comes from here, but asks for that name.
+        here = request.client is not None and request.client.host in THIS_MACHINE
+        return here and request.url.hostname in THIS_MACHINE
+    if phone_login is None or PUBLIC in request.headers:
+        return False
+    return request.headers.getlist(LOGIN) == [phone_login]
+
+
 async def _session(running: gateway.Gateway, request: Request, request_id: str) -> Response:
     assert isinstance(running, DevGateway)
-    if request.client is None or request.client.host not in THIS_MACHINE:
-        raise Problem(404, "not_found_error", "not found", reason="not_this_machine")
+    if not _may_sign_in(request, running.phone_login):
+        raise Problem(404, "not_found_error", "not found", reason="not_allowed_here")
     fields = await gateway._fields(request)
     name, install = fields.get("app"), fields.get("install")
     if not isinstance(name, str) or not LOGICAL.fullmatch(name):

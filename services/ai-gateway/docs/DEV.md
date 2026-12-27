@@ -7,7 +7,7 @@ For building an app against the gateway without Azure, a lab or a real iPhone. T
 | The app | a Debug build in the iOS Simulator | a TestFlight or App Store build on an iPhone |
 | The gateway | `make dev`, at `http://127.0.0.1:8080` | the container in Azure |
 | The model | Ollama on the same Mac | Claude, OpenAI, Foundry or Gemini |
-| Sign-in | whoever asks, from this machine | Apple's App Attest |
+| Sign-in | whoever asks, from this machine (or [your own iPhone](#from-your-own-iphone)) | Apple's App Attest |
 | Limits and counters | in memory, gone when it stops | the table |
 | Records | lines in `.dev/records.jsonl` | traces in Databricks |
 
@@ -44,6 +44,20 @@ All optional, read from the environment when it starts.
 
 The gateway only ever calls Ollama on this machine. Ollama itself can pass a request on to its own servers when the model named is one it hosts (a "cloud" model). To rule that out, switch that part of Ollama off: set `OLLAMA_NO_CLOUD=1` for Ollama, or put `{"disable_ollama_cloud": true}` in `~/.ollama/server.json`, and restart it (Ollama's FAQ, "How do I disable Ollama's cloud features?", read on 26 December 2026). As a second guard, `make dev` refuses to start with a model whose name holds "cloud", which is how those models are named today; Ollama's pages do not promise that name, so do not rely on this guard alone.
 
+## From your own iPhone
+
+```bash
+make dev-phone
+```
+
+This is `make dev`, reachable by your own iPhone through Tailscale, for what a Simulator cannot show. It needs the Tailscale app on the Mac and on the phone, signed in to the same account, with MagicDNS and HTTPS certificates switched on in Tailscale's admin console. It:
+
+1. starts Tailscale if it is off. If something on this Mac is shared with the public internet (a "funnel"), starting Tailscale opens that again, and it lists it;
+2. shares the gateway on your tailnet, over https on port 8444 (`HTTPS_PORT` changes it), and prints the address. The app's README says where that goes;
+3. lets only your own Tailscale login sign in. Tailscale puts the login on each request and removes one that a caller made up. A device somebody shared with you, a tagged device and anything from the public internet get a 404.
+
+Ctrl-C ends the gateway and the sharing, and switches Tailscale off again if this started it. Nothing else you share is changed. Every request still comes to `127.0.0.1` on the Mac, and the model is still Ollama there.
+
 ## What is the same and what is not
 
 It is the real gateway's code (`service/`) with three parts swapped and one added, all in `dev/`:
@@ -51,7 +65,7 @@ It is the real gateway's code (`service/`) with three parts swapped and one adde
 - **The model.** The app still sends Claude's Messages request and still gets Claude's events back. In between, `dev/ollama.py` turns the request into a call to Ollama's chat completions path and turns the reply back. The form an answer must have (`output_config.format`) is passed on, so structured answers work. Tools are refused: the apps do not use them. Thinking is switched off, because a thinking model on a laptop is too slow for the apps' time limits.
 - **The table** is memory. Any app name and any feature name is accepted, so a new feature needs no change here.
 - **The traces** are a file with the same fields, one line of JSON for each call and each on-device report. A call costs 0.
-- **Added: `POST /dev/session`.** Send `{"app": "<name>", "install": "<64 hex digits>"}` and get the same answer as `/session`: a token for 15 minutes. It asks for no proof, because Apple gives the Simulator no way to prove anything. It answers only requests that come from this machine.
+- **Added: `POST /dev/session`.** Send `{"app": "<name>", "install": "<64 hex digits>"}` and get the same answer as `/session`: a token for 15 minutes. It asks for no proof, because Apple gives the Simulator no way to prove anything. It answers only requests that come from this machine, and with `make dev-phone` those from your own devices.
 
 Everything else is the same code: the checks on a request, the errors, the limits, the records and `/status`, `/usage`.
 
@@ -59,8 +73,8 @@ Everything else is the same code: the checks on a request, the errors, the limit
 
 - The container image is built from `service/` only, so `dev/` is never copied into it. A test checks this, and checks that nothing in `service/` imports `dev/`.
 - The extra sign-in is a path of the dev app only. The hosted app answers it with 404; a test checks.
-- `make dev` listens on `127.0.0.1` only.
+- `make dev` and `make dev-phone` listen on `127.0.0.1` only.
 
 ## Not covered
 
-A real iPhone cannot use this: it cannot reach `127.0.0.1` on the Mac, and its builds should prove themselves to Apple. Speech (`/ai-gateway/tts/v1/speak`) is off. Answers from a small local model are worse than the real ones, so this is for building and for trying a flow, not for judging quality.
+The TestFlight and App Store builds cannot use this; only Debug builds know it exists. Speech (`/ai-gateway/tts/v1/speak`) is off. Answers from a small local model are worse than the real ones, so this is for building and for trying a flow, not for judging quality.

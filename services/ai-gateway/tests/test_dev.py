@@ -242,3 +242,34 @@ def test_nothing_of_dev_is_in_the_image_or_used_by_the_service():
 def test_a_model_that_ollama_hosts_elsewhere_is_refused(tmp_path, env):
     with pytest.raises(ValueError):
         Dev(tmp_path, **env)
+
+
+# What Tailscale puts on a request from one of the owner's devices.
+PHONE = {"tailscale-user-login": "me@example.com", "x-forwarded-for": "100.64.0.7",
+         "x-forwarded-host": "mac.example.ts.net:8444"}  # fmt: skip
+
+
+async def sign_in_through(dev: Dev, headers: dict[str, str]) -> int:
+    body = {"app": "my-app", "install": INSTALL}
+    return (await dev.http.post("/dev/session", json=body, headers=headers)).status_code
+
+
+async def test_the_owners_phone_may_sign_in_only_when_that_is_switched_on(tmp_path):
+    assert await sign_in_through(Dev(tmp_path), PHONE) == 404
+    assert await sign_in_through(Dev(tmp_path, DEV_PHONE_LOGIN="me@example.com"), PHONE) == 200
+
+
+@pytest.mark.parametrize("headers", [
+    {**PHONE, "tailscale-user-login": "other@example.com"},  # somebody a device was shared with
+    {"x-forwarded-for": "100.64.0.7"},  # a tagged device has no login
+    {**PHONE, "tailscale-funnel-request": "?1"},  # the public internet
+    {"x-forwarded-for": "203.0.113.9", "tailscale-funnel-request": "?1"},
+])  # fmt: skip
+async def test_nobody_else_may_sign_in_through_tailscale(tmp_path, headers):
+    dev = Dev(tmp_path, DEV_PHONE_LOGIN="me@example.com")
+    assert await sign_in_through(dev, headers) == 404
+    assert await sign_in_through(dev, {}) == 200  # this machine still may
+
+
+async def test_a_web_page_that_points_its_own_name_here_gets_no_session(tmp_path):
+    assert await sign_in_through(Dev(tmp_path), {"host": "page.example.com:8080"}) == 404
