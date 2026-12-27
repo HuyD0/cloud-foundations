@@ -3,9 +3,6 @@ mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = { object_id = "00000000-0000-4000-8000-000000000003" }
   }
-  mock_resource "azurerm_role_definition" {
-    defaults = { role_definition_id = "00000000-0000-4000-8000-000000000007" }
-  }
   mock_resource "azurerm_storage_account" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/state" }
   }
@@ -14,9 +11,6 @@ mock_provider "azurerm" {
   }
 }
 mock_provider "azuread" {
-  mock_resource "azuread_group" {
-    defaults = { object_id = "00000000-0000-4000-8000-000000000006" }
-  }
   mock_resource "azuread_application" {
     defaults = { id = "/applications/00000000-0000-0000-0000-000000000001", client_id = "00000000-0000-4000-8000-000000000004" }
   }
@@ -26,9 +20,6 @@ mock_provider "azuread" {
 }
 mock_provider "databricks" {
   alias = "account"
-  mock_resource "databricks_service_principal" {
-    defaults = { id = "8" }
-  }
   mock_resource "databricks_group" {
     defaults = { id = "7" }
   }
@@ -86,6 +77,8 @@ run "code_pipeline_is_limited" {
 }
 
 run "infrastructure_pipeline_cannot_raise_itself" {
+  command = plan
+
   assert {
     condition     = length(local.roles_it_may_give) == 6 && !strcontains(local.role_list, "8e3af657-a8ff-443c-a75c-2fe8c4bcb635") && !strcontains(local.role_list, "f58310d9-a9f6-439a-9e8d-f62e7b41a168") && !strcontains(local.role_list, "b24988ac-6180-42a0-ab88-20f7382dd24c")
     error_message = "It may give out only the roles its folders use, never Owner, Contributor or the right to give roles."
