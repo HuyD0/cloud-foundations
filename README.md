@@ -46,6 +46,7 @@ The same verbs work for every folder. `WHAT` says which one, and `make help` lis
 
 `make sync` and `make query` copy the AI traces to your Mac and [query them for nothing](docs/TRACES.md).
 [What costs money](docs/COSTS.md) says what to ask about before running it.
+`make issues` shows the [open problems](docs/ISSUES.md). Security findings are never in it: they stay on the owner's computer.
 
 GitHub runs these same commands, so a workflow says when and for which folder, and the `Makefile` says what
 happens. [`stack.sh`](stack.sh) does the work for infrastructure.
