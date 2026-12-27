@@ -1,5 +1,5 @@
 variable "databricks_auth_type" {
-  description = "How to sign in to Databricks: azure-cli, or github-oidc in the gateway workflow."
+  description = "How to sign in to Databricks: azure-cli, or github-oidc in the gateway workflow and github-oidc-azure in the infrastructure one."
   type        = string
   default     = "azure-cli"
 }

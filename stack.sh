@@ -2,7 +2,7 @@
 # Build or destroy everything, in the right order. The usual way in is make, which calls this:
 # "make deploy" is up, "make destroy" is down. See: make help
 #
-#   ./stack.sh bootstrap       once: state storage, the pipeline's identity, GitHub's settings
+#   ./stack.sh bootstrap       once: state storage, the pipelines' identities, GitHub's settings
 #   ./stack.sh plan            what 'up' would change, without changing it
 #   ./stack.sh up              azure, foundry, databricks, then the optional gcp and ai-gateway
 #   ./stack.sh down            the same folders in reverse; bootstrap and the gateway's identity stay
@@ -11,7 +11,7 @@
 #   ./stack.sh settings restore   get back the ones missing on this computer
 #
 # 'up' and 'down' show Terraform's plan and wait for you to type 'yes' at every folder.
-# The gateway pipeline uses 'deploy', which does not ask: the approval happens in GitHub.
+# The workflows on GitHub use 'deploy', which does not ask: the approval happens in GitHub.
 # If a step fails, fix the cause and run the same command again.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -84,6 +84,7 @@ up() {
     say "$folder"
     connect "$folder"
     tf "$folder" apply
+    if [ -f "$folder/terraform.tfvars" ]; then echo "If you changed $folder/terraform.tfvars, run make settings-save: GitHub deploys with the saved copy."; fi
   done
 }
 

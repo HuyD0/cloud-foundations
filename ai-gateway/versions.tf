@@ -26,11 +26,11 @@ provider "azapi" {
   tenant_id       = var.tenant_id
 }
 
-# Both sign in with your Azure CLI login. The workspace address comes from azure/.
+# Both sign in with your Azure CLI login, or as the infrastructure workflow on GitHub. The workspace address comes from azure/.
 provider "databricks" {
   host            = local.platform.workspace_host
   azure_tenant_id = var.tenant_id
-  auth_type       = "azure-cli"
+  auth_type       = var.databricks_auth_type
 }
 
 provider "databricks" {
@@ -38,5 +38,5 @@ provider "databricks" {
   host            = "https://accounts.azuredatabricks.net"
   account_id      = var.databricks_account_id
   azure_tenant_id = var.tenant_id
-  auth_type       = "azure-cli"
+  auth_type       = var.databricks_auth_type
 }

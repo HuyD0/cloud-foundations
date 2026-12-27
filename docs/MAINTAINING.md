@@ -3,6 +3,9 @@
 Each change is one or two lines in one file. Make it in a pull request. Once merged, update your
 copy of `main` and run the command.
 
+Every deploy below of an Azure or Databricks folder can also be the `infrastructure` workflow: merge and approve, or
+start it by hand ([how](../README.md#deploying-from-github)). After changing a `terraform.tfvars`, run `make settings-save` first.
+
 | I want to | Change | Then run |
 |---|---|---|
 | Put a new version of the personal AI gateway's code live | The code in [`services/ai-gateway/`](../services/ai-gateway/README.md), in a pull request | Merge, then approve the `ai-gateway` job. Or `make deploy WHAT=services/ai-gateway` |

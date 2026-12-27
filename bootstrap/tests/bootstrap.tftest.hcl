@@ -3,6 +3,9 @@ mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = { object_id = "00000000-0000-4000-8000-000000000003" }
   }
+  mock_resource "azurerm_role_definition" {
+    defaults = { role_definition_id = "00000000-0000-4000-8000-000000000007" }
+  }
   mock_resource "azurerm_storage_account" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/state" }
   }
@@ -11,6 +14,9 @@ mock_provider "azurerm" {
   }
 }
 mock_provider "azuread" {
+  mock_resource "azuread_group" {
+    defaults = { object_id = "00000000-0000-4000-8000-000000000006" }
+  }
   mock_resource "azuread_application" {
     defaults = { id = "/applications/00000000-0000-0000-0000-000000000001", client_id = "00000000-0000-4000-8000-000000000004" }
   }
@@ -20,6 +26,9 @@ mock_provider "azuread" {
 }
 mock_provider "databricks" {
   alias = "account"
+  mock_resource "databricks_service_principal" {
+    defaults = { id = "8" }
+  }
   mock_resource "databricks_group" {
     defaults = { id = "7" }
   }
@@ -34,10 +43,11 @@ run "only_approved_jobs_can_sign_in" {
 
   assert {
     condition = local.github_subjects == {
-      gateway    = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
-      ai-gateway = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:ai-gateway"
+      gateway        = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
+      ai-gateway     = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:ai-gateway"
+      infrastructure = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:infrastructure"
     }
-    error_message = "Only jobs in this repo's two environments may sign in. Never trust pull requests or a bare branch."
+    error_message = "Only jobs in this repo's three environments may sign in. Never trust pull requests or a bare branch."
   }
   assert {
     condition     = alltrue([for e in github_repository_environment.pipeline : length(e.reviewers[0].users) == 1 && !e.can_admins_bypass])
@@ -57,8 +67,8 @@ run "gateway_pipeline_is_limited" {
     error_message = "The gateway pipeline may only read the other folders' state."
   }
   assert {
-    condition     = keys(azuread_application.github) == ["ai-gateway", "gateway"]
-    error_message = "No other pipeline gets an identity. One that builds every folder would need administrator rights."
+    condition     = keys(azuread_application.github) == ["ai-gateway", "gateway", "infrastructure"]
+    error_message = "No other pipeline gets an identity."
   }
 }
 
@@ -72,6 +82,25 @@ run "code_pipeline_is_limited" {
   assert {
     condition     = !anytrue([for action in azurerm_role_definition.deploy_code.permissions[0].actions : strcontains(action, "*") || endswith(action, "/delete")])
     error_message = "It may not delete anything, and every right is named."
+  }
+}
+
+run "infrastructure_pipeline_cannot_raise_itself" {
+  assert {
+    condition     = length(local.roles_it_may_give) == 6 && !strcontains(local.role_list, "8e3af657-a8ff-443c-a75c-2fe8c4bcb635") && !strcontains(local.role_list, "f58310d9-a9f6-439a-9e8d-f62e7b41a168") && !strcontains(local.role_list, "b24988ac-6180-42a0-ab88-20f7382dd24c")
+    error_message = "It may give out only the roles its folders use, never Owner, Contributor or the right to give roles."
+  }
+  assert {
+    condition     = length(split(local.role_list, azurerm_role_assignment.infrastructure_gives_roles.condition)) == 3
+    error_message = "The limit must hold for giving a role and for taking one away."
+  }
+  assert {
+    condition     = azurerm_role_assignment.infrastructure.role_definition_name == "Contributor"
+    error_message = "It must not own the subscription."
+  }
+  assert {
+    condition     = azurerm_role_assignment.infrastructure_settings.role_definition_name == "Storage Blob Data Reader"
+    error_message = "Only you save the settings files."
   }
 }
 
@@ -105,7 +134,7 @@ run "github_gets_the_ids" {
   command = plan
 
   assert {
-    condition     = length(github_actions_environment_variable.id) == 11 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
+    condition     = length(github_actions_environment_variable.id) == 14 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
     error_message = "The gateway environment needs its IDs."
   }
   assert {

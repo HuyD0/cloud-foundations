@@ -173,3 +173,9 @@ variable "tester" {
     error_message = "An app cannot be called tester while this is on: the two would share one limit."
   }
 }
+
+variable "databricks_auth_type" {
+  description = "How to sign in to Databricks: azure-cli, or github-oidc-azure in the infrastructure workflow."
+  type        = string
+  default     = "azure-cli"
+}
