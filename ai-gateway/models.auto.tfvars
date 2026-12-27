@@ -11,6 +11,6 @@ models = {
   #   my-app-plan    = "foundry/gpt-5.4-mini"
   #   my-app-explain = "google/gemini-3.5-flash-lite"
   by_feature = {
-    botlane-test = "foundry/gpt-5.4-mini" # a first real answer from Foundry: BotLane's Run checks, "Sort a reminder"
+    botlane-test = "google/gemini-3.5-flash-lite" # a first real answer from Google: BotLane's Run checks, "Sort a reminder"
   }
 }
