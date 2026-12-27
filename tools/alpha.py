@@ -1,0 +1,350 @@
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Send a pull request to the alpha app on your iPhone when it has the app's label.
+
+    make alpha-auto APPS="<botlane> <daily drill>"    look every 5 minutes; name the apps' checkouts once
+    make alpha-auto OFF=1                             stop looking
+    make alpha                                        look now
+    make alpha AGAIN=1                                look now, and repeat a commit that was tried before
+
+A look costs nothing. For each app that has one open pull request with its label, and a commit that was not
+tried yet, this checks the commit out in a folder of its own, runs the app's tests, uploads the alpha app to
+TestFlight with the app's own script, and says on the pull request how it went. A commit that failed is not
+tried again by itself. While the Mac is locked nothing can be signed, so it waits. Details: docs/ALPHA.md.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class App:
+    name: str
+    label: str
+    script: str  # the app's own upload script, which also says which checkout this app is in
+    upload: tuple[str, ...]
+    trial: tuple[str, ...]  # the same build, without the upload
+    tests: tuple[str, ...]
+    settings: str  # ignored by Git, so it is copied into the build folder
+    needs: str = ""  # what those settings must hold
+    archives: str = ""  # where the script leaves its builds, if it takes no other place
+
+
+CORE = ("swift", "test", "--parallel", "--package-path", "ios/BotLaneCore")
+BOTLANE = ("scripts/testflight-iphone.sh", "ios/Config/Local.xcconfig", "BOTLANE_DEV_GATEWAY_HOST")
+APPS = (
+    App("BotLane Alpha", "alpha", BOTLANE[0], ("--alpha",), ("--alpha", "--no-upload"), CORE, *BOTLANE[1:]),
+    App("Play Alpha", "alpha-play", BOTLANE[0], ("--alpha", "--play"), ("--alpha", "--play", "--no-upload"), CORE,
+        *BOTLANE[1:]),
+    App("Drill Alpha", "alpha", "ios/testflight.sh", ("--alpha", "--upload"), ("--alpha", "--check"),
+        ("make", "check"), "ios/Local.xcconfig", archives=".drill/testflight"),
+)  # fmt: skip
+
+LABEL = "com.cloud-foundations.alpha"
+JOB = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
+HOME = Path(os.environ.get("ALPHA_HOME") or Path.home() / ".alpha")
+MINUTES = 5
+KEEP = 3  # builds of each app; one is a few hundred MB
+XCODE = "/Applications/Xcode.app/Contents/Developer"
+FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
+
+
+class Stop(Exception):
+    """Ends the run with one plain line."""
+
+
+class Failed(Exception):
+    """This commit cannot go to alpha as it is. The words go on the pull request, which may be public."""
+
+
+class Later(Exception):
+    """Not now. It passes by itself."""
+
+
+def say(text: str) -> None:
+    print(f"{time.strftime('%Y-%m-%d %H:%M')}  {text}", flush=True)
+
+
+def out(*command: str, cwd: Path | None = None) -> str:
+    done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=900)
+    if done.returncode:
+        raise Stop(f"{' '.join(command[:3])} failed: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def locked() -> bool:
+    return "CGSSessionScreenIsLocked" in out("ioreg", "-n", "Root", "-d1", "-a")
+
+
+def folder(app: App) -> Path:
+    """The logs and builds of one app."""
+    return HOME / app.name.lower().replace(" ", "-")
+
+
+# --- What to build ---
+
+
+def choose(pulls: list[dict], tried: dict[str, str], again: bool = False) -> tuple[dict | None, str]:
+    """The pull request to build, or None and why not."""
+    # Building runs the branch's code on this Mac, so a branch in somebody else's copy is never built.
+    ours = [p for p in pulls if not p["isCrossRepository"]]
+    if not ours:
+        return None, "no pull request has its label"
+    if len(ours) > 1:
+        numbers = ", ".join(str(p["number"]) for p in ours)
+        return None, f"more than one has its label ({numbers}). There is one such app, so leave the label on one"
+    before = tried.get(ours[0]["headRefOid"])
+    if before and not again:
+        return None, f"{ours[0]['number']} at {ours[0]['headRefOid'][:7]} was handled: {before}"
+    return ours[0], ""
+
+
+# --- Building it ---
+
+
+def step(command: tuple[str, ...], log: Path, minutes: int, env: dict[str, str], cwd: Path) -> bool:
+    """One long step. Its output stays in a file on this Mac: it can name people and hosts."""
+    with log.open("w") as file:
+        # A Mac that dims its screen locks it, and then nothing can be signed.
+        whole = ("caffeinate", "-di", *command)
+        try:
+            return subprocess.run(whole, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=file,
+                                  stderr=subprocess.STDOUT, timeout=minutes * 60).returncode == 0  # fmt: skip
+        except subprocess.TimeoutExpired:
+            file.write(f"\nStopped after {minutes} minutes.\n")
+            return False
+
+
+def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
+    checkout = HOME / "checkouts" / repo.split("/")[1]
+    if not (checkout / ".git").exists():
+        out("git", "-C", source, "worktree", "prune")
+        out("git", "-C", source, "worktree", "add", "--detach", str(checkout), "origin/main")
+    out("git", "fetch", "--quiet", "origin", f"refs/pull/{pull['number']}/head", cwd=checkout)
+    # Exactly the commit that was looked at. A newer one gets its turn at the next look.
+    out("git", "checkout", "--quiet", "--force", "--detach", pull["headRefOid"], cwd=checkout)
+    out("git", "submodule", "update", "--init", "--force", cwd=checkout)
+    out("git", "clean", "-fdq", cwd=checkout)
+    shutil.copyfile(folder(app) / "settings", checkout / app.settings)
+    return checkout
+
+
+def build(app: App, checkout: Path, upload: bool) -> str:
+    """Tests, builds and uploads what is checked out. Returns words for the build."""
+    mine = folder(app)
+    env = {**os.environ, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
+    if Path(XCODE).is_dir():
+        env.setdefault("DEVELOPER_DIR", XCODE)
+    script = checkout / app.script
+    if not script.exists() or "--alpha" not in script.read_text():
+        raise Failed("This branch is from before the alpha app existed. Merge `main` into it.")
+    if not step(app.tests, mine / "tests.txt", 30, env, checkout):
+        raise Failed("The tests failed, so nothing was uploaded.")
+    if upload and locked():
+        raise Later("the Mac was locked before the build could be signed")
+    done = step((str(script), *(app.upload if upload else app.trial)), mine / "build.txt", 60, env, checkout)
+    tidy(checkout / app.archives if app.archives else mine / "builds")  # one that stopped halfway leaves files too
+    if not done:
+        if locked():
+            raise Later("the Mac was locked while it was building")
+        raise Failed("The tests passed, but the build or the upload failed.")
+    found = re.search(r"(?:Uploaded|Exported) build ([0-9.]+[0-9])", (mine / "build.txt").read_text())
+    return f"build {found[1]}" if found else "a new build"
+
+
+def tidy(builds: Path) -> None:
+    """Keeps the newest builds. Only this job writes to these folders."""
+    for old in sorted((p for p in builds.glob("*") if p.is_dir()), key=lambda p: p.stat().st_mtime)[:-KEEP]:
+        shutil.rmtree(old)
+
+
+# --- Saying how it went ---
+
+
+def comment(state: dict, name: str, repo: str, number: int, text: str) -> None:
+    """One comment for each app and pull request, changed in place."""
+    body = ("-f", f"body={text}")
+    if known := state["comments"].get(name):
+        where = f"repos/{repo}/issues/comments/{known}"
+        if subprocess.run(["gh", "api", "-X", "PATCH", where, *body], capture_output=True, timeout=60).returncode == 0:
+            return
+    made = out("gh", "api", f"repos/{repo}/issues/{number}/comments", *body, "--jq", ".id")
+    state["comments"][name] = int(made)
+
+
+def report(state: dict) -> None:
+    """Sends what was not sent yet. If GitHub does not answer, the next look sends it."""
+    for name, (repo, number, text) in list(state.get("unsent", {}).items()):
+        try:
+            comment(state, name, repo, number, text)
+        except (Stop, subprocess.TimeoutExpired) as problem:
+            say(f"The comment on {number} was not sent: {problem}")
+            continue
+        del state["unsent"][name]
+        save(state)
+
+
+def load() -> dict:
+    try:
+        return json.loads((HOME / "state.json").read_text())
+    except FileNotFoundError:
+        raise Stop('Name the apps\' checkouts first: make alpha-auto APPS="<folder> <folder>"') from None
+
+
+def save(state: dict) -> None:
+    fresh = HOME / "state.new"
+    fresh.write_text(json.dumps(state, indent=1))
+    fresh.replace(HOME / "state.json")
+
+
+# --- The commands ---
+
+
+def look(app: App, state: dict, again: bool, trial: int | None) -> None:
+    repo, source = state["apps"][app.name]
+    tried = state["tried"].setdefault(app.name, {})
+    if trial:
+        pull = json.loads(out("gh", "pr", "view", str(trial), "-R", repo, "--json", FIELDS))
+        if pull["isCrossRepository"]:
+            raise Stop("That branch is in somebody else's copy.")
+    else:
+        search = ("--label", app.label, "--state", "open", "--json", FIELDS)
+        pull, why = choose(json.loads(out("gh", "pr", "list", "-R", repo, *search)), tried, again)
+        if pull is None:
+            say(f"{app.name}: {why}.")
+            return
+    if locked() and not trial:
+        say(f"{app.name}: {pull['number']} waits, because the Mac is locked and nothing can be signed.")
+        return
+
+    commit = pull["headRefOid"][:7]
+    say(f"{app.name}: building {pull['number']} ({pull['headRefName']}) at {commit}")
+    try:
+        result = build(app, check_out(app, repo, source, pull), upload=not trial)
+        text = f"**{app.name} has this change:** {result}, from {commit}. TestFlight offers it in 5 to 15 minutes."
+    except Later as reason:
+        say(f"{app.name}: {pull['number']} at {commit} will be tried again, because {reason}.")
+        return
+    except Failed as problem:
+        result = f"failed. {problem}"
+        text = f"**Not on {app.name}:** {commit}. {problem} The details are in a log on the Mac. Push a fix to try again."
+    say(f"{app.name}: {pull['number']} at {commit}: {result}")
+    if trial:
+        return
+    # Before the comment: if GitHub does not answer, the same commit must not be uploaded twice.
+    tried[pull["headRefOid"]] = result
+    state.setdefault("unsent", {})[f"{app.name} {pull['number']}"] = [repo, pull["number"], text]
+    save(state)
+    report(state)
+
+
+def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
+    state = load()
+    with (HOME / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("A build is running already.") from None
+        report(state)
+        for app in APPS:
+            if app.name not in state["apps"] or (only and app.name != only):
+                continue
+            try:
+                look(app, state, again, trial)
+            except (Stop, subprocess.TimeoutExpired) as problem:
+                say(f"{app.name}: {problem}")  # the other apps still get their turn
+
+
+def on(checkouts: list[Path]) -> None:
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (HOME / "checkouts").mkdir(exist_ok=True)
+    try:
+        state = load()
+    except Stop:
+        state = {"apps": {}, "tried": {}, "comments": {}}
+    for checkout in checkouts:
+        found = [app for app in APPS if (checkout / app.script).exists()]
+        if not found:
+            raise Stop(f"{checkout} has none of the apps' upload scripts. Is it up to date with main?")
+        # owner/name, however the address is written
+        repo = re.sub(r"^.*[:/]([^/:]+/[^/]+?)(\.git)?$", r"\1", out("git", "remote", "get-url", "origin", cwd=checkout))
+        repo = out("gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")  # it may have moved
+        # The main checkout, which stays when a worktree is removed.
+        main = Path(out("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=checkout)).parent
+        for app in found:
+            settings = checkout / app.settings
+            if not settings.exists() or app.needs not in settings.read_text():
+                raise Stop(f"{settings} is missing{f' or has no {app.needs}' if app.needs else ''}. See the app's ios/README.md.")
+            (folder(app) / "builds").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(settings, folder(app) / "settings")
+            out("gh", "label", "create", app.label, "-R", repo, "--force", "--color", "6FD3C1",
+                "--description", f"Goes to {app.name} on the owner's iPhone")  # fmt: skip
+            state["apps"][app.name] = [repo, str(main)]
+            print(f"{app.name}: label {app.label} in {repo}")
+    if not state["apps"]:
+        raise Stop('Name the apps\' checkouts: make alpha-auto APPS="<folder> <folder>"')
+    save(state)
+    # A copy, so that switching branches here does not change the job.
+    shutil.copyfile(__file__, HOME / "alpha.py")
+    off(quiet=True)
+    log = str(HOME / "log.txt")
+    JOB.parent.mkdir(parents=True, exist_ok=True)
+    JOB.write_bytes(plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [str(Path(sys.executable).resolve()), str(HOME / "alpha.py"), "run"],
+        "StartInterval": MINUTES * 60,  # never two at once; a sleeping Mac looks when it wakes
+        "RunAtLoad": True,
+        "Nice": 5,
+        "EnvironmentVariables": {"PATH": os.environ["PATH"], "ALPHA_HOME": str(HOME)},  # gh, git, node and uv, as you have them
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    }))  # fmt: skip
+    done = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(JOB)], capture_output=True, text=True)
+    if done.returncode:
+        raise Stop(f"macOS refused the job: {done.stderr.strip()}")
+    print(f"Looks every {MINUTES} minutes. What it did: {log}")
+
+
+def off(quiet: bool = False) -> None:
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    JOB.unlink(missing_ok=True)
+    if not quiet:
+        print(f"Off. The builds and logs stay in {HOME}.")
+
+
+def main(words: list[str]) -> None:
+    match words:
+        case ["run"]:
+            run()
+        case ["run", "again"]:
+            run(again=True)
+        case ["trial", name, number] if number.isdigit() and name in {app.name for app in APPS}:
+            run(only=name, trial=int(number))  # builds one pull request; no label, upload or comment
+        case ["auto", "off"]:
+            off()
+        case ["auto", *folders]:
+            on([Path(name).expanduser().resolve() for name in folders])
+        case _:
+            raise Stop("Use make alpha or make alpha-auto.")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Stop as stop:
+        print(f"Error: {stop}", file=sys.stderr)
+        sys.exit(1)
