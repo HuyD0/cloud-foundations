@@ -175,16 +175,27 @@ def tidy(builds: Path) -> None:
 # --- Saying how it went ---
 
 
-def comment(state: dict, app: App, repo: str, pull: dict, text: str) -> None:
+def comment(state: dict, name: str, repo: str, number: int, text: str) -> None:
     """One comment for each app and pull request, changed in place."""
-    name = f"{app.name} {pull['number']}"
     body = ("-f", f"body={text}")
     if known := state["comments"].get(name):
         where = f"repos/{repo}/issues/comments/{known}"
         if subprocess.run(["gh", "api", "-X", "PATCH", where, *body], capture_output=True, timeout=60).returncode == 0:
             return
-    made = out("gh", "api", f"repos/{repo}/issues/{pull['number']}/comments", *body, "--jq", ".id")
+    made = out("gh", "api", f"repos/{repo}/issues/{number}/comments", *body, "--jq", ".id")
     state["comments"][name] = int(made)
+
+
+def report(state: dict) -> None:
+    """Sends what was not sent yet. If GitHub does not answer, the next look sends it."""
+    for name, (repo, number, text) in list(state.get("unsent", {}).items()):
+        try:
+            comment(state, name, repo, number, text)
+        except (Stop, subprocess.TimeoutExpired) as problem:
+            say(f"The comment on {number} was not sent: {problem}")
+            continue
+        del state["unsent"][name]
+        save(state)
 
 
 def load() -> dict:
@@ -236,9 +247,9 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
         return
     # Before the comment: if GitHub does not answer, the same commit must not be uploaded twice.
     tried[pull["headRefOid"]] = result
+    state.setdefault("unsent", {})[f"{app.name} {pull['number']}"] = [repo, pull["number"], text]
     save(state)
-    comment(state, app, repo, pull, text)
-    save(state)
+    report(state)
 
 
 def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
@@ -248,6 +259,7 @@ def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Stop("A build is running already.") from None
+        report(state)
         for app in APPS:
             if app.name not in state["apps"] or (only and app.name != only):
                 continue
@@ -297,7 +309,7 @@ def on(checkouts: list[Path]) -> None:
         "StartInterval": MINUTES * 60,  # never two at once; a sleeping Mac looks when it wakes
         "RunAtLoad": True,
         "Nice": 5,
-        "EnvironmentVariables": {"PATH": os.environ["PATH"]},  # it needs gh, git, node and uv, as you have them
+        "EnvironmentVariables": {"PATH": os.environ["PATH"], "ALPHA_HOME": str(HOME)},  # gh, git, node and uv, as you have them
         "StandardOutPath": log,
         "StandardErrorPath": log,
     }))  # fmt: skip

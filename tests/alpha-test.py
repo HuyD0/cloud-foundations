@@ -110,10 +110,14 @@ class Looking(Base):
         self.assertEqual(len(self.built()), 2)
         self.assertIn("build 6", alpha.comment.call_args.args[4])
 
-    def test_no_second_upload_when_the_comment_fails(self):
+    def test_a_comment_that_failed_is_sent_later_without_a_second_upload(self):
         alpha.comment.side_effect = alpha.Stop("GitHub did not answer")
         alpha.run()
+        self.assertEqual(len(alpha.load()["unsent"]), 1)
+        alpha.comment.side_effect = None
         alpha.run()
+        self.assertIn("build 5", alpha.comment.call_args.args[4])
+        self.assertEqual(alpha.load()["unsent"], {})
         self.assertEqual(len(self.built()), 1)
 
     def test_one_app_in_trouble_does_not_stop_the_others(self):
