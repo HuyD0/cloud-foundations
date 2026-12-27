@@ -23,7 +23,7 @@ locals {
   uses_foundry = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "foundry/")])
   foundry      = one(data.terraform_remote_state.foundry[*].outputs)
 
-  # The same for Google: gcp/ is read only while a chosen model is Google's.
+  # The speech identity and the Google models share the same Azure sign-in link.
   uses_google = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "google/")])
   google      = one(data.terraform_remote_state.gcp[*].outputs.gemini)
 
@@ -75,7 +75,7 @@ locals {
     GOOGLE_WIF_AUDIENCE    = trimsuffix(local.google.token_scope, "/.default")
     GOOGLE_WIF_PROVIDER    = local.google.provider
     GOOGLE_SERVICE_ACCOUNT = local.google.service_accounts[local.workload]
-  } : {})
+  } : {}, local.speech_env)
 }
 
 data "terraform_remote_state" "foundation" {
@@ -127,12 +127,16 @@ data "terraform_remote_state" "foundry" {
 }
 
 data "terraform_remote_state" "gcp" {
-  count = local.uses_google ? 1 : 0
+  count = local.uses_google || var.drill_speech != null ? 1 : 0
 
   backend = "azurerm"
   config  = merge(local.backend, { container_name = "tfstate", key = "gcp.tfstate" })
 
   lifecycle {
+    postcondition {
+      condition     = var.drill_speech == null || can(regex("^[0-9]{10,24}$", self.outputs.speech_account))
+      error_message = "Set up the dedicated speech account in gcp/ before enabling the voice."
+    }
     # The right to call Gemini is given there too, after the spend cap exists.
     postcondition {
       condition     = can(self.outputs.gemini.service_accounts[local.workload])

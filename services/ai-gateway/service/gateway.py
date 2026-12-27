@@ -4,6 +4,7 @@
     POST /attest/register    a new install proves itself, once
     POST /session            a signature in, a 15-minute token out
     POST /ai-gateway/anthropic/v1/messages   a model call
+    POST /ai-gateway/tts/v1/speak   read one reply after consent
     GET  /status             this install's spending and limits
 
 Every error is in Anthropic's envelope, because the apps call through
@@ -31,7 +32,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, gemini, identity, messages, prices, providers, responses, signin, tester
+from . import attest, gemini, identity, messages, prices, providers, responses, signin, speech, tester
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -126,6 +127,13 @@ class Gateway:
         self.traces = traces or MlflowTraces(self.tokens)
         self.ledger = Ledger(self.store, settings, now)
         self.signin = signin.SignIn(self.store, settings, now)
+        self.speech = None
+        try:
+            config = speech.Config.read(os.environ)
+            if config and "daily-drill-coach" in settings.apps[config.app].models:
+                self.speech = speech.Speech(config, client, self.tokens, self.store, now)
+        except (ValueError, KeyError):
+            _log("speech_disabled", reason="invalid_configuration")
         self.tester = tester.TesterSignIn(client, settings.tester) if settings.tester else None
         # Signing in takes three requests, and each app does it every 14 minutes.
         # The totals are high, so that a few strangers cannot use them up and
@@ -191,12 +199,12 @@ class Gateway:
 
     # ------------------------------------------------------------ one call
 
-    async def caller(self, request: Request) -> signin.Caller:
+    async def caller(self, request: Request, *, phone_only: bool = False) -> signin.Caller:
         """Who is calling, once the request limits and the token are in order."""
         if not self.call_limit.allow(_address(request)):
             raise _too_many("address")
         authorization = request.headers.get("authorization", "")
-        token = tester.token_in(authorization) if self.tester else None
+        token = tester.token_in(authorization) if self.tester and not phone_only else None
         try:
             if self.tester and token:
                 caller = await self.tester.caller(token)
@@ -718,3 +726,37 @@ async def status(request: Request) -> Response:
 @router.post("/ai-gateway/anthropic/v1/messages")
 async def model_call(request: Request) -> Response:
     return await _answer(request, "call", Gateway.model_call)
+
+
+async def _speak(gateway: Gateway, request: Request, request_id: str) -> Response:
+    service = gateway.speech
+    if service is None:
+        raise Problem(404, "not_found_error", "speech is off")
+    caller = await gateway.caller(request, phone_only=True)
+    if caller.app.name != service.config.app:
+        raise Problem(403, "permission_error", "speech is not available to this app")
+    raw = await _body(request, 20_000)
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or set(payload) != {"text"}:
+            raise ValueError
+        text = payload["text"]
+        if not isinstance(text, str) or not text.strip() or len(text.encode()) > speech.MAX_BYTES:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise Problem(400, "invalid_request_error", "send one short reply") from None
+    try:
+        async with asyncio.timeout(25):
+            audio = await service.render(caller.install, text)
+    except CapReached:
+        raise Problem(429, "rate_limit_error", f"{MARK_CAP}: the voice limit is used up") from None
+    except (TimeoutError, identity.IdentityError, providers.ProviderError, speech.Unavailable, httpx.HTTPError):
+        raise _unavailable("speech is unavailable") from None
+    return Response(audio, media_type="audio/mpeg", headers={
+        "Cache-Control": "no-store", "X-Request-Id": request_id,
+    })
+
+
+@router.post("/ai-gateway/tts/v1/speak")
+async def speak(request: Request) -> Response:
+    return await _answer(request, "speech", _speak)

@@ -121,3 +121,36 @@ run "rejects_other_azure_roles" {
 
   expect_failures = [var.azure_workloads]
 }
+
+run "no_speech_identity_by_default" {
+  command = plan
+  assert {
+    condition     = length(google_project_service.speech) == 0 && length(google_service_account.speech) == 0
+    error_message = "Speech must not be enabled implicitly."
+  }
+}
+
+run "speech_requires_the_gateway" {
+  command = plan
+  variables {
+    enable_drill_speech = true
+  }
+  expect_failures = [var.enable_drill_speech]
+}
+
+run "speech_is_separate_from_model_access" {
+  command = plan
+  variables {
+    azure_workloads     = { ai-gateway = { identity_name = "id-ai-gateway-dev-eastus2" } }
+    enable_drill_speech = true
+  }
+  assert {
+    condition = (
+      google_project_service.speech[0].service == "texttospeech.googleapis.com" &&
+      google_service_account.speech[0].account_id == "drill-speech" &&
+      google_service_account_iam_member.speech[0].role == "roles/iam.workloadIdentityUser" &&
+      toset(google_project_iam_custom_role.speech[0].permissions) == toset(["serviceusage.services.use"])
+    )
+    error_message = "Use the dedicated speech identity with only service consumption rights."
+  }
+}
