@@ -9,3 +9,6 @@ __pycache__/
 .env.*
 !.env.example
 !.env.*.example
+
+# What the gateway on this machine writes (make dev)
+.dev/

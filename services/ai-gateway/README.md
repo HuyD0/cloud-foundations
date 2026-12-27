@@ -22,6 +22,7 @@ and Terraform leaves the image alone.
 | Path | What it holds |
 |---|---|
 | `service/` | The gateway: a FastAPI app, its Dockerfile and pinned packages |
+| `dev/` | The same gateway for your own machine, answering from Ollama. Never in the image: [`docs/DEV.md`](docs/DEV.md) |
 | `tests/` | Tests for the service. They run offline |
 | `tools/deploy.sh` | What `make deploy` and `make rollback` run |
 | `tools/scrub.py` | Fails if this folder holds an ID, an e-mail address, a home path or key-shaped text |
@@ -37,6 +38,7 @@ From the top folder. They need Python 3.12 and, for the image, Docker.
 make check WHAT=services/ai-gateway     # the tests and the scrub, offline and without signing in
 make plan WHAT=services/ai-gateway      # what is live, and what a deploy would put there
 make -C services/ai-gateway run       # the service at http://127.0.0.1:8080
+make -C services/ai-gateway dev       # the same, answering from Ollama on this Mac: docs/DEV.md
 curl -i http://127.0.0.1:8080/healthz     # 204
 ```
 

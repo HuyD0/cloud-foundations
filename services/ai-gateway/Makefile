@@ -3,6 +3,7 @@
 #
 #   make check     the tests and the scrub
 #   make run       the service on this machine
+#   make dev       the service on this machine, answering from Ollama (docs/DEV.md)
 #   make image     build the container image for the server's processor type
 #   make plan      what is live, and what a deploy would put there
 #   make deploy    put the newest commit on GitHub's main live (asks first)
@@ -31,11 +32,12 @@ NAME        ?=
 # Optional query string, for example PROBE_QUERY=audience=openai
 PROBE_QUERY ?=
 
-.PHONY: help check test scrub run image probe plan deploy rollback logs clean
+.PHONY: help check test scrub run dev image probe plan deploy rollback logs clean
 
 help:
 	@echo "make check                              tests + scrub"
 	@echo "make run                                serve on http://127.0.0.1:$(PORT)"
+	@echo "make dev                                the same, answering from Ollama on this machine (docs/DEV.md)"
 	@echo "make image IMAGE=... TAG=...            docker build for linux/amd64 (no push)"
 	@echo "make probe GATEWAY_URL=... NAME=...     POST /probe/<name>; needs PROBE_TOKEN in the environment"
 	@echo "make plan                               what is live, and what a deploy would put there"
@@ -61,6 +63,10 @@ scrub:
 
 run: $(VENV)/.installed
 	$(PY) -m uvicorn service.app:app --host 127.0.0.1 --port $(PORT) --no-access-log
+
+# For building an app against. Never leaves this machine: see docs/DEV.md.
+dev: $(VENV)/.installed
+	$(PY) -m uvicorn dev.app:build --factory --host 127.0.0.1 --port $(PORT) --no-access-log
 
 # The Mac's processor differs from the server's, so the platform is named.
 # The build context is service/, so nothing else in the repo enters the image.
