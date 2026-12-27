@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .prices import PRICES
-from .providers import ConfigError, FoundryConfig, OpenAIConfig, split_model
+from .providers import ConfigError, FoundryConfig, GoogleConfig, OpenAIConfig, split_model
 
 # Each logical name maps to ANTHROPIC_MODEL unless GATEWAY_MODELS (JSON,
 # {"logical name": "model"}) says otherwise. Either can name any model with a
@@ -118,6 +118,8 @@ class Settings:
             OpenAIConfig.from_env(env)
         if "foundry" in labs:
             FoundryConfig.from_env(env)
+        if "google" in labs:
+            GoogleConfig.from_env(env)
         if not _ACCOUNT.fullmatch(env["SPEND_STORAGE_ACCOUNT"]):
             invalid.append("SPEND_STORAGE_ACCOUNT")
         if not _TABLE.fullmatch(env["SPEND_TABLE"]):

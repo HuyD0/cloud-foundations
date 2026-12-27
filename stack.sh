@@ -4,7 +4,7 @@
 #
 #   ./stack.sh bootstrap       once: state storage, the pipeline's identity, GitHub's settings
 #   ./stack.sh plan            what 'up' would change, without changing it
-#   ./stack.sh up              azure, foundry, databricks, then the optional ai-gateway and gcp
+#   ./stack.sh up              azure, foundry, databricks, then the optional gcp and ai-gateway
 #   ./stack.sh down            the same folders in reverse; bootstrap and the gateway's identity stay
 #   ./stack.sh up gcp          one or more named folders only
 #   ./stack.sh settings save      copy your terraform.tfvars files to the state storage
@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-FOLDERS="azure foundry databricks databricks-gateway ai-gateway-foundation ai-gateway gcp"
+FOLDERS="azure foundry databricks databricks-gateway ai-gateway-foundation gcp ai-gateway"
 
 # Built once and kept: the model providers trust the identity in it. 'down' removes it only by name.
 KEPT="ai-gateway-foundation"
@@ -94,6 +94,8 @@ built_on() {
     foundry)    echo "databricks databricks-gateway ai-gateway" ;;
     databricks) echo "databricks-gateway ai-gateway" ;;
     ai-gateway-foundation) echo "ai-gateway" ;;
+    # Only while a chosen model is Google's.
+    gcp)        if grep -q '^[^#]*"google/' ai-gateway/models.auto.tfvars 2>/dev/null; then echo "ai-gateway"; fi ;;
   esac
 }
 

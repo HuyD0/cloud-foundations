@@ -2,7 +2,7 @@
 
 What the service does for a phone, which settings it needs, and what is still unproven.
 
-It serves iPhone apps. An iPhone with a TestFlight build signed in and got an answer from Claude on 25 December 2026. OpenAI's models, at OpenAI and in Microsoft Foundry, are built and tested offline only.
+It serves iPhone apps. An iPhone with a TestFlight build signed in and got an answer from Claude on 25 December 2026. The next day one short text question was answered by OpenAI and by Microsoft Foundry. Google's Gemini models are built and tested offline only.
 
 ## What a phone calls
 
@@ -65,6 +65,15 @@ The apps always speak Claude's format. For `openai/...` and `foundry/...`, [`res
 - `max_tokens` must be at least 16.
 - OpenAI is told not to store the call, and to use its standard speed, whatever the project's setting is.
 
+For `google/...`, [`gemini.py`](../service/gemini.py) does the same in Google's generateContent format. What differs from Claude:
+
+- `temperature`, `top_p` and `top_k` are left out here too, and the model's thinking is not passed on.
+- Gemini signs its tool calls and refuses the next request without that signature. It travels inside the tool call's ID, so an app must send the ID back unchanged. A call made by another lab's model is marked as unsigned, which Google allows but says can lower the quality.
+- Thinking counts towards `max_tokens`. A low limit can end the answer before it starts.
+- Pictures must be JPEG, PNG or WebP. GIF is refused.
+- Google ignores the parts of a form it does not know, so an answer can be looser than the form.
+- Calls go to Google's `global` location, which is the cheapest and has every model. Google may handle them in any country, and by default keeps them in a cache for up to 24 hours. Its terms also let it log prompts to look for abuse.
+
 ## Settings
 
 With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The settings for signing in to Anthropic, Azure and Databricks are in [service/README.md](../service/README.md).
@@ -75,10 +84,11 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | `ANTHROPIC_MODEL` | required | The model behind every logical name, from any lab. It must have a price in `service/prices.py` |
 | `GATEWAY_MODELS` | none | JSON, to give one logical name another model: `{"play-planner": "openai/gpt-6-luna"}` |
 | `FOUNDRY_ENDPOINT` | none | `https://<account>.openai.azure.com`. Required when a chosen model is in Foundry |
+| `GOOGLE_PROJECT_ID`, `GOOGLE_WIF_AUDIENCE`, `GOOGLE_WIF_PROVIDER`, `GOOGLE_SERVICE_ACCOUNT` | none | How to sign in to Google, from `gcp/`. Required when a chosen model is Google's |
 | `SPEND_STORAGE_ACCOUNT`, `SPEND_TABLE` | required | The Azure table for devices and spending |
 | `INSTALL_DAY_USD`, `INSTALL_MONTH_USD` | 1, 10 | Limits for one install of one app |
 | `APP_DAY_USD` | 5 | Limit for one app, all installs together |
-| `PROVIDER_MONTH_USD` | 90 | Limit at each lab, counted apart, so two labs can reach twice this. Below the US$100 set at Anthropic. OpenAI's own limit is set in its project |
+| `PROVIDER_MONTH_USD` | 90 | Limit at each lab, counted apart, so three labs can reach three times this. Below the US$100 set at Anthropic. OpenAI's own limit is set in its project, and Google's in `gcp/` |
 | `NEW_INSTALLS_PER_DAY` | 20 | For each app |
 | `MAX_OUTPUT_TOKENS`, `MAX_BODY_BYTES` | 16000, 8000000 | The largest request |
 | `DATABRICKS_HOST`, `DATABRICKS_TRACE_EXPERIMENT_ID` | none | Where traces go. No experiment means no traces |
@@ -107,9 +117,10 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 - That a token is always at least one byte of text, which the worst-case price assumes. The labs do not state it.
 - Which error Anthropic sends when the workspace's own monthly limit is used up. Its page says a plain 400, which the app sees as a refused request.
 
-- Any real answer from an OpenAI model through this service, at OpenAI or in Foundry. The formats come from the labs' documentation.
+- Pictures, tools and answers in a form from an OpenAI model, at OpenAI or in Foundry. Only a short text question was tried.
+- Anything from Google: signing in, and any real answer. The formats come from Google's documentation. The streaming address (`alt=sse`) is not in it, and comes from Google's own Python client.
 - What a picture costs on OpenAI's newest models. Its table stops at GPT-6 Astra and GPT-5.6. The gateway sets aside 5,000 tokens for each, and charges what the lab counts.
 
 ## Not built yet
 
-`/feedback`, `/models`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored), and Google.
+`/feedback`, `/models`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).

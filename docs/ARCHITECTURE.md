@@ -27,7 +27,7 @@ flowchart LR
   BL --> FR
   FR -- "Entra token, no key" --> LAB
   FR -. "managed identity, when chosen" .-> F
-  FR -. "Entra token, no key" .-> G
+  FR -. "Entra token, no key, when chosen" .-> G
   FR -- "traces" --> TR
 ```
 
@@ -63,7 +63,7 @@ Nothing here uses a stored password or key. Each arrow is a different way of pro
 | The gateway | Microsoft Foundry | Managed identity of a second access connector, registered as a Unity Catalog service credential | `foundry/`, `databricks/` |
 | The personal AI gateway | Anthropic, OpenAI | Workload identity federation: they trust its Entra token. Set up by hand in their consoles | `ai-gateway-foundation/`, [console steps](ai-gateway/CONSOLE-STEPS.md) |
 | The personal AI gateway | Microsoft Foundry | Entra token of its managed identity, with the right to call OpenAI's models there. Only while a chosen model is in Foundry | `ai-gateway/` |
-| The personal AI gateway, later | Google | The same: Google trusts its Entra token | `gcp/` |
+| The personal AI gateway | Google | Workload identity federation, as with the labs, and then as a Google service account that may only call models. Only while a chosen model is Google's | `gcp/` |
 
 A **federation policy** is only needed when the caller's token comes from somewhere the receiver
 does not already trust. GitHub is such a place for both Azure and Databricks. Entra ID is not,
@@ -95,6 +95,7 @@ flowchart LR
   DB --> AG
   AF["ai-gateway-foundation<br/>(stays)"] --> AG
   AF -. "looked up by name" .-> GCP["gcp"]
+  GCP -. "for a Google model" .-> AG
 ```
 
 This is why the order matters, and why `stack.sh` exists: it applies them in order and destroys

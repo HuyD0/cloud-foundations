@@ -12,6 +12,10 @@ OpenAI (docs: "Workload identity token exchange" and the Responses reference):
     POST https://auth.openai.com/oauth/token   JSON body, grant type token-exchange
     POST {base}/responses                      Authorization: Bearer <token>
 
+Google (docs: the references of STS "token" and of "generateAccessToken"), two steps:
+    POST https://sts.googleapis.com/v1/token             JSON body, grant type token-exchange
+    POST https://iamcredentials.googleapis.com/v1/...    as the service account that may call models
+
 Rules kept by this module:
 - No token is ever logged, returned to the caller of a probe, or put in an
   exception. Error text from a provider is cut short. Before it is kept, the
@@ -118,6 +122,14 @@ _FOUNDRY_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\.openai\.azure\.com")
 FOUNDRY_TEST_HOSTS: frozenset[str] = frozenset()  # only the offline tests add to it
 # What the Azure token must be for (Microsoft Learn: scope https://ai.azure.com/.default).
 FOUNDRY_RESOURCE = "https://ai.azure.com"
+
+
+# Google's addresses are fixed. No setting can change them.
+GOOGLE_STS = "https://sts.googleapis.com/v1/token"
+GOOGLE_CREDENTIALS = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts"
+GOOGLE_API = "https://aiplatform.googleapis.com/v1"
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+GOOGLE_TOKEN_SECONDS = 3600
 
 
 def split_model(model: str) -> tuple[str, str]:
@@ -335,6 +347,42 @@ class FoundryConfig:
         return cls(base_url=f"{endpoint}/openai/v1")
 
 
+_GOOGLE_SETTINGS = {
+    "GOOGLE_PROJECT_ID": re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]"),
+    "GOOGLE_WIF_AUDIENCE": re.compile(r"api://[A-Za-z0-9.-]{1,100}"),
+    "GOOGLE_WIF_PROVIDER": re.compile(
+        r"projects/[0-9]{1,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}"
+        r"/providers/[a-z0-9-]{4,32}"
+    ),
+    "GOOGLE_SERVICE_ACCOUNT": re.compile(
+        r"[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class GoogleConfig:
+    project_id: str
+    audience: str
+    provider: str
+    service_account: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> GoogleConfig:
+        _require(env, list(_GOOGLE_SETTINGS))
+        # Parts of an address, so nothing but the documented shapes may pass.
+        invalid = [name for name, shape in _GOOGLE_SETTINGS.items() if not shape.fullmatch(env[name])]
+        if invalid:
+            raise ConfigError([], invalid)
+        return cls(*(env[name] for name in _GOOGLE_SETTINGS))
+
+    @property
+    def models_url(self) -> str:
+        """`global` has every main model at the lowest price. Google may handle a
+        request in any country. The prices in prices.py are for this location."""
+        return f"{GOOGLE_API}/projects/{self.project_id}/locations/global/publishers/google/models"
+
+
 # ---------------------------------------------------------------- helpers
 
 
@@ -344,9 +392,10 @@ REMOVED = "[removed]"
 PIECE = 16
 
 # Text shaped like a credential, whoever it belongs to: a JWT (or the start
-# of one) and an "sk-" key.
+# of one), an "sk-" key and Google's "ya29." token.
 _CREDENTIAL_SHAPES = re.compile(
     r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+){0,2}|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}"
+    r"|ya29\.[A-Za-z0-9_.-]+"
 )
 
 
@@ -418,7 +467,7 @@ def _error_from_body(
 ) -> ProviderError:
     """Turn a refused request into a ProviderError.
 
-    Understands three shapes:
+    Understands these shapes (Google has the first, with a number as code and a word as status):
       Anthropic and OpenAI API:  {"error": {"type": ..., "code": ..., "message": ...}}
       OAuth style (RFC 6749):    {"error": "invalid_grant", "error_description": ...}
       anything else:             kind "http_error", no message
@@ -433,7 +482,9 @@ def _error_from_body(
     if isinstance(data, dict):
         error = data.get("error")
         if isinstance(error, dict):
-            kind = _kind(error.get("code") or error.get("type"), secrets, kind)
+            words = (error.get(name) for name in ("code", "type", "status"))
+            word = next((word for word in words if isinstance(word, str) and word), None)
+            kind = _kind(word, secrets, kind)
             message = _clean(error.get("message"), secrets)
         elif isinstance(error, str):
             kind = _kind(error, secrets, kind)
@@ -447,9 +498,10 @@ async def _post_json(
     url: str,
     body: dict[str, Any],
     secrets: tuple[str, ...],
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     try:
-        response = await client.post(url, json=body)
+        response = await client.post(url, json=body, headers=headers)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise ProviderError(stage, None, "unreachable") from exc
     if response.status_code != 200:
@@ -810,6 +862,41 @@ async def call_openai(
         "request_id": request_id,
         **times.result(),
     }
+
+
+# ------------------------------------------------------------------ Google
+
+
+async def exchange_google(
+    client: httpx.AsyncClient, config: GoogleConfig, identity_token: str
+) -> Exchanged:
+    """Trade the Azure identity token for one of Google's, and that for a token
+    of the service account, the only one that may call models."""
+    first = _exchanged(
+        await _post_json(
+            client,
+            "exchange",
+            GOOGLE_STS,
+            {
+                "grantType": OPENAI_GRANT,  # the same standard, RFC 8693
+                "audience": f"//iam.googleapis.com/{config.provider}",
+                "scope": GOOGLE_SCOPE,
+                "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
+                "subjectToken": identity_token,
+                "subjectTokenType": OPENAI_SUBJECT_TYPE,
+            },
+            (identity_token,),
+        )
+    )
+    data = await _post_json(
+        client,
+        "exchange",
+        f"{GOOGLE_CREDENTIALS}/{config.service_account}:generateAccessToken",
+        {"scope": [GOOGLE_SCOPE], "lifetime": f"{GOOGLE_TOKEN_SECONDS}s"},
+        (identity_token, first.access_token),
+        {"authorization": f"Bearer {first.access_token}"},
+    )
+    return _exchanged({"access_token": data.get("accessToken"), "expires_in": GOOGLE_TOKEN_SECONDS})
 
 
 # -------------------------------------------------------------- Databricks

@@ -82,6 +82,7 @@ make deploy WHAT=gcp
 2. In the app, request an Azure token for `token_scope` from `terraform output gemini`, and
    exchange it with Google using `provider` and the app's service account.
    If sign-in is refused, decode the token: its issuer must end in `/v2.0`.
+   The personal AI gateway does this already, with the values Terraform hands it.
 
 The app can call models and nothing else. Google's newer Interactions API needs more; for that,
 add `roles/aiplatform.user` to the workload's `roles`.

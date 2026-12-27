@@ -72,6 +72,16 @@ override_data {
   } }
 }
 
+override_data {
+  target = data.terraform_remote_state.gcp
+  values = { outputs = { gemini = {
+    project_id       = "project-a"
+    token_scope      = "api://google-audience/.default"
+    provider         = "projects/1/locations/global/workloadIdentityPools/pool/providers/entra"
+    service_accounts = { ai-gateway = "gateway@project-a.iam.gserviceaccount.com" }
+  } } }
+}
+
 variables {
   subscription_id       = "00000000-0000-0000-0000-000000000000"
   tenant_id             = "00000000-0000-4000-8000-000000000001"
@@ -158,6 +168,10 @@ run "one_feature_on_another_model" {
     condition     = length(azurerm_role_assignment.foundry) == 0 && !contains(keys(local.environment), "FOUNDRY_ENDPOINT")
     error_message = "Without a Foundry model the gateway gets no access to Foundry."
   }
+  assert {
+    condition     = length(data.terraform_remote_state.gcp) == 0 && !contains(keys(local.environment), "GOOGLE_PROJECT_ID")
+    error_message = "Without a Google model the gateway does not need gcp/."
+  }
 }
 
 run "a_model_in_foundry" {
@@ -181,6 +195,29 @@ run "a_foundry_model_that_is_not_deployed" {
     models = { default = "foundry/missing" }
   }
   expect_failures = [data.terraform_remote_state.foundry]
+}
+
+run "a_model_at_google" {
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a", "b"] } }
+    models = { default = "m", by_feature = { b = "google/n" } }
+  }
+  assert {
+    condition     = local.environment.GOOGLE_PROJECT_ID == "project-a" && local.environment.GOOGLE_WIF_AUDIENCE == "api://google-audience" && endswith(local.environment.GOOGLE_WIF_PROVIDER, "/providers/entra") && startswith(local.environment.GOOGLE_SERVICE_ACCOUNT, "gateway@")
+    error_message = "The service must be told how to sign in to Google."
+  }
+}
+
+run "a_google_model_before_gcp_is_ready" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.gcp
+    values = { outputs = { gemini = null } }
+  }
+  variables {
+    models = { default = "google/n" }
+  }
+  expect_failures = [data.terraform_remote_state.gcp]
 }
 
 run "a_model_from_an_unknown_lab" {
