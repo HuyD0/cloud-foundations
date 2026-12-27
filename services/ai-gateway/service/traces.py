@@ -27,7 +27,7 @@ FIELDS = (
     "request_id", "lab_request_id", "app", "install", "feature", "logical_model",
     "provider", "model", "outcome", "status", "stop_reason", "input_tokens", "cache_read_tokens",
     "cache_write_tokens", "output_tokens", "cost_micros", "cost_basis", "first_event_ms",
-    "total_ms", "app_version", "build", "cap",
+    "total_ms", "app_version", "build", "cap", "source", "verdict", "os_version",
 )  # fmt: skip
 
 
@@ -44,7 +44,8 @@ def only_listed(record: dict[str, Any]) -> dict[str, Any]:
 
 
 # What traces can be filtered by in MLflow. Every copy of the gateway uses the same names.
-TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap")
+TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap",
+        "source", "verdict", "os_version")  # fmt: skip
 
 
 def tags(record: dict[str, Any]) -> dict[str, str]:
@@ -112,7 +113,8 @@ class MlflowTraces:
             mlflow.set_experiment(experiment_id=experiment)
             self._experiment = experiment
         span = mlflow.start_span_no_context(
-            name="gateway.call",
+            # A call answered on the phone is only reported here (usage.py).
+            name="device.call" if record.get("source") == "on_device" else "gateway.call",
             span_type="CHAT_MODEL",
             start_time_ns=start_ns,
             tags=tags(record),

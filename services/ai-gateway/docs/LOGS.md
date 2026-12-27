@@ -20,6 +20,7 @@ Every answer to a phone carries its request ID, in the `X-Request-Id` header and
 | `call` | A request that got as far as the model. `outcome=ok` is an answer that ended by itself; `max_tokens` and `refusal` did not |
 | `refused` | Turned away before that. `step` says where, `reason` says why |
 | `cap_reached` | A spending limit is used up. `cap` names it |
+| `usage` | The app reported answers of the phone's own model. `taken` and `ignored` count them |
 | `registered` | A new install signed up, or an old one did so again |
 | `store_failed`, `settle_failed`, `unsettled` | The spending records could not be reached |
 | `not_configured` | A setting is missing or wrong. It names the setting, never the value |

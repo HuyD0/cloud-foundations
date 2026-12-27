@@ -50,18 +50,23 @@ LABEL = "com.cloud-foundations.traces"
 JOB = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 
 # One row for each call to a model, from the gateway's own notes (services/ai-gateway/service/traces.py).
+# A phone that heard no answer sends its report again, so of equal reports one counts.
 CALLS = """
 create or replace view calls as
-select time, attributes['gw.app']::varchar as app, attributes['gw.feature']::varchar as feature,
+select time, coalesce(attributes['gw.source']::varchar, 'gateway') as source,
+  attributes['gw.app']::varchar as app, attributes['gw.feature']::varchar as feature,
   attributes['gw.provider']::varchar as provider,
   attributes['gw.model']::varchar as model, attributes['gw.outcome']::varchar as outcome,
   attributes['gw.input_tokens']::bigint as input_tokens,
   attributes['gw.output_tokens']::bigint as output_tokens,
   attributes['gw.cost_micros']::bigint / 1e6 as usd,
   attributes['gw.cost_basis']::varchar as cost_basis,
+  attributes['gw.verdict']::varchar as verdict, attributes['gw.os_version']::varchar as os_version,
   attributes['gw.build']::varchar as build, attributes['gw.cap']::varchar as cap,
   attributes['gw.total_ms']::bigint as total_ms, attributes['gw.request_id']::varchar as request_id
-from ({spans}) where name = 'gateway.call' order by time
+from ({spans}) where name in ('gateway.call', 'device.call')
+qualify name = 'gateway.call' or row_number() over (partition by request_id order by time) = 1
+order by time
 """
 
 

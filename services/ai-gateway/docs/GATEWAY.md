@@ -13,14 +13,26 @@ It serves iPhone apps. An iPhone with a TestFlight build signed in and got an an
 | `POST /attest/register` | `{"key_id", "attestation", "challenge"}` | `204` |
 | `POST /session` | `{"key_id", "assertion", "challenge"}` | `{"token", "expires_in": 900}` |
 | `POST /ai-gateway/anthropic/v1/messages` | Anthropic Messages, `"stream": true` | Claude's event stream: its own, unchanged, or one made from OpenAI's |
+| `POST /usage` | `{"events": [...]}`, how answers of the phone's own model went | `204` |
 | `GET /status` | none | this install's spending and limits, day and month |
 
-The last two need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
+The last three need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
 
 What the phone signs:
 
 - To register: the SHA-256 of the challenge's bytes.
 - For a session: the SHA-256 of the text `botlane-gateway-session-v1`, the challenge's bytes, and the key ID as text, joined.
+
+## Answers the phone gave itself
+
+An answer from the phone's own model never passes through here. The app may report afterwards how it went, at most 20 answers in one request and one request a minute:
+
+`{"id": "<32 hex letters>", "at": 1798300000, "feature": "reminder", "outcome": "ok", "verdict": "kept", "total_ms": 640, "input_tokens": 210, "output_tokens": 35, "os": "27.3"}`
+
+- The first four are required. `outcome` is `ok`, `failed`, `timeout`, `cancelled` or `fallback`. `verdict` is `kept`, `edited` or `rejected`. The features are in [usage.py](../service/usage.py).
+- **No text.** Anything that is not one of the listed words or a number is ignored. For captured lines and note tags the times and token counts are dropped too, because they could hint at what was written.
+- A report becomes a trace called `device.call`. It touches no spending limit, because no model is called.
+- `204` means received, not kept: a report that cannot be written is lost, like a trace. The same `id` may be sent twice, and `make query` counts it once.
 
 ## What the answers mean
 

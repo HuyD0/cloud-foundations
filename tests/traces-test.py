@@ -69,6 +69,16 @@ class Traces(unittest.TestCase):
         self.assertIn("1", self.query(f"select events[1].attributes['deep']::int as deep from {DRILL}.c_otel_spans"))
         self.assertIn("c_otel_spans", self.query(""))
 
+    def test_a_report_sent_twice_counts_once(self):
+        db = source()
+        for _ in range(2):
+            db.execute(f"""insert into source.{GATEWAY}.a_otel_spans select now(), 'device.call',
+              '{{"gw.source":"on_device","gw.verdict":"kept","gw.request_id":"od_1"}}'::json::variant, []""")
+        traces.copy(db, SPANS)
+        found = self.query("select 'n' || count(*) as n, source, any_value(verdict) as v from calls group by all")
+        self.assertRegex(found, r"n1 +│ on_device │ kept")
+        self.assertRegex(found, r"n2 +│ gateway")
+
     def test_a_query_cannot_change_the_copy(self):
         traces.copy(source(), SPANS)
         with self.assertRaises(traces.Stop):
