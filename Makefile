@@ -21,7 +21,7 @@ SHELLCHECK := koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745
 # On GitHub nobody can type yes: the approval happened there. That way also refuses to delete anything.
 APPLY := $(if $(filter true,$(GITHUB_ACTIONS)),deploy,up)
 
-.PHONY: help folders check plan deploy rollback destroy logs sync query sync-auto bootstrap settings-save settings-restore named one-kind
+.PHONY: help folders check plan deploy rollback destroy logs sync query sync-auto alpha alpha-auto bootstrap settings-save settings-restore named one-kind
 
 help:
 	@echo "make check    [WHAT=folder]            offline checks; without WHAT, all of them"
@@ -33,6 +33,8 @@ help:
 	@echo "make sync                              copy the AI traces from Databricks to this Mac"
 	@echo "make query     [SQL='from calls']      query that copy; costs nothing (docs/TRACES.md)"
 	@echo "make sync-auto [OFF=1]                 look daily and fetch only new rows, or stop"
+	@echo "make alpha    [AGAIN=1]                send labelled pull requests to the alpha apps now (docs/ALPHA.md)"
+	@echo "make alpha-auto [APPS=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo
 	@echo "make bootstrap                         once: state storage and GitHub's settings"
 	@echo "make settings-save                     copy your ignored settings files to Azure"
@@ -56,6 +58,7 @@ check/scripts:
 	tests/stack-test.sh
 	tests/make-test.sh
 	$(UV) run -q --script tests/traces-test.py
+	$(UV) run -q --script tests/alpha-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*
@@ -104,6 +107,12 @@ query:
 
 sync-auto:
 	@tools/traces.py auto $(if $(OFF),off)
+
+alpha:
+	@tools/alpha.py run $(if $(AGAIN),again)
+
+alpha-auto:
+	@tools/alpha.py auto $(if $(OFF),off,$(APPS))
 
 bootstrap:
 	@./stack.sh bootstrap

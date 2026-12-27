@@ -1,0 +1,174 @@
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Offline test of tools/alpha.py. Nothing is built, uploaded or posted."""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import alpha
+
+LANE, PLAY, DRILL = alpha.APPS
+
+
+def pull(number=1, commit="a" * 40, fork=False):
+    return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.put(HOME=self.home)
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+
+    def put(self, **values):
+        for name, value in values.items():
+            patch = mock.patch.object(alpha, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+
+class Choosing(unittest.TestCase):
+    def test_the_one_with_the_label(self):
+        self.assertEqual(alpha.choose([pull(7)], {})[0]["number"], 7)
+
+    def test_a_branch_from_another_copy_is_never_built(self):
+        self.assertIsNone(alpha.choose([pull(fork=True)], {}, again=True)[0])
+
+    def test_two_labels_build_nothing(self):
+        found, why = alpha.choose([pull(1), pull(2)], {})
+        self.assertIsNone(found)
+        self.assertIn("1, 2", why)
+
+    def test_a_commit_is_tried_once_unless_asked(self):
+        tried = {"a" * 40: "failed."}
+        self.assertIsNone(alpha.choose([pull()], tried)[0])
+        self.assertIsNotNone(alpha.choose([pull()], tried, again=True)[0])
+        self.assertIsNotNone(alpha.choose([pull(commit="b" * 40)], tried)[0])
+
+
+class Looking(Base):
+    def setUp(self):
+        super().setUp()
+        self.pulls = {("o/lane", "alpha"): [pull()], ("o/lane", "alpha-play"): [], ("o/drill", "alpha"): []}
+        self.locked = False
+        self.put(out=self.out, locked=lambda: self.locked, check_out=mock.Mock(), comment=mock.Mock(),
+                 build=mock.Mock(return_value="build 5"))  # fmt: skip
+        apps = {LANE.name: ["o/lane", "/x"], PLAY.name: ["o/lane", "/x"], DRILL.name: ["o/drill", "/y"]}
+        alpha.save({"apps": apps, "tried": {}, "comments": {}})
+
+    def out(self, *command, cwd=None):
+        if command[:3] == ("gh", "pr", "view"):
+            return json.dumps(pull(int(command[3])))
+        self.assertEqual(command[:3], ("gh", "pr", "list"))
+        return json.dumps(self.pulls[command[4], command[6]])
+
+    def built(self):
+        return [call.args[0].name for call in alpha.build.call_args_list]
+
+    def test_each_label_goes_to_its_own_app(self):
+        self.pulls = {("o/lane", "alpha"): [pull(1)], ("o/lane", "alpha-play"): [pull(1)], ("o/drill", "alpha"): [pull(9)]}
+        alpha.run()
+        self.assertEqual(self.built(), ["BotLane Alpha", "Play Alpha", "Drill Alpha"])
+
+    def test_it_is_remembered_and_reported_once(self):
+        alpha.run()
+        alpha.run()
+        self.assertEqual(self.built(), ["BotLane Alpha"])
+        self.assertIn("build 5", alpha.comment.call_args.args[4])
+
+    def test_a_failure_is_reported_and_not_repeated(self):
+        alpha.build.side_effect = alpha.Failed("The tests failed, so nothing was uploaded.")
+        alpha.run()
+        alpha.run()
+        self.assertEqual(len(self.built()), 1)
+        self.assertIn("tests failed", alpha.comment.call_args.args[4])
+
+    def test_a_locked_mac_waits_and_does_not_use_up_the_commit(self):
+        self.locked = True
+        alpha.run()
+        alpha.build.assert_not_called()
+        self.locked = False
+        alpha.build.side_effect = [alpha.Later("the Mac was locked while it was building"), "build 6"]
+        alpha.run()
+        alpha.comment.assert_not_called()
+        alpha.run()
+        self.assertEqual(len(self.built()), 2)
+        self.assertIn("build 6", alpha.comment.call_args.args[4])
+
+    def test_no_second_upload_when_the_comment_fails(self):
+        alpha.comment.side_effect = alpha.Stop("GitHub did not answer")
+        alpha.run()
+        alpha.run()
+        self.assertEqual(len(self.built()), 1)
+
+    def test_one_app_in_trouble_does_not_stop_the_others(self):
+        self.pulls["o/drill", "alpha"] = [pull(9)]
+        alpha.build.side_effect = [alpha.Stop("git failed"), "build 7"]
+        alpha.run()
+        self.assertEqual(self.built(), ["BotLane Alpha", "Drill Alpha"])
+
+    def test_a_trial_leaves_no_trace(self):
+        alpha.run(only="Drill Alpha", trial=4)
+        self.assertEqual(self.built(), ["Drill Alpha"])
+        self.assertFalse(alpha.build.call_args.kwargs["upload"])
+        alpha.comment.assert_not_called()
+        self.assertEqual(alpha.load()["tried"], {})
+
+
+class Building(Base):
+    def build(self, app=LANE, script="--alpha)", steps=(True, True), locked=(False, False)):
+        (self.home / app.script).parent.mkdir(parents=True, exist_ok=True)
+        (self.home / app.script).write_text(script)
+        (alpha.folder(app)).mkdir()
+        (alpha.folder(app) / "build.txt").write_text("Uploaded build 20261227.5 from abc. App Store")
+        self.put(step=mock.Mock(side_effect=steps), locked=mock.Mock(side_effect=locked), tidy=mock.Mock())
+        return alpha.build(app, self.home, upload=True)
+
+    def test_every_upload_is_an_alpha(self):
+        for app in alpha.APPS:
+            self.assertEqual((app.upload[0], app.trial[0]), ("--alpha", "--alpha"))
+
+    def test_the_build_number_is_read(self):
+        self.assertEqual(self.build(), "build 20261227.5")
+        self.assertEqual(alpha.step.call_args.args[0], (str(self.home / LANE.script), "--alpha"))
+
+    def test_failed_tests_stop_the_upload(self):
+        with self.assertRaises(alpha.Failed):
+            self.build(steps=[False])
+        self.assertEqual(alpha.step.call_count, 1)
+
+    def test_a_branch_without_alpha_never_reaches_the_script(self):
+        with self.assertRaises(alpha.Failed):
+            self.build(script="--play)")
+        alpha.step.assert_not_called()
+
+    def test_locking_the_mac_is_not_the_commits_fault(self):
+        with self.assertRaises(alpha.Later):
+            self.build(steps=[True, False], locked=[False, True])
+        alpha.tidy.assert_called_once()
+
+    def test_only_old_builds_go(self):
+        for n in range(5):
+            (self.home / "b" / str(n)).mkdir(parents=True)
+            os.utime(self.home / "b" / str(n), (n, n))
+        alpha.tidy(self.home / "b")
+        self.assertEqual(sorted(p.name for p in (self.home / "b").iterdir()), ["2", "3", "4"])
+
+
+if __name__ == "__main__":
+    unittest.main()
