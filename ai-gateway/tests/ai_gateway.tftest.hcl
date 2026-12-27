@@ -459,6 +459,7 @@ run "voice_uses_separate_bounded_allowance_even_without_google_text_models" {
       local.environment.DRILL_SPEECH_AUDIENCE == "api://google-audience" &&
       local.environment.DRILL_SPEECH_ACCOUNT == "111111111111111111111" &&
       startswith(local.environment.DRILL_SPEECH_PROVIDER, "//iam.googleapis.com/projects/") &&
+      !can(local.environment.DRILL_OPENAI_VOICE_MONTH_USD) &&
       !can(local.environment.GOOGLE_SERVICE_ACCOUNT)
     )
     error_message = "Only the speech route gets those settings."
@@ -470,6 +471,60 @@ run "rejects_a_higher_speech_limit" {
   variables {
     apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
     drill_speech = { app = "app-one", limit = 900001 }
+  }
+  expect_failures = [var.drill_speech]
+}
+
+run "paid_voice_needs_a_separate_budget" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", openai_voice_month_usd = 1 }
+  }
+  override_data {
+    target = data.terraform_remote_state.gcp
+    values = { outputs = {
+      speech_account = "111111111111111111111"
+      gemini = {
+        project_id       = "project-a"
+        token_scope      = "api://google-audience/.default"
+        provider         = "projects/1/locations/global/workloadIdentityPools/pool/providers/entra"
+        service_accounts = { ai-gateway = "gateway@project-a.iam.gserviceaccount.com" }
+      }
+    } }
+  }
+  assert {
+    condition = (
+      local.environment.DRILL_OPENAI_VOICE_MONTH_USD == "1" &&
+      local.environment.DRILL_SPEECH_LIMIT == "900000"
+    )
+    error_message = "Enabling the optional voice should leave the free allowance alone."
+  }
+}
+
+run "rejects_negative_paid_voice_budget" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", openai_voice_month_usd = -1 }
+  }
+  expect_failures = [var.drill_speech]
+}
+
+run "rejects_fractional_paid_voice_budget" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", openai_voice_month_usd = 0.5 }
+  }
+  expect_failures = [var.drill_speech]
+}
+
+run "rejects_excessive_paid_voice_budget" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", openai_voice_month_usd = 2001 }
   }
   expect_failures = [var.drill_speech]
 }

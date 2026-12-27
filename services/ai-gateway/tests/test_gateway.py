@@ -119,9 +119,9 @@ class World:
         self.held: list[int] = []  # the amount set aside for each call
         reserve = self.gateway.ledger.reserve
 
-        async def noted(*args):
+        async def noted(*args, **kwargs):
             self.held.append(args[-1])
-            return await reserve(*args)
+            return await reserve(*args, **kwargs)
 
         self.gateway.ledger.reserve = noted
         app.state.gateway = self.gateway

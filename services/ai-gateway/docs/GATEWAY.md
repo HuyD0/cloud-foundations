@@ -14,10 +14,11 @@ It serves iPhone apps. An iPhone with a TestFlight build signed in and got an an
 | `POST /session` | `{"key_id", "assertion", "challenge"}` | `{"token", "expires_in": 900}` |
 | `POST /ai-gateway/anthropic/v1/messages` | Anthropic Messages, `"stream": true` | Claude's event stream: its own, unchanged, or one made from OpenAI's |
 | `POST /ai-gateway/tts/v1/speak` | One finished reply after consent | MP3 audio within the [separate speech limit](SPEECH.md) |
+| `POST /ai-gateway/tts/v1/realtime` | The same reply after a one-time offer and separate consent | WAV audio within the [optional paid limit](SPEECH.md#optional-openai-voice) |
 | `POST /usage` | `{"events": [...]}`, how answers of the phone's own model went | `204` |
 | `GET /status` | none | this install's spending and limits, day and month |
 
-Speech accepts only a Daily Drill iPhone session. The last four need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
+Speech accepts only a Daily Drill iPhone session. The last five need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
 
 What the phone signs:
 

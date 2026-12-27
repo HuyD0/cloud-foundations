@@ -5,6 +5,7 @@
     POST /session            a signature in, a 15-minute token out
     POST /ai-gateway/anthropic/v1/messages   a model call
     POST /ai-gateway/tts/v1/speak   read one reply after consent
+    POST /ai-gateway/tts/v1/realtime   optional separate consent for a paid voice
     GET  /status             this install's spending and limits
 
 Every error is in Anthropic's envelope, because the apps call through
@@ -15,6 +16,7 @@ starts with a fixed word (MARK_*). The apps are built against these words.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -32,7 +34,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, gemini, identity, messages, prices, providers, responses, signin, speech, tester, usage
+from . import attest, gemini, identity, messages, prices, providers, realtime_voice, responses, signin, speech, tester, usage
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -50,6 +52,9 @@ FEATURES = frozenset({"planner", "ask", "capture", "reminder", "explain", "sprin
 # Azure ends a request at 240 seconds. Stopping first lets us say so properly.
 CALL_SECONDS = 225
 BODY_SECONDS = 30
+# The app waits 55 seconds for the paid voice: getting ready, then the reading itself.
+VOICE_READY_SECONDS = 8
+VOICE_SECONDS = 40
 # The ways a whole answer ends. Any other stop word is recorded as the outcome.
 GOOD_ENDS = frozenset({"end_turn", "stop_sequence", "tool_use"})
 _BUILD = re.compile(r"[0-9]{8}\.[0-9]{1,4}")
@@ -130,6 +135,7 @@ class Gateway:
         self.traces = traces or MlflowTraces(self.tokens)
         self.ledger = Ledger(self.store, settings, now)
         self.signin = signin.SignIn(self.store, settings, now)
+        self.voice_offers = realtime_voice.Offers(realtime_voice.budget(os.environ))
         self.speech = None
         try:
             config = speech.Config.read(os.environ)
@@ -800,7 +806,7 @@ async def model_call(request: Request) -> Response:
     return await _answer(request, "call", Gateway.model_call)
 
 
-async def _speak(gateway: Gateway, request: Request, request_id: str) -> Response:
+async def _voice_input(gateway: Gateway, request: Request) -> tuple[speech.Speech, signin.Caller, str]:
     service = gateway.speech
     if service is None:
         raise Problem(404, "not_found_error", "speech is off")
@@ -817,11 +823,29 @@ async def _speak(gateway: Gateway, request: Request, request_id: str) -> Respons
             raise ValueError
     except (ValueError, RecursionError):
         raise Problem(400, "invalid_request_error", "send one short reply") from None
+    return service, caller, text
+
+
+async def _speak(gateway: Gateway, request: Request, request_id: str) -> Response:
+    service, caller, text = await _voice_input(gateway, request)
     try:
         async with asyncio.timeout(25):
             audio = await service.render(caller.install, text)
-    except CapReached:
-        raise Problem(429, "rate_limit_error", f"{MARK_CAP}: the voice limit is used up") from None
+    except CapReached as exc:
+        # Only the shared free allowance may present the optional paid choice.
+        # Never promote a provider failure or a single phone's throttle.
+        headers = {"Cache-Control": "no-store"}
+        offers = gateway.voice_offers
+        if exc.which == "speech" and offers.limit:
+            # Without the records there is no offer. The answer stays the usual one.
+            with contextlib.suppress(StoreError):
+                if await gateway.ledger.can_offer_voice(
+                    caller.app, caller.install, realtime_voice.RESERVE, offers.limit
+                ):
+                    headers.update(offers.issue(caller.install, text))
+        raise Problem(
+            429, "rate_limit_error", f"{MARK_CAP}: the voice limit is used up", headers=headers
+        ) from None
     except (TimeoutError, identity.IdentityError, providers.ProviderError, speech.Unavailable, httpx.HTTPError):
         raise _unavailable("speech is unavailable") from None
     return Response(audio, media_type="audio/mpeg", headers={
@@ -837,3 +861,96 @@ async def speak(request: Request) -> Response:
 @router.post("/usage")
 async def usage_reports(request: Request) -> Response:
     return await _answer(request, "usage", _usage)
+
+
+async def _read_realtime(gateway: Gateway, request: Request, request_id: str) -> Response:
+    offers = gateway.voice_offers
+    if not offers.limit:
+        raise Problem(404, "not_found_error", "this voice is off")
+    service, caller, text = await _voice_input(gateway, request)
+    codes = request.headers.getlist(realtime_voice.OFFER)
+    if len(codes) != 1 or not offers.take(caller.install, codes[0], text):
+        raise Problem(403, "permission_error", "ask to read this reply again")
+
+    began, began_ns = time.perf_counter(), time.time_ns()
+    record: dict[str, Any] = {
+        "request_id": request_id,
+        "app": caller.app.name,
+        "install": caller.install[:12],
+        "feature": "read_aloud",
+        "logical_model": "openai-voice",
+        "provider": "openai",
+        "model": f"openai/{realtime_voice.MODEL}",
+        "build": _build(request.headers.get("x-gateway-build", "")),
+        "app_version": _app_version(request.headers.get("user-agent", "")),
+        "cost_micros": 0,
+        "cost_basis": "real",
+    }
+
+    def note(outcome: str, status: int, event: str = "call") -> None:
+        """One line and one trace for each accepted offer. Never the words or the offer."""
+        record.update(outcome=outcome, status=status, total_ms=_since(began))
+        _log(event, **only_listed(record))
+        gateway.spawn(gateway._trace(caller.app.experiment, record, began_ns))
+
+    try:
+        async with asyncio.timeout(VOICE_READY_SECONDS):
+            spent = await service.shared_limit_reached(text)
+            if spent:
+                _, token = await gateway.tokens.openai()
+    except (TimeoutError, identity.IdentityError, providers.ConfigError, providers.ProviderError,
+            httpx.HTTPError) as exc:
+        note("not_set_up" if isinstance(exc, providers.ConfigError) else _reason(exc), 503)
+        raise _unavailable("speech is unavailable") from None
+    if not spent:
+        note("free_again", 409)
+        raise Problem(409, "invalid_request_error", "the free voice is available again")
+    if await request.is_disconnected():
+        note("phone_left", 503)
+        raise _unavailable("speech is unavailable")
+
+    # Outside every time limit, like a model call: a limit that ran out while the
+    # records are written would leave a hold that nothing gives back.
+    try:
+        held = await gateway.ledger.reserve(
+            uuid.uuid4().hex, caller.app, caller.install, "openai", realtime_voice.RESERVE,
+            voice_month_cap=offers.limit,
+        )
+    except CapReached as exc:
+        record["cap"] = exc.which
+        note("cap_reached", 429, "cap_reached")
+        raise Problem(429, "rate_limit_error", f"{MARK_CAP}: the voice limit is used up") from None
+    except Unsure as exc:
+        # Storage may have written the hold. No request went to the model.
+        gateway.spawn(gateway._settle(exc.reservation, 0))
+        raise
+
+    reading = realtime_voice.Reading()
+    audio = None
+    try:
+        async with asyncio.timeout(VOICE_SECONDS):
+            audio = await reading.render(token, text)
+    except TimeoutError:
+        reading.outcome = "time_limit"
+    except speech.Unavailable:
+        if reading.outcome == "sign_in_refused":
+            gateway.tokens.forget("openai")
+    finally:
+        await asyncio.shield(gateway.spawn(gateway._settle(held, reading.cost)))
+        if reading.cost == realtime_voice.RESERVE:
+            # A ceiling, not a price. The limits count it, and the record says so.
+            del record["cost_micros"]
+            record["cost_basis"] = "reserved"
+        else:
+            record["cost_micros"] = reading.cost
+        note(reading.outcome, 503 if audio is None else 200)
+    if audio is None:
+        raise _unavailable("speech is unavailable")
+    return Response(audio, media_type="audio/wav", headers={
+        "Cache-Control": "no-store", "X-Request-Id": request_id,
+    })
+
+
+@router.post("/ai-gateway/tts/v1/realtime")
+async def read_realtime(request: Request) -> Response:
+    return await _answer(request, "speech", _read_realtime)
