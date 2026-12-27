@@ -17,8 +17,9 @@ cp "$repo/tools/changed-folders.sh" tools/
 {
   printf '#!/usr/bin/env bash\necho "stack $*"\n' >stack.sh
   printf 'check plan deploy rollback logs:\n\t@echo "service $@ $(TO)$(ID)$(SINCE)"\n' >services/ai-gateway/Makefile
+  printf '#!/bin/sh\nprintf "%%s\\n" "$SQL"\n' >tools/traces.py
 }
-chmod +x stack.sh
+chmod +x stack.sh tools/traces.py
 touch azure/versions.tf ai-gateway/versions.tf ai-gateway/models.auto.tfvars settings.json README.md docs/a.md
 git init -q .
 git add .
@@ -53,6 +54,10 @@ says "logs of the only service" "service logs gw_1" logs ID=gw_1
 says "logs of a named service" "service logs 7d" logs WHAT=services/ai-gateway SINCE=7d
 says "with two services, logs needs a name" "refused" logs SERVICES="services/ai-gateway services/second"
 says "settings" "stack settings save" settings-save
+# shellcheck disable=SC2016 # nothing here may be expanded: that is the test
+question='select $.a.b, "q" from calls -- $HOME `date` $(shell date)'
+says "a question arrives exactly as typed" "$question" query SQL="$question"
+SQL="$question" says "also from the environment" "$question" query
 
 picks() { # name, expected list, then the files to change
   local name="$1" expected="$2" file got; shift 2
