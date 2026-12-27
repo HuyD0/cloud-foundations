@@ -23,6 +23,12 @@ make dev
 
 Stop it with Ctrl-C. `PORT=8099 make dev` uses another port.
 
+## Use it from an app
+
+A Debug build of the app in the iOS Simulator, launched with the argument `-gateway.dev.port 8080`, talks to this gateway and signs in at `/dev/session`. The app's own README says where to switch its gateway route on. Without the argument, and in every Release build, the app does not know this gateway exists.
+
+Tried on 26 December 2026 with BotLane's three built-in checks: all three passed, with `llama3.1:8b` for the two short structured answers (about 1 second each once the model is loaded) and `qwen3:14b` for the longer free-text one (about 14 seconds). `llama3.1:8b` got that one wrong, which is what `DEV_MODELS` is for.
+
 ## Settings
 
 All optional, read from the environment when it starts.
