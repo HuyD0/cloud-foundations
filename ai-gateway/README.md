@@ -48,6 +48,9 @@ GitHub Actions does not deploy this folder: it never sees that file.
   See [changing a model](../docs/MAINTAINING.md#changing-a-model).
 - **Which apps may call.** `apps` lists them with their Apple identity, and `limits` holds the spending limits.
   With no apps listed, the service answers none.
+- **Testing from a computer.** `tester` lets you call one app's models with your own Azure sign-in, within a daily
+  limit of its own. Leave it out to keep that closed.
+  See [calling it from a computer](../services/ai-gateway/docs/GATEWAY.md#calling-it-from-a-computer).
 - **Phones and spend counters.** The service finds them through `SPEND_STORAGE_ACCOUNT` and `SPEND_TABLE`. It signs
   in to the table with its identity; there is no key.
 - **Testing the labs.** The labs trust only the container's identity, so only the container can test them. The

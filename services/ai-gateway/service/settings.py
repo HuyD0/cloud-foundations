@@ -13,6 +13,13 @@ GATEWAY_APPS is JSON, one entry per app:
     day_usd           optional: this app's daily limit in dollars
     trace_experiment  optional: its MLflow experiment ID
 
+GATEWAY_TESTER is JSON too, and optional: it lets the owner call one app's
+models from a computer (tester.py). Terraform writes it. app is one of
+GATEWAY_APPS, and day_usd is a daily limit apart from that app's own:
+
+    {"tenant_id": "...", "audience": "...", "client_id": "...",
+     "scope": "Gateway.Test", "role": "Gateway.Tester", "app": "play", "day_usd": 1}
+
 With GATEWAY_APPS unset the gateway is switched off and its paths answer 404.
 """
 
@@ -21,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -38,6 +45,11 @@ _APP_ID = re.compile(r"[A-Z0-9]{10}\.[A-Za-z0-9.-]{1,155}")
 _ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 _TABLE = re.compile(r"[A-Za-z][A-Za-z0-9]{2,62}")
 _EXPERIMENT = re.compile(r"[0-9]{1,32}")
+_GUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_PERMISSION = re.compile(r"[A-Za-z][A-Za-z.]{0,59}")
+
+# What a tester is called in the counters, the log and the traces.
+TESTER = "tester"
 
 MICROS = 1_000_000
 
@@ -52,6 +64,18 @@ class App:
 
 
 @dataclass(frozen=True)
+class Tester:
+    """What a token must say, and what its holder may then use."""
+
+    tenant_id: str
+    audience: str
+    client_id: str
+    scope: str
+    role: str
+    app: App
+
+
+@dataclass(frozen=True)
 class Settings:
     apps: dict[str, App]
     models: dict[str, str]
@@ -63,6 +87,7 @@ class Settings:
     new_installs_per_day: int
     max_output_tokens: int
     max_body_bytes: int
+    tester: Tester | None = None
 
     @property
     def labs(self) -> set[str]:
@@ -124,6 +149,9 @@ class Settings:
             invalid.append("SPEND_STORAGE_ACCOUNT")
         if not _TABLE.fullmatch(env["SPEND_TABLE"]):
             invalid.append("SPEND_TABLE")
+        tester = _tester(env["GATEWAY_TESTER"], apps) if env.get("GATEWAY_TESTER") else None
+        if env.get("GATEWAY_TESTER") and tester is None:
+            invalid.append("GATEWAY_TESTER")
         settings = cls(
             apps=apps,
             models=models,
@@ -136,6 +164,7 @@ class Settings:
             new_installs_per_day=whole("NEW_INSTALLS_PER_DAY", 20, 10_000),
             max_output_tokens=whole("MAX_OUTPUT_TOKENS", 16_000, 128_000),
             max_body_bytes=whole("MAX_BODY_BYTES", 8_000_000, 32_000_000),
+            tester=tester,
         )
         if invalid:
             raise ConfigError([], sorted(set(invalid)))
@@ -188,3 +217,25 @@ def _apps(text: str, default_day_cap: int, default_experiment: str | None) -> di
     if len({app.app_id for app in apps.values()}) != len(apps):
         return {}
     return apps
+
+
+def _tester(text: str, apps: dict[str, App]) -> Tester | None:
+    """None when anything in it is wrong."""
+    entry = _json_object(text) or {}
+    ids, words = ("tenant_id", "audience", "client_id"), ("scope", "role")
+    if set(entry) != {*ids, *words, "app", "day_usd"}:
+        return None
+    if not all(isinstance(entry[n], str) and _GUID.fullmatch(entry[n]) for n in ids):
+        return None
+    if not all(isinstance(entry[n], str) and _PERMISSION.fullmatch(entry[n]) for n in words):
+        return None
+    app = apps.get(entry["app"]) if isinstance(entry["app"], str) else None
+    day_cap = _usd(entry["day_usd"])
+    # An app of the same name would share the tester's counter.
+    if app is None or day_cap is None or TESTER in apps:
+        return None
+    return Tester(
+        **{name: entry[name] for name in (*ids, *words)},
+        # Not an iPhone app, so it has no Apple identity.
+        app=replace(app, name=TESTER, app_id="", day_cap=day_cap),
+    )

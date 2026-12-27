@@ -150,3 +150,26 @@ variable "limits" {
     error_message = "new_installs_per_day must be a whole number from 1 to 10000."
   }
 }
+
+variable "tester" {
+  description = "Lets you call one app's models from your computer, signed in with the Azure CLI. app is one of apps. day_usd is a limit of its own, so tests do not use up the app's; limits.install_day_usd still applies too. Leave it out to keep this way in closed."
+  type = object({
+    app     = string
+    day_usd = optional(number, 1)
+  })
+  default = null
+
+  # The service refuses all apps when this is wrong, so mistakes are caught here.
+  validation {
+    condition     = var.tester == null ? true : contains(keys(var.apps), var.tester.app)
+    error_message = "tester.app must be one of apps."
+  }
+  validation {
+    condition     = var.tester == null ? true : var.tester.day_usd > 0 && var.tester.day_usd <= 20
+    error_message = "tester.day_usd must be above 0 and at most 20."
+  }
+  validation {
+    condition     = var.tester == null || !contains(keys(var.apps), "tester")
+    error_message = "An app cannot be called tester while this is on: the two would share one limit."
+  }
+}

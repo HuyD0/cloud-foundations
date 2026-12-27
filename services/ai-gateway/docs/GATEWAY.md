@@ -22,6 +22,36 @@ What the phone signs:
 - To register: the SHA-256 of the challenge's bytes.
 - For a session: the SHA-256 of the text `botlane-gateway-session-v1`, the challenge's bytes, and the key ID as text, joined.
 
+## Calling it from a computer
+
+You can call one app's models yourself, to test what they answer. A computer cannot give Apple's proof, so Microsoft Entra ID says who you are. This way in is closed until `tester` is set in `ai-gateway/terraform.tfvars`.
+
+Two things must both be true of the token. The Azure CLI asked for it on your behalf, which is the scope `Gateway.Test`. And you were given the role `Gateway.Tester`. Only whoever first deployed `ai-gateway-foundation/` with it is given it.
+
+To switch it on, in this order. Each step needs the one before:
+
+1. `make deploy WHAT=ai-gateway-foundation` makes the registration and gives you the role.
+2. `make deploy WHAT=services/ai-gateway`, if the live version does not have `tester.py` yet.
+3. Add `tester` to `ai-gateway/terraform.tfvars`, then `make deploy WHAT=ai-gateway`.
+
+Then sign in for it once, from the top folder:
+
+```shell
+az login --tenant "$(terraform -chdir=ai-gateway-foundation output -raw tenant_id)" --scope "$(terraform -chdir=ai-gateway-foundation output -raw tester_token_scope)"
+```
+
+After that, `az account get-access-token --scope <the same>` returns a token for about an hour. Send it where a phone sends its own, to `/ai-gateway/anthropic/v1/messages` or `/status`. Let a program read it. Do not print it or paste it into a command.
+
+What a tester spends:
+
+- It has a daily limit of its own (`day_usd`), so tests do not use up the app's day.
+- The limits for one install count as well, so a `day_usd` above `INSTALL_DAY_USD` changes nothing.
+- It shares each lab's monthly limit with the phones.
+
+Its traces are in the app's experiment, with `app` = `tester`.
+
+**Closing it.** Remove `tester` from the settings and run `make deploy WHAT=ai-gateway`. Taking the role away in Entra also works, but a token that was already given out lasts until it runs out.
+
 ## What the answers mean
 
 Errors use Anthropic's shape: `{"type":"error","error":{"type","message"},"request_id"}`. The first word of the message tells cases apart.
@@ -41,7 +71,7 @@ Why a request was refused is in the log, not in the answer: [LOGS.md](LOGS.md).
 
 ## How one call goes
 
-1. The request limit, then the token. One read of the device's row says who it is and whether it is turned off.
+1. The request limit, then the token. One read of the device's row says who it is and whether it is turned off. A tester's token is checked against Microsoft's public keys instead.
 2. The body is checked against a list of what the apps send. Web search, a second model, fast mode and other options that change the price are refused, and so are numbers of 1e15 and above or very close to zero.
 3. The most the call could cost, measured on the bytes that will be sent, is added to four counters in one step. If any would pass its limit, the call is refused.
 4. The call goes to the lab of the chosen model, and the answer is passed on as it arrives. For OpenAI's models the request and the answer are translated on the way: see below.
@@ -81,6 +111,7 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | Name | Default | What it is |
 |---|---|---|
 | `GATEWAY_APPS` | off | JSON, one entry per app: `{"play": {"app_id": "TEAMID1234.com.example.play", "models": ["play-planner"]}}`. Optional per app: `day_usd`, `trace_experiment` |
+| `GATEWAY_TESTER` | off | JSON, written by Terraform: what a token from Entra must say, whose models it opens (`app`) and its daily limit (`day_usd`). See [above](#calling-it-from-a-computer) |
 | `ANTHROPIC_MODEL` | required | The model behind every logical name, from any lab. It must have a price in `service/prices.py` |
 | `GATEWAY_MODELS` | none | JSON, to give one logical name another model: `{"play-planner": "openai/gpt-6-luna"}` |
 | `FOUNDRY_ENDPOINT` | none | `https://<account>.openai.azure.com`. Required when a chosen model is in Foundry |
@@ -109,10 +140,11 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 ## Rules that must stay true
 
 - **One copy.** Challenges and the request limits are kept in memory, so the container must run at most one replica. The spending limits do not depend on this.
-- **No bypass.** Only TestFlight and App Store builds of the listed apps can register. An Xcode build cannot use the live gateway.
+- **Two ways in, and no others.** Phones: only TestFlight and App Store builds of the listed apps can register, so an Xcode build cannot use the live gateway. A computer: only a person with the tester's role, signed in with the Azure CLI, and only while `GATEWAY_TESTER` is set. Neither uses a key or a shared password.
 
 ## Not proven yet
 
+- The way in from a computer, against the real Entra ID. Its tests use made-up tokens and keys.
 - That express mode waits 30 seconds between asking the container to stop and stopping it. That is the documented default for Container Apps.
 - That a token is always at least one byte of text, which the worst-case price assumes. The labs do not state it.
 - Which error Anthropic sends when the workspace's own monthly limit is used up. Its page says a plain 400, which the app sees as a refused request.

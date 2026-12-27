@@ -17,6 +17,9 @@ apps = {
   my-app = { app_id = "TEAMID1234.com.example.my-app", models = ["my-app-ask"] }
 }
 
+# Optional: call one app's models from your computer, signed in with the Azure CLI. Off when left out.
+# tester = { app = "my-app", day_usd = 1 }
+
 # From docs/ai-gateway/CONSOLE-STEPS.md. The Claude model is not set here but in models.auto.tfvars.
 anthropic = {
   organization_id    = "..."

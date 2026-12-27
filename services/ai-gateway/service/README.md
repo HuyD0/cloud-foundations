@@ -223,6 +223,7 @@ their fake hosts from inside the test code; no setting can.
 | `gateway.py` | The gateway's paths, and the order of one model call. |
 | `settings.py`, `prices.py` | The gateway's settings, and what models cost. |
 | `attest.py`, `signin.py` | App Attest checks; challenges, devices and tokens. |
+| `tester.py` | The owner's sign-in from a computer, with Microsoft Entra ID. |
 | `ledger.py`, `storage.py` | Spending limits, and the Azure table behind them. |
 | `messages.py` | Checking a request and passing Claude's answer on. |
 | `tokens.py`, `traces.py` | Short-lived tokens; the record of each call. |

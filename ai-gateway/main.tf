@@ -59,6 +59,10 @@ locals {
     APP_DAY_USD          = tostring(var.limits.app_day_usd)
     PROVIDER_MONTH_USD   = tostring(var.limits.provider_month_usd)
     NEW_INSTALLS_PER_DAY = tostring(var.limits.new_installs_per_day)
+    }, var.tester == null ? {} : {
+
+    # The owner's way in from a computer. Without this setting it does not exist.
+    GATEWAY_TESTER = jsonencode(merge(local.foundation.tester, { app = var.tester.app, day_usd = var.tester.day_usd }))
     }, length(var.models.by_feature) == 0 ? {} : {
 
     GATEWAY_MODELS = jsonencode(var.models.by_feature)
@@ -77,6 +81,13 @@ locals {
 data "terraform_remote_state" "foundation" {
   backend = "azurerm"
   config  = merge(local.backend, { container_name = "tfstate", key = "ai-gateway-foundation.tfstate" })
+
+  lifecycle {
+    postcondition {
+      condition     = var.tester == null || can(self.outputs.tester)
+      error_message = "Deploy ai-gateway-foundation/ first: it has not made the tester's registration yet."
+    }
+  }
 }
 
 data "terraform_remote_state" "bootstrap" {
