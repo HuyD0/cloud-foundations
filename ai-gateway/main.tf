@@ -93,6 +93,13 @@ data "terraform_remote_state" "foundation" {
 data "terraform_remote_state" "bootstrap" {
   backend = "azurerm"
   config  = merge(local.backend, { container_name = "tfstate", key = "bootstrap.tfstate" })
+
+  lifecycle {
+    postcondition {
+      condition     = can(self.outputs.code_pipeline)
+      error_message = "Run make bootstrap first: it has not made the ai-gateway workflow's identity yet."
+    }
+  }
 }
 
 data "terraform_remote_state" "azure" {

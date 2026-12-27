@@ -6,6 +6,8 @@
 #   rollback <commit>    an earlier deployed commit, or sha256:<digest>
 #
 # Called by make, from the top folder. The last two wait for you to type 'yes'. How it works: docs/DEPLOY.md
+# GitHub runs deploy too (.github/workflows/ai-gateway.yml). There your approval came first, and the settings
+# come from the environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,19 +16,32 @@ PATIENCE="${PATIENCE:-180}" # seconds to wait for the new build to answer
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+on_github() { [ "${GITHUB_ACTIONS:-}" = true ]; }
 
 # The Azure CLI prints harmless Python warnings; this hides those and nothing else.
 azure() { PYTHONWARNINGS=ignore az "$@" --subscription "$AZURE_SUBSCRIPTION" --only-show-errors; }
 app()   { azure containerapp "$1" --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" "${@:2}"; }
 
 load_settings() {
+  if ! on_github; then read_settings; fi
+  local name
+  for name in AZURE_SUBSCRIPTION RESOURCE_GROUP APP_NAME GATEWAY_IMAGE; do
+    [ -n "${!name:-}" ] || fail "$name is not set in $(on_github && echo "the ai-gateway environment on GitHub" || echo "$SETTINGS")."
+  done
+}
+
+read_settings() {
   [ -f "$SETTINGS" ] || fail "No $SETTINGS here. Copy .env.deploy.example to $SETTINGS and fill it in."
   # shellcheck disable=SC1090 # your own settings file
   . "./$SETTINGS"
-  local name
-  for name in AZURE_SUBSCRIPTION RESOURCE_GROUP APP_NAME GATEWAY_IMAGE; do
-    [ -n "${!name:-}" ] || fail "$name is not set in $SETTINGS."
-  done
+}
+
+# An approval can come late. Going live with older code than main has would quietly undo a change.
+check_newest() {
+  if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then return; fi
+  on_github || fail "This is not the newest commit on GitHub's main. Merge or pull first."
+  git merge-base --is-ancestor HEAD origin/main || fail "This commit is not on GitHub's main."
+  git diff --quiet HEAD origin/main -- service || fail "The gateway's code changed again on main. Nothing was changed; the newer run asks you next."
 }
 
 read_live() {
@@ -43,6 +58,7 @@ digest_of() {
 }
 
 confirm() {
+  if on_github; then echo "Approved on GitHub."; return; fi
   local answer=""
   printf '\nType yes to continue: '
   read -r answer || true
@@ -81,7 +97,8 @@ switch_to() { app update --image "$1" --output none; }
 
 # Terraform uses the image in its settings only when it makes the app, so a rebuild would bring back an old one.
 remind() {
-  printf '\nSo that a rebuild uses this build too, set this in ai-gateway/terraform.tfvars,\nthen run make settings-save, both in the top folder:\n\n  image = "%s"\n' "$1"
+  printf '\nSo that a rebuild uses this build too, set this in ai-gateway/terraform.tfvars,\nthen run make settings-save, both in the top folder:\n\n  image = "%s"\n' "$1" |
+    tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 plan() {
@@ -104,7 +121,7 @@ deploy() {
   local commit image previous code was
   [ -z "$(git status --porcelain)" ] || fail "There are uncommitted changes. What goes live must be a commit."
   git fetch --quiet origin main || fail "Could not reach GitHub."
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || fail "This is not the newest commit on GitHub's main. Merge or pull first."
+  check_newest
   commit="$(git rev-parse --short=12 HEAD)"
   read_live
   previous="$live_image"
@@ -112,7 +129,7 @@ deploy() {
   [ "$code" = 204 ] || echo "Note: the live gateway does not answer right now (${code:-no answer})."
 
   say "Checks"
-  make check
+  if on_github; then echo "Passed in the job before this one."; else make check; fi
 
   say "Building $commit"
   docker build --quiet --platform linux/amd64 --provenance=false --sbom=false --build-arg "BUILD=$commit" --tag "$GATEWAY_IMAGE:$commit" service

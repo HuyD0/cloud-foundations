@@ -22,7 +22,9 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | One warehouse per permission list | Terraform replaces a warehouse's whole list of permissions. Two owners of one list would keep undoing each other, so Daily Drill has its own | [`databricks_permissions`](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions) |
 | No provider key is stored | Foundry takes a managed identity, Databricks hosts Claude itself, and the personal AI gateway signs in to the labs with its Entra token | [`databricks-gateway/README.md`](../databricks-gateway/README.md) |
 | Pull requests never sign in to a cloud | The repo is public, and a plan runs whatever code the pull request contains. The price is that the real plan is seen after merging, not before | [GitHub: OIDC](https://docs.github.com/actions/concepts/security/openid-connect) |
-| One pipeline, for the model services only | It changes often and needs few rights. Building the other folders needs a Databricks account admin with control of the subscription, so that stays with you | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
+| Two pipelines: the model services, and the personal AI gateway's code | Both change often and need few rights. Building the other folders needs a Databricks account admin with control of the subscription, so that stays with you | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
+| Each pipeline has its own identity | The one that ships code cannot touch Databricks or any state, and the other cannot touch the app. The cost: whoever may change the app chooses what runs as the gateway. Azure has no smaller right, so main only and your approval guard it | [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
+| The gateway's tests run in a job of their own, before you are asked | They bring packages that should not run beside a sign-in, and you approve only what passed | [`ai-gateway.yml`](../.github/workflows/ai-gateway.yml) |
 | Actions are fixed to exact commits | A version tag can be moved to other code. Dependabot proposes updates | [GitHub: secure use](https://docs.github.com/actions/reference/security/secure-use) |
 | `make` is the way in, for people and for GitHub | One set of verbs to learn. What a check or a deploy does can change without touching a workflow, and what passes here passes there | [`Makefile`](../Makefile) |
 | A pull request checks only the folders it changes | Quicker as the repo grows. A shared file still checks all of them, and so does every merge to `main` | [`changed-folders.sh`](../tools/changed-folders.sh) |
@@ -51,7 +53,7 @@ Every folder has been built once. These were checked against documentation and p
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
 - The `gateway` workflow, end to end.
-- `make deploy` for the personal AI gateway, from the build to the switch. Its tests use a pretend cloud.
+- The `ai-gateway` workflow. `make deploy` for the same code has worked from a Mac; on GitHub its sign-in, its Azure rights and its access to the image are new.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.

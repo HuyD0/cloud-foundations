@@ -34,9 +34,10 @@ run "only_approved_jobs_can_sign_in" {
 
   assert {
     condition = local.github_subjects == {
-      gateway = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
+      gateway    = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:gateway"
+      ai-gateway = "repo:HuyD0@151226205/cloud-foundations@1486499203:environment:ai-gateway"
     }
-    error_message = "Only jobs in this repo's gateway environment may sign in. Never trust pull requests or a bare branch."
+    error_message = "Only jobs in this repo's two environments may sign in. Never trust pull requests or a bare branch."
   }
   assert {
     condition     = alltrue([for e in github_repository_environment.pipeline : length(e.reviewers[0].users) == 1 && !e.can_admins_bypass])
@@ -56,8 +57,21 @@ run "gateway_pipeline_is_limited" {
     error_message = "The gateway pipeline may only read the other folders' state."
   }
   assert {
-    condition     = keys(azuread_application.github) == ["gateway"]
+    condition     = keys(azuread_application.github) == ["ai-gateway", "gateway"]
     error_message = "No other pipeline gets an identity. One that builds every folder would need administrator rights."
+  }
+}
+
+run "code_pipeline_is_limited" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for action in azurerm_role_definition.follow_code.permissions[0].actions : endswith(action, "/read")])
+    error_message = "What it holds on the whole subscription may only read."
+  }
+  assert {
+    condition     = !anytrue([for action in azurerm_role_definition.deploy_code.permissions[0].actions : strcontains(action, "*") || endswith(action, "/delete")])
+    error_message = "It may not delete anything, and every right is named."
   }
 }
 
@@ -91,8 +105,16 @@ run "github_gets_the_ids" {
   command = plan
 
   assert {
-    condition     = length(github_actions_environment_variable.id) == 5 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
+    condition     = length(github_actions_environment_variable.id) == 11 && github_actions_environment_variable.id["gateway/AZURE_TENANT_ID"].environment == "gateway"
     error_message = "The gateway environment needs its IDs."
+  }
+  assert {
+    condition = { for name in ["RESOURCE_GROUP", "APP_NAME", "GATEWAY_IMAGE"] : name => github_actions_environment_variable.id["ai-gateway/${name}"].value } == {
+      RESOURCE_GROUP = "rg-ai-gateway-dev-eastus2"
+      APP_NAME       = "ca-ai-gateway-dev-eastus2"
+      GATEWAY_IMAGE  = "ghcr.io/huyd0/ai-gateway"
+    }
+    error_message = "The ai-gateway environment must name the app as ai-gateway/ does, and an image name has no capitals."
   }
 }
 

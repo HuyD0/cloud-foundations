@@ -9,9 +9,9 @@ make bootstrap      # from the top folder
 | File | What it makes |
 |---|---|
 | `main.tf` | State storage, `sttfstatesharedcf01`: sign-in only (no keys), old versions kept. It also holds the copies of your settings files |
-| `pipelines.tf` | An identity for the `gateway` pipeline, and exactly what it may do |
+| `pipelines.tf` | An identity for each of the two pipelines, `gateway` and `ai-gateway`, and what the first may do. The second's two roles are here too, and given out in [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
 | `admins.tf` | The group `sg-platform-dev-admins`: you, and anyone in `admins` |
-| `github.tf` | The GitHub environment that waits for your approval, the IDs it needs, the rules on `main`, and which actions may run |
+| `github.tf` | The GitHub environments that wait for your approval, the IDs they need, the rules on `main`, and which actions may run |
 
 It uses your own `az` and `gh` logins, and needs the most rights of any folder: Owner of the subscription,
 Global Administrator in Entra ID, Databricks account admin, and admin of the GitHub repo. That is why no
@@ -44,12 +44,12 @@ make settings-save       # copies every terraform.tfvars that exists
 make settings-restore    # on a new computer; never replaces a file that is already there
 ```
 
-Only you can read them; the pipeline cannot. They are for IDs, not for passwords or keys.
+Only you can read them; the pipelines cannot. They are for IDs, not for passwords or keys.
 
 ## Renaming the repo
 
 GitHub puts the repo's name in its token. After a rename, change `github_repo` in
-`settings.json` and run `make bootstrap`, or the pipeline cannot sign in.
+`settings.json` and run `make bootstrap`, or the pipelines cannot sign in.
 
 ## Removing it too
 

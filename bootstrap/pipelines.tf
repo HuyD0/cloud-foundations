@@ -1,14 +1,15 @@
 # Who GitHub Actions is in Azure, Entra and Databricks. No passwords: each cloud trusts GitHub's
 # own token, and only for a job that runs in the matching GitHub environment (github.tf).
 #
-#   gateway   deploys databricks-gateway/ and can do nothing else
+#   gateway      deploys databricks-gateway/ and can do nothing else
+#   ai-gateway   puts a new build of services/ai-gateway/ live and can do nothing else
 #
 # Everything else is built from your own machine. A pipeline for that would need to be a Databricks
 # account admin and to control the whole Azure subscription.
 
 locals {
   # The same names in GitHub, Entra and Databricks.
-  pipelines = { for name in ["gateway"] : name => "github-actions-${local.settings.github_repo}-${name}" }
+  pipelines = { for name in ["gateway", "ai-gateway"] : name => "github-actions-${local.settings.github_repo}-${name}" }
 
   # GitHub puts the repo's name and its ID in the token, so renaming the repo means
   # changing settings.json and applying this folder again.
@@ -41,6 +42,39 @@ resource "azuread_application_federated_identity_credential" "github" {
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = local.github_issuer
   subject        = each.value
+}
+
+# --- The ai-gateway pipeline: what its two roles contain ---
+# ai-gateway/pipeline.tf says on what it holds them, beside the app it changes.
+
+resource "azurerm_role_definition" "deploy_code" {
+  name        = "${local.pipelines["ai-gateway"]}-deploy"
+  scope       = "/subscriptions/${local.settings.subscription_id}"
+  description = "Put a new build in a container app. Managed by Terraform (bootstrap/)."
+
+  permissions {
+    actions = [
+      "Microsoft.App/containerApps/read",
+      "Microsoft.App/containerApps/write",
+      # Azure may ask for these two when an app that uses them is changed. Alone they allow nothing.
+      "Microsoft.App/managedEnvironments/join/action",
+      "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
+    ]
+  }
+}
+
+# Azure answers "is the change done yet?" at the subscription, not at the app. This reads that answer only.
+resource "azurerm_role_definition" "follow_code" {
+  name        = "${local.pipelines["ai-gateway"]}-follow"
+  scope       = "/subscriptions/${local.settings.subscription_id}"
+  description = "See whether a change to a container app has finished. Managed by Terraform (bootstrap/)."
+
+  permissions {
+    actions = [
+      "Microsoft.App/locations/containerappOperationResults/read",
+      "Microsoft.App/locations/containerappOperationStatuses/read",
+    ]
+  }
 }
 
 # --- The gateway pipeline: its own state, and reading what the other folders recorded ---

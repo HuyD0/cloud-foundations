@@ -56,7 +56,7 @@ Nothing here uses a stored password or key. Each arrow is a different way of pro
 |---|---|---|---|
 | You | Azure, Databricks | `az login` | |
 | You, testing from a computer | The personal AI gateway | Entra token for a registration made only for this, asked for by the Azure CLI. You need its role. Only while `tester` is set | `ai-gateway-foundation/`, `ai-gateway/` |
-| GitHub Actions | Azure | Federated credential on an Entra app: Azure trusts GitHub's token for this repo and one approved environment | `bootstrap/` |
+| GitHub Actions | Azure | Federated credential on an Entra app: Azure trusts GitHub's token for this repo and one approved environment. One app for each workflow | `bootstrap/` |
 | GitHub Actions, `gateway` | Databricks | Federation policy on a Databricks service principal: the same idea on the Databricks side | `bootstrap/` |
 | Daily Drill | Databricks | Its own Databricks identity, made by Databricks Apps | `langgraph` repo |
 | The personal AI gateway | Databricks | Entra token of its managed identity. Databricks on Azure accepts Entra tokens, so no federation policy is needed | `ai-gateway/` |
@@ -76,8 +76,10 @@ for Azure Databricks.
 flowchart LR
   PR["Pull request"] --> CH["checks<br/>offline, no sign-in"] --> M["merge to main"]
   M -- "databricks-gateway/ changed" --> A1{"You approve"} --> GW["gateway workflow<br/>can change the gateway only"]
+  M -- "the gateway's code changed" --> A2{"You approve"} --> SV["ai-gateway workflow<br/>can change that one app only"]
   M -- "any other folder" --> ST["you, with make<br/>plan, then deploy"]
   GW --> C["Azure and Databricks"]
+  SV --> C
   ST --> C
 ```
 
@@ -103,7 +105,7 @@ This is why the order matters, and why `stack.sh` exists: it applies them in ord
 them in reverse. Splitting them buys three things:
 
 - A mistake in one folder cannot destroy what another folder owns.
-- The pipeline that runs on every merge owns one folder and cannot change its own permissions.
+- Each pipeline can change one thing, and cannot change its own permissions.
 - A workspace must exist before Terraform can sign in to it, so the workspace and what goes
   inside it cannot share one apply.
 

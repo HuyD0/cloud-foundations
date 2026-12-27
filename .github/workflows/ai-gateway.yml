@@ -1,0 +1,65 @@
+name: ai-gateway
+
+# Puts the personal AI gateway's code live after a merge, once you approve. The same command as on a Mac:
+# services/ai-gateway/docs/DEPLOY.md. What it runs on (ai-gateway/) is still deployed from your own machine.
+on:
+  push:
+    branches: [main]
+    paths: ["services/ai-gateway/service/**"] # only this goes into the image
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, and one that has begun is never cut off halfway. A run that waits for you holds back the next.
+concurrency:
+  group: ai-gateway-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Before you are asked, and apart from the sign-in: the tests bring packages that need no rights.
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: make check WHAT=services/ai-gateway
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ai-gateway # waits for approval, main only
+    permissions:
+      contents: read
+      packages: write # the image; the package must also allow this repo
+      id-token: write # GitHub's own token, which Azure trusts instead of a password
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+      APP_NAME: ${{ vars.APP_NAME }}
+      GATEWAY_IMAGE: ${{ vars.GATEWAY_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to see whether something newer was merged while this waited
+      - name: Sign in to Azure
+        run: |
+          test -n "$AZURE_CLIENT_ID" || { echo "::error::Not set up yet: services/ai-gateway/docs/DEPLOY.md"; exit 1; }
+          token="$(curl --silent --show-error --fail --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq --exit-status --raw-output .value)"
+          echo "::add-mask::$token"
+          az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" \
+            --federated-token "$token" --output none
+      - name: Sign in to the image registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+      - run: make deploy WHAT=services/ai-gateway
