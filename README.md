@@ -50,6 +50,16 @@ The same verbs work for every folder. `WHAT` says which one, and `make help` lis
 GitHub runs these same commands, so a workflow says when and for which folder, and the `Makefile` says what
 happens. [`stack.sh`](stack.sh) does the work for infrastructure.
 
+## Alpha and beta
+
+| Stage | Where it runs | Who uses it | Gets there with |
+|---|---|---|---|
+| Alpha | Your Mac, with a local model. Nothing hosted, nothing billed | You, in the Simulator or in the dev copies of the apps on your own iPhone | `make -C services/ai-gateway dev` or `dev-phone`, from any branch |
+| Beta | Everything this repo builds, and the apps in TestFlight | You, and anyone you invite | `make deploy` from `main`, after you type `yes` |
+
+Azure and Databricks names say `dev`, and that is beta. They were chosen before beta had a name, and changing them
+would rebuild everything. So treat what is called `dev` with care: the TestFlight apps depend on it.
+
 ## Build, destroy, rebuild
 
 You need Terraform 1.9 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
