@@ -14,7 +14,8 @@
 A look costs nothing. For each app that has one open pull request with its label, and a commit that was not
 tried yet, this checks the commit out in a folder of its own, runs the app's tests, uploads the alpha app to
 TestFlight with the app's own script, and says on the pull request how it went. A commit that failed is not
-tried again by itself. Without an App Store Connect key (KEY=<file>) nothing can be signed while the Mac is
+tried again by itself. BotLane's pull requests are also checked at every new commit, label or not, and get a
+green or red mark: its repository is private, so GitHub would charge for that. Without an App Store Connect key (KEY=<file>) nothing can be signed while the Mac is
 locked, so it waits. Details: docs/ALPHA.md.
 """
 
@@ -60,6 +61,28 @@ APPS = (
         ("make", "check"), "ios/Local.xcconfig", "DRILL", archives=".drill/testflight"),
 )  # fmt: skip
 
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    command: tuple[str, ...]
+    paths: str  # only for a change to one of these files; empty means every change
+    trusted: bool = True  # runs code that a package update could have changed, so only for the owner's branches
+
+
+CHECKED = "BotLane Alpha"  # the app whose repository gets the checks
+MARK = "Mac checks"
+CODE = r"(?:ios|scripts/evals|scripts/practice|\.github/requirements)/(?!.*\.md$)"  # what these tests read
+PYTHON = ("uv", "run", "-q", "--no-project", "--python", "3.13")
+CHECKS = (
+    Check("security scan", ("scripts/scan.sh", "deps"), "", trusted=False),
+    Check("core tests", CORE, CODE),
+    Check("sprint test set", (*PYTHON, "--with-requirements", ".github/requirements/core-tests.txt",
+                              "python", "scripts/evals/build_cases.py", "--check"), CODE),
+    Check("Python runner", (*PYTHON, "python", "scripts/practice/test_sandbox_runner.py"), CODE),
+)  # fmt: skip
+
 LABEL = "com.cloud-foundations.alpha"
 JOB = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 HOME = Path(os.environ.get("ALPHA_HOME") or Path.home() / ".alpha")
@@ -67,6 +90,7 @@ MINUTES = 5
 KEEP = 3  # builds of each app; one is a few hundred MB
 XCODE = "/Applications/Xcode.app/Contents/Developer"
 FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
+BOT = "app/dependabot"
 
 
 class Stop(Exception):
@@ -160,6 +184,14 @@ def step(command: tuple[str, ...], log: Path, minutes: int, env: dict[str, str],
             return False
 
 
+def without_key() -> dict[str, str]:
+    """This shell's settings, without any App Store Connect key it may hold."""
+    clean = {name: value for name, value in os.environ.items() if "ASC_" not in name}
+    if Path(XCODE).is_dir():
+        clean.setdefault("DEVELOPER_DIR", XCODE)
+    return clean
+
+
 def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     checkout = HOME / "checkouts" / repo.split("/")[1]
     if not (checkout / ".git").exists():
@@ -168,8 +200,10 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     out("git", "fetch", "--quiet", "origin", f"refs/pull/{pull['number']}/head", cwd=checkout)
     # Exactly the commit that was looked at. A newer one gets its turn at the next look.
     out("git", "checkout", "--quiet", "--force", "--detach", pull["headRefOid"], cwd=checkout)
+    # Twice "force", or a whole repository the last branch had inside it (BotLane's play/) stays and is tested too.
+    out("git", "clean", "-ffdq", cwd=checkout)
     out("git", "submodule", "update", "--init", "--force", cwd=checkout)
-    out("git", "clean", "-fdq", cwd=checkout)
+    out("git", "submodule", "foreach", "--quiet", "git clean -ffdq", cwd=checkout)
     shutil.copyfile(folder(app) / "settings", checkout / app.settings)
     return checkout
 
@@ -177,11 +211,8 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
 def build(app: App, checkout: Path, upload: bool, key: dict[str, str]) -> str:
     """Tests, builds and uploads what is checked out. Returns words for the build."""
     mine = folder(app)
-    # Only the key that was chosen here, whatever the shell has set.
-    clean = {name: value for name, value in os.environ.items() if "ASC_" not in name}
+    clean = without_key()
     env = {**clean, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
-    if Path(XCODE).is_dir():
-        env.setdefault("DEVELOPER_DIR", XCODE)
     named = {f"{app.prefix}_ASC_{name}": value for name, value in key.items()}  # the script drops only its own names
     script = checkout / app.script
     if not script.exists() or "--alpha" not in script.read_text():
@@ -245,6 +276,62 @@ def save(state: dict) -> None:
     fresh.replace(HOME / "state.json")
 
 
+# --- Checking every pull request ---
+
+
+def mark(repo: str, commit: str, state: str, text: str) -> None:
+    """The green or red mark on the commit. The words can be read by others, so they name checks and nothing else."""
+    out("gh", "api", f"repos/{repo}/statuses/{commit}", "-f", f"state={state}", "-f", f"context={MARK}",
+        "-f", f"description={text[:140]}", "--silent")  # fmt: skip
+
+
+def due(pull: dict, files: list[str], owner: str) -> list[Check]:
+    """The checks for this change. Somebody else's code is never run on this Mac."""
+    author = pull["author"]["login"]
+    if pull["isCrossRepository"] or author not in (owner, BOT):
+        return []
+    fits = [c for c in CHECKS if not c.paths or any(re.match(c.paths, name) for name in files)]
+    return [c for c in fits if author == owner or not c.trusted]
+
+
+def check(state: dict, again: bool) -> None:
+    """Checks each open pull request, the newest first."""
+    repo, source = state["apps"][CHECKED]
+    pulls = json.loads(out("gh", "pr", "list", "-R", repo, "--state", "open", "--limit", "50", "--json", f"{FIELDS},author"))
+    for pull in sorted(pulls, key=lambda p: -p["number"]):
+        try:
+            check_one(state, repo, source, pull, again)
+        except (Stop, subprocess.TimeoutExpired) as problem:
+            say(f"{MARK}: {pull['number']}: {problem}")  # the others still get their turn
+
+
+def check_one(state: dict, repo: str, source: str, pull: dict, again: bool) -> None:
+    checked, commit, owner = state.setdefault("checked", {}), pull["headRefOid"], repo.split("/")[0]
+    known = checked.get(commit)
+    if not due(pull, [], owner):
+        return
+    if known is None or (again and known["state"] == "failure"):
+        app = next(app for app in APPS if app.name == CHECKED)
+        checkout = check_out(app, repo, source, pull)
+        out("git", "fetch", "--quiet", "origin", "main", cwd=checkout)
+        wanted = due(pull, out("git", "diff", "--name-only", "FETCH_HEAD...HEAD", cwd=checkout).splitlines(), owner)
+        mark(repo, commit, "pending", "Running on the Mac")
+        logs = HOME / "checks"
+        logs.mkdir(exist_ok=True)
+        # One failure does not hide the next, so all of them run.
+        failed = [c.name for c in wanted
+                  if not step(c.command, logs / f"{c.name.replace(' ', '-')}.txt", 30, without_key(), checkout)]  # fmt: skip
+        passed = ", ".join(c.name for c in wanted if c.name not in failed)
+        text = f"Failed: {', '.join(failed)}. The details are on the Mac" if failed else f"Passed: {passed}"
+        known = checked[commit] = {"state": "failure" if failed else "success", "text": text, "sent": False}
+        save(state)  # before the mark: if GitHub does not answer, the next look sends it
+        say(f"{MARK}: {pull['number']} at {commit[:7]}: {text}.")
+    if not known["sent"]:
+        mark(repo, commit, known["state"], known["text"])
+        known["sent"] = True
+        save(state)
+
+
 # --- The commands ---
 
 
@@ -303,6 +390,11 @@ def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
     with alone():
         state = load()
         report(state)
+        if CHECKED in state["apps"] and not trial:
+            try:
+                check(state, again)
+            except (Stop, subprocess.TimeoutExpired) as problem:
+                say(f"{MARK}: {problem}")  # the alpha apps still get their turn
         for app in APPS:
             if app.name not in state["apps"] or (only and app.name != only):
                 continue
