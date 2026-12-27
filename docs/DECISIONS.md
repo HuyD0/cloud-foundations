@@ -49,14 +49,13 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 
 ## Not proven yet
 
-Every folder has been built once. These were checked against documentation and provider source only:
+Every folder has been built once, and the `ai-gateway` workflow has put a build live. These were checked against documentation and provider source only:
 
 - Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
-- The `gateway` workflow, end to end.
-- The `ai-gateway` workflow. `make deploy` for the same code has worked from a Mac; on GitHub its sign-in, its Azure rights and its access to the image are new.
-- The `infrastructure` workflow. Its rights are worked out from the documentation, so the first run may show one missing.
+- The `gateway` and `infrastructure` workflows making a change. On 27 December 2026 both signed in and found nothing to
+  do. Their rights to create things come from the documentation, so the first real change may show one missing.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.
