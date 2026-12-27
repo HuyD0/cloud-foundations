@@ -240,7 +240,7 @@ async def test_the_limits_for_one_install_hold_for_each_person_too(make, caplog)
                        "INSTALL_DAY_USD": "0.001"})  # fmt: skip
     w.fakes.reply("entra_keys", keys(*GOOD_KEYS))
     problem(await w.ask(token()), 429, "rate_limit_error", "gateway_cap_reached")
-    assert [x["which"] for x in lines(caplog, "cap_reached")] == ["install_day"]
+    assert [x["cap"] for x in lines(caplog, "cap_reached")] == ["install_day"]
     one, other = [await w.gateway.tester.caller(token(oid=oid)) for oid in (OBJECT_ID, STRANGER)]
     assert one.install != other.install
 

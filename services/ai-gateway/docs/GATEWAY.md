@@ -14,9 +14,10 @@ It serves iPhone apps. An iPhone with a TestFlight build signed in and got an an
 | `POST /session` | `{"key_id", "assertion", "challenge"}` | `{"token", "expires_in": 900}` |
 | `POST /ai-gateway/anthropic/v1/messages` | Anthropic Messages, `"stream": true` | Claude's event stream: its own, unchanged, or one made from OpenAI's |
 | `POST /ai-gateway/tts/v1/speak` | One finished reply after consent | MP3 audio within the [separate speech limit](SPEECH.md) |
+| `POST /usage` | `{"events": [...]}`, how answers of the phone's own model went | `204` |
 | `GET /status` | none | this install's spending and limits, day and month |
 
-Speech accepts only a Daily Drill iPhone session. The last three need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
+Speech accepts only a Daily Drill iPhone session. The last four need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
 
 What the phone signs:
 
@@ -52,6 +53,17 @@ What a tester spends:
 Its traces are in the app's experiment, with `app` = `tester`.
 
 **Closing it.** Remove `tester` from the settings and run `make deploy WHAT=ai-gateway`. Taking the role away in Entra also works, but a token that was already given out lasts until it runs out.
+
+## Answers the phone gave itself
+
+An answer from the phone's own model never passes through here. The app may report afterwards how it went, at most 20 answers in one request and one request a minute:
+
+`{"id": "<32 hex letters>", "at": 1798300000, "feature": "reminder", "outcome": "ok", "verdict": "kept", "total_ms": 640, "input_tokens": 210, "output_tokens": 35, "os": "27.3"}`
+
+- The first four are required. `outcome` is `ok`, `failed`, `timeout`, `cancelled` or `fallback`. `verdict` is `kept`, `edited` or `rejected`. The features are in [usage.py](../service/usage.py).
+- **No text.** Anything that is not one of the listed words or a number is ignored. For captured lines and note tags the times and token counts are dropped too, because they could hint at what was written.
+- A report becomes a trace called `device.call`. It touches no spending limit, because no model is called.
+- `204` means received, not kept: a report that cannot be written is lost, like a trace. The same `id` may be sent twice, and `make query` counts it once.
 
 ## What the answers mean
 

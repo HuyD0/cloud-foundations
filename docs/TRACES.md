@@ -11,7 +11,13 @@ make sync-auto                # look once a day, and fetch only when there are n
 make sync-auto OFF=1          # stop doing that
 ```
 
-`calls` has one row for each call through the gateway: app, feature, lab, model, outcome, tokens, cost, app build and time. A call whose real price never came has no `usd`, and `cost_basis` says `reserved`. The other tables are as Databricks has them, and hold details in `attributes`: `attributes['gw.app']::varchar`. The language is [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction).
+`calls` has one row for each call through the gateway, and one for each answer of the phone's own model that the app reported (`source` is `gateway` or `on_device`): app, feature, lab, model, outcome, tokens, cost, app build and time. A call whose real price never came has no `usd`, and `cost_basis` says `reserved`. For answers on the phone, `verdict` says whether you `kept`, `edited` or `rejected` it, when the app knows. How each model does, by feature:
+
+```shell
+make query SQL="select feature, source, model, count(*) as calls, round(100 * avg((outcome = 'ok')::int)) as ok_pct, round(100 * avg((verdict = 'kept')::int)) as kept_pct, median(total_ms) as ms, sum(usd) as usd from calls group by all order by all"
+```
+
+The other tables are as Databricks has them, and hold details in `attributes`: `attributes['gw.app']::varchar`. The language is [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction).
 
 ## How it works
 

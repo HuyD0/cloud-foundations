@@ -30,7 +30,7 @@ QUERY_API = "https://api.loganalytics.io"
 MOST = 1000
 
 SHOWN = (
-    "app", "app_version", "build", "feature", "step", "reason", "cap", "which", "outcome", "status",
+    "app", "app_version", "build", "feature", "step", "reason", "cap", "which", "taken", "ignored", "outcome", "status",
     "error", "missing", "invalid", "model", "stop_reason", "input_tokens", "output_tokens",
     "cost_micros", "cost_basis", "first_event_ms", "total_ms", "request_id", "lab_request_id",
 )  # fmt: skip
@@ -134,7 +134,7 @@ def events(lines: list[tuple[datetime, str]]) -> list[tuple[datetime, dict]]:
 
 
 def fine(event: dict) -> bool:
-    return event["event"] == "registered" or (event["event"] == "call" and event.get("outcome") == "ok")
+    return event["event"] in ("registered", "usage") or (event["event"] == "call" and event.get("outcome") == "ok")
 
 
 def show(time: datetime, event: dict) -> str:

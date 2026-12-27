@@ -32,7 +32,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, gemini, identity, messages, prices, providers, responses, signin, speech, tester
+from . import attest, gemini, identity, messages, prices, providers, responses, signin, speech, tester, usage
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -149,6 +149,8 @@ class Gateway:
         self.refusal_lines = signin.RateLimit(10, 60, now)
         # Refusals at a spending limit cost nothing, so a trace of each could pile up.
         self.cap_trace_limit = signin.RateLimit(1, 600, now)
+        # The app saves its reports up, so once a minute is plenty.
+        self.usage_limit = signin.RateLimit(1, 60, now)
         self.call_seconds = call_seconds
         self._tasks: set[asyncio.Task[Any]] = set()
         self._stop_at = float("inf")
@@ -463,6 +465,17 @@ class Gateway:
         except Exception as exc:  # noqa: BLE001 - a trace never matters to a call
             _log("trace_failed", request_id=record["request_id"], error=type(exc).__name__)
 
+    async def reports(
+        self, experiment: str, reports: list[tuple[dict[str, Any], int, int]]
+    ) -> None:
+        """After the reply. A report that cannot be written is lost, like a trace."""
+        try:
+            async with asyncio.timeout(60):
+                for record, start_ns, end_ns in reports:
+                    await self.traces.write(experiment, only_listed(record), start_ns, end_ns)
+        except Exception as exc:  # noqa: BLE001
+            _log("trace_failed", error=type(exc).__name__)
+
     def _refusal(self, exc: Exception, lab: str) -> Problem:
         if isinstance(exc, TimeoutError):
             return _unavailable("the model did not answer in time", 504)
@@ -589,8 +602,8 @@ async def _body(request: Request, limit: int) -> bytes:
     return bytes(body)
 
 
-async def _fields(request: Request) -> dict[str, Any]:
-    raw = await _body(request, SIGN_IN_BYTES)
+async def _fields(request: Request, limit: int = SIGN_IN_BYTES) -> dict[str, Any]:
+    raw = await _body(request, limit)
     try:
         value = json.loads(raw or b"{}")
     except (ValueError, RecursionError):
@@ -735,6 +748,30 @@ async def _status(gateway: Gateway, request: Request, request_id: str) -> Respon
     )
 
 
+async def _usage(gateway: Gateway, request: Request, request_id: str) -> Response:
+    """How answers from the phone's own model went (usage.py). Costs no model money."""
+    caller = await gateway.caller(request, phone_only=True)
+    if not gateway.usage_limit.allow(caller.install):
+        raise _too_many("usage")
+    fields = await _fields(request, usage.BODY_BYTES)
+    events = fields.get("events")
+    if not isinstance(events, list) or len(events) > usage.MOST:
+        raise Problem(
+            400, "invalid_request_error", f"events must be a list of {usage.MOST} at most",
+            reason="events",
+        )  # fmt: skip
+    read = [usage.read(event, time.time()) for event in events]
+    reports = [report for report in read if report is not None]
+    build = _build(request.headers.get("x-gateway-build", ""))
+    for record, _, _ in reports:
+        record |= {"app": caller.app.name, "install": caller.install[:12], "build": build}
+    if reports and caller.app.experiment is not None:
+        gateway.spawn(gateway.reports(caller.app.experiment, reports))
+    _log("usage", request_id=request_id, app=caller.app.name, taken=len(reports),
+         ignored=len(events) - len(reports))  # fmt: skip
+    return Response(status_code=204)
+
+
 @router.post("/attest/challenge")
 async def challenge(request: Request) -> Response:
     return await _answer(request, "challenge", _challenge)
@@ -792,3 +829,8 @@ async def _speak(gateway: Gateway, request: Request, request_id: str) -> Respons
 @router.post("/ai-gateway/tts/v1/speak")
 async def speak(request: Request) -> Response:
     return await _answer(request, "speech", _speak)
+
+
+@router.post("/usage")
+async def usage_reports(request: Request) -> Response:
+    return await _answer(request, "usage", _usage)
