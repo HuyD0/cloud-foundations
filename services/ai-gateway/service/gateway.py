@@ -49,6 +49,9 @@ FEATURES = frozenset({"planner", "ask", "capture", "reminder", "explain", "sprin
 # Azure ends a request at 240 seconds. Stopping first lets us say so properly.
 CALL_SECONDS = 225
 BODY_SECONDS = 30
+# The ways a whole answer ends. Any other stop word is recorded as the outcome.
+GOOD_ENDS = frozenset({"end_turn", "stop_sequence", "tool_use"})
+_BUILD = re.compile(r"[0-9]{8}\.[0-9]{1,4}")
 # Azure stops a container 30 seconds after asking it to. Answers that are still
 # running by then are ended a little earlier, with the event that says so.
 STOP_SECONDS = 15
@@ -135,6 +138,8 @@ class Gateway:
         # Anyone can be refused, so refusals must not fill the log: this many
         # lines a minute for one reason, and for all of them.
         self.refusal_lines = signin.RateLimit(10, 60, now)
+        # Refusals at a spending limit cost nothing, so a trace of each could pile up.
+        self.cap_trace_limit = signin.RateLimit(1, 600, now)
         self.call_seconds = call_seconds
         self._tasks: set[asyncio.Task[Any]] = set()
         self._stop_at = float("inf")
@@ -254,16 +259,25 @@ class Gateway:
             "logical_model": checked.logical,
             "provider": lab,
             "model": model,
-            "reserved_micros": amount,
+            "build": _build(request.headers.get("x-gateway-build", "")),
             "app_version": _app_version(request.headers.get("user-agent", "")),
         }
 
         try:
             held = await self.ledger.reserve(
-                request_id, caller.app, caller.install, lab, amount
+                # A name of its own, so that its row cannot be matched with a trace.
+                uuid.uuid4().hex, caller.app, caller.install, lab, amount
             )
         except CapReached as exc:
-            _log("cap_reached", which=exc.which, **record)
+            record |= {
+                "outcome": "cap_reached",
+                "cap": exc.which,
+                "status": 429,
+                "total_ms": _since(began),
+            }
+            _log("cap_reached", **only_listed(record))
+            if self.cap_trace_limit.allow(caller.install):
+                self.spawn(self._trace(caller.app.experiment, record, began_ns))
             raise Problem(
                 429, "rate_limit_error", f"{MARK_CAP}: the spending limit is used up"
             ) from None
@@ -291,9 +305,13 @@ class Gateway:
             record |= {
                 "outcome": _reason(exc),
                 "status": problem.status,
-                "cost_micros": 0 if free else amount,
+                "cost_basis": "real" if free else "reserved",
                 "total_ms": _since(began),
             }
+            if free:
+                record["cost_micros"] = 0
+            if record["outcome"] == "internal_error":
+                _log("internal_error", request_id=request_id, error=type(exc).__name__)
             if call is not None:
                 record["lab_request_id"] = call.reply.lab_request_id
             _log("call", **only_listed(record))
@@ -301,14 +319,15 @@ class Gateway:
             raise problem from None
 
         record["first_event_ms"] = _since(began)
-        # What stands if the phone goes away in the middle.
-        record |= {"outcome": "phone_left", "status": 200, "cost_micros": amount}
+        # What stands if the phone goes away in the middle. The reserved amount is
+        # never recorded: it is a ceiling, not a price.
+        record |= {"outcome": "phone_left", "status": 200, "cost_basis": "reserved"}
         frames = self._relay(call, held, model, record, deadline, request_id)
 
         async def after() -> None:
             await frames.aclose()
             await call.close()
-            if record["cost_micros"] == amount:
+            if record["cost_basis"] == "reserved":
                 await self._correct(call.reply, held, model, record)
             record.update(_facts(call.reply, model), total_ms=_since(began))
             _log("call", **only_listed(record))
@@ -360,10 +379,11 @@ class Gateway:
                     # hang up the moment it has it.
                     record["outcome"] = "no_count"
                     if call.reply.counted:
-                        record["outcome"] = "ok"
+                        stop = call.reply.stop_reason or "no_stop_reason"
+                        record["outcome"] = "ok" if stop in GOOD_ENDS else stop
                         cost = prices.cost(model, call.reply.tokens)
-                        if await asyncio.shield(self.spawn(self._settle(held, cost))):
-                            record["cost_micros"] = cost
+                        record |= {"cost_micros": cost, "cost_basis": "real"}
+                        await asyncio.shield(self.spawn(self._settle(held, cost)))
                 yield frame
         except (messages.Cut, TimeoutError) as exc:
             # Never just end: the app would take a short answer for a whole one.
@@ -385,13 +405,15 @@ class Gateway:
         Without one the full amount stands, unless more is already known to be spent."""
         cost = prices.cost(model, reply.tokens)
         final = reply.counted and reply.stop_reason is not None
-        if (final or cost > held.amount) and await self._settle(held, cost):
-            record["cost_micros"] = cost
+        if final:
+            record |= {"cost_micros": cost, "cost_basis": "real"}
+        if final or cost > held.amount:
+            await self._settle(held, cost)
 
-    async def _settle(self, held: Reservation, cost: int) -> bool:
-        """True when done at once. Otherwise it is tried again in the background."""
+    async def _settle(self, held: Reservation, cost: int) -> None:
+        """When it fails, it is tried again in the background."""
         if await self._settled(held, cost):
-            return True
+            return
 
         async def later() -> None:
             for seconds in SETTLE_AGAIN:
@@ -399,17 +421,16 @@ class Gateway:
                 if await self._settled(held, cost):
                     return
             # The full amount stays, which is the safe side.
-            _log("unsettled", request_id=held.id)
+            _log("unsettled", row=held.id)
 
         self.spawn(later())
-        return False
 
     async def _settled(self, held: Reservation, cost: int) -> bool:
         try:
             await self.ledger.settle(held, cost)
             return True
         except Exception as exc:  # noqa: BLE001 - the reply is already paid for
-            _log("settle_failed", request_id=held.id, error=type(exc).__name__)
+            _log("settle_failed", row=held.id, error=type(exc).__name__)
             return False
 
     async def _trace(self, experiment: str | None, record: dict[str, Any], began_ns: int) -> None:
@@ -472,16 +493,22 @@ class _Reply(StreamingResponse):
 
 def _facts(reply: messages.Reply, model: str) -> dict[str, Any]:
     tokens = reply.tokens
-    return {
+    facts = {
         "lab_request_id": reply.lab_request_id,
         # The lab may add a date to the name we asked for.
         "model": model if re.fullmatch(re.escape(model) + _DATE, reply.model or model) else "other",
         "stop_reason": reply.stop_reason,
-        "input_tokens": tokens.prompt,
-        "cache_read_tokens": tokens.cache_read,
-        "cache_write_tokens": tokens.cache_write_5m + tokens.cache_write_1h,
-        "output_tokens": tokens.output,
     }
+    # A count that did not come is left out: a 0 would look like a real one.
+    if tokens.prompt:
+        facts |= {
+            "input_tokens": tokens.prompt,
+            "cache_read_tokens": tokens.cache_read,
+            "cache_write_tokens": tokens.cache_write_5m + tokens.cache_write_1h,
+        }
+    if reply.counted:
+        facts["output_tokens"] = tokens.output
+    return facts
 
 
 def _reason(exc: Exception) -> str:
@@ -493,7 +520,7 @@ def _reason(exc: Exception) -> str:
         return exc.reason
     if isinstance(exc, providers.ProviderError):
         return f"{exc.stage}_{exc.kind}"
-    return type(exc).__name__
+    return "internal_error"
 
 
 def _since(began: float) -> int:
@@ -517,6 +544,11 @@ def _app_version(agent: str) -> str | None:
     """The app's own version, from the User-Agent of Anthropic's Swift package."""
     match = _APP_VERSION.search(agent[:300])
     return match.group(1)[:20] if match else None
+
+
+def _build(value: str) -> str:
+    """The app's build, such as 20261226.259. Nothing else fits."""
+    return value if _BUILD.fullmatch(value) else "unknown"
 
 
 async def _body(request: Request, limit: int) -> bytes:

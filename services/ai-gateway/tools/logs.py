@@ -30,9 +30,9 @@ QUERY_API = "https://api.loganalytics.io"
 MOST = 1000
 
 SHOWN = (
-    "app", "app_version", "feature", "step", "reason", "which", "outcome", "status",
+    "app", "app_version", "build", "feature", "step", "reason", "cap", "which", "outcome", "status",
     "error", "missing", "invalid", "model", "stop_reason", "input_tokens", "output_tokens",
-    "cost_micros", "first_event_ms", "total_ms", "request_id", "lab_request_id",
+    "cost_micros", "cost_basis", "first_event_ms", "total_ms", "request_id", "lab_request_id",
 )  # fmt: skip
 
 

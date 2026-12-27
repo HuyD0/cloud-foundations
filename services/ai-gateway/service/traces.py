@@ -18,11 +18,16 @@ from typing import Any, Protocol
 from . import providers
 from .tokens import Tokens
 
+# MLflow would otherwise report its own use, and fetch a price list from GitHub.
+# It reads these when it loads, which is later, on the first trace.
+os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
+os.environ["MLFLOW_MODEL_CATALOG_URI"] = ""
+
 FIELDS = (
     "request_id", "lab_request_id", "app", "install", "feature", "logical_model",
     "provider", "model", "outcome", "status", "stop_reason", "input_tokens", "cache_read_tokens",
-    "cache_write_tokens", "output_tokens", "cost_micros", "reserved_micros", "first_event_ms",
-    "total_ms", "app_version",
+    "cache_write_tokens", "output_tokens", "cost_micros", "cost_basis", "first_event_ms",
+    "total_ms", "app_version", "build", "cap",
 )  # fmt: skip
 
 
@@ -39,7 +44,7 @@ def only_listed(record: dict[str, Any]) -> dict[str, Any]:
 
 
 # What traces can be filtered by in MLflow. Every copy of the gateway uses the same names.
-TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version")
+TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap")
 
 
 def tags(record: dict[str, Any]) -> dict[str, str]:
@@ -98,6 +103,10 @@ class MlflowTraces:
         os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "1")
         import mlflow
 
+        usage = {}
+        if "input_tokens" in record and "output_tokens" in record:
+            counts = {name: record[name] for name in ("input_tokens", "output_tokens")}
+            usage = {"mlflow.chat.tokenUsage": {**counts, "total_tokens": sum(counts.values())}}
         if self._experiment != experiment:
             mlflow.set_tracking_uri("databricks")
             mlflow.set_experiment(experiment_id=experiment)
@@ -114,11 +123,7 @@ class MlflowTraces:
                 # MLflow's own names, so its token charts work.
                 "mlflow.llm.model": record.get("model") or "unknown",
                 "mlflow.llm.provider": record.get("provider") or "unknown",
-                "mlflow.chat.tokenUsage": {
-                    "input_tokens": record.get("input_tokens", 0),
-                    "output_tokens": record.get("output_tokens", 0),
-                    "total_tokens": record.get("input_tokens", 0) + record.get("output_tokens", 0),
-                },
+                **usage,
             },
         )
         span.end(status="OK" if record.get("outcome") == "ok" else "ERROR", end_time_ns=end_ns)

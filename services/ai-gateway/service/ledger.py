@@ -67,28 +67,26 @@ class Ledger:
         return list(await asyncio.gather(*(self._store.get(PARTITION, key) for key in keys)))
 
     async def reserve(
-        self, request_id: str, app: App, install: str, provider: str, amount: int
+        self, name: str, app: App, install: str, provider: str, amount: int
     ) -> Reservation:
         counters = self._counters(app, install, provider)
         keys = tuple(key for _, key, _ in counters)
-        reservation = Reservation(request_id, amount, keys)
-        held_key = f"call_{request_id}"
+        reservation = Reservation(name, amount, keys)
+        held_key = f"call_{name}"
         for attempt in range(ATTEMPTS):
             rows = await self._read(list(keys))
-            for (name, _, cap), found in zip(counters, rows, strict=True):
+            for (which, _, cap), found in zip(counters, rows, strict=True):
                 if _spent(found) + amount > cap:
-                    raise CapReached(name)
+                    raise CapReached(which)
             writes = [_add(key, found, amount) for key, found in zip(keys, rows, strict=True)]
             writes.append(
                 Write(
                     held_key,
                     {
                         "state": "open",
-                        "reserved": amount,
                         "app": app.name,
-                        "install": install,
                         "provider": provider,
-                        "at": self._now().astimezone(UTC).isoformat(timespec="seconds"),
+                        "day": self._now().astimezone(UTC).strftime("%Y-%m-%d"),
                     },
                 )
             )
@@ -121,9 +119,9 @@ class Ledger:
                 _add(key, found, actual - reservation.amount)
                 for key, found in zip(reservation.counters, rows, strict=True)
             ]
-            writes.append(
-                Write(held_key, {**held.row, "state": "settled", "cost": actual}, held.version)
-            )
+            # No amount, install or time of day is kept per call: they would say
+            # something about the request, and could be matched with its trace.
+            writes.append(Write(held_key, {**held.row, "state": "settled"}, held.version))
             try:
                 await self._store.commit(PARTITION, writes)
                 return

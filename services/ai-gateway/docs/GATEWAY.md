@@ -94,7 +94,15 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | `DATABRICKS_HOST`, `DATABRICKS_TRACE_EXPERIMENT_ID` | none | Where traces go. No experiment means no traces |
 | `TRACE_ENVIRONMENT`, `TRACE_EDITION` | dev, personal | Two of the tags on every trace |
 
-Traces can be filtered by these tags: `app`, `feature`, `logical_model`, `model`, `outcome`, `app_version`, `environment` and `edition`. MLflow's user field holds the install, a scrambled ID.
+Traces can be filtered by these tags: `app`, `feature`, `logical_model`, `model`, `outcome`, `app_version`, `build`, `cap`, `environment` and `edition`. MLflow's user field holds the install, a scrambled ID.
+
+- `outcome` is `ok` only when the answer ended by itself. Otherwise it is the reason, such as `max_tokens`, `refusal` or `phone_left`.
+- `build` comes from the header `X-Gateway-Build`, such as `20261226.259`. Anything of another shape is `unknown`.
+- `cap` is there when a spending limit refused the call (`outcome` is `cap_reached`). At most one such trace is written per install per minute.
+- `gw.cost_basis` is `real`, or `reserved` when the real price never came. Then there is no cost, because the reserved amount is a ceiling and not a price.
+- The spend table keeps totals. The row of one call holds no amount, install or time, and cannot be matched with a trace.
+
+What stays possible: the limits need exact totals. Someone who can read the table can see what one call cost if it was an install's only call that day, or by looking before and after it. The time of the last change to a total is also there, set by Azure.
 
 Apple team and bundle IDs are settings, never code: the image, and so the service code in it, is public.
 
