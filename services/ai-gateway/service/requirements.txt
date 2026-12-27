@@ -11,6 +11,8 @@ aiohttp==3.14.5
 # App Attest: certificates and signatures, and Apple's binary format.
 cryptography==51.0.1
 cbor2==6.3.0
+# The owner's sign-in from a computer: Microsoft's signed tokens (tester.py).
+pyjwt==2.15.1
 # Traces.
 mlflow-tracing==3.19.0
 

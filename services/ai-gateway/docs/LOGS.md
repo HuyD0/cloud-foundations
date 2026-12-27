@@ -30,13 +30,18 @@ Every answer to a phone carries its request ID, in the `X-Request-Id` header and
 
 | `reason` | Means | Usual cause |
 |---|---|---|
-| `no_session` | No token was sent, or not one of ours | The app did not sign in first |
+| `no_session` | No token was sent, or not one of ours | The app did not sign in first. For a call from a computer: `tester` is not set, or the live version is older than it |
 | `session_over` | The 15 minutes are up | Normal. The app should sign in and ask again |
 | `session_replaced` | The token is not this install's newest | Two parts of the app signed in at once |
 | `unknown_install`, `unknown_key` | The records do not have this install | The records were rebuilt. The app should register again |
 | `revoked` | You turned this install off | |
 | `app_removed` | The app is no longer in the gateway's settings | |
-| `model_not_allowed` | The app asked for a name that is not on its list | A new feature that was not added to `apps` |
+| `tester_token_over` | A computer's sign-in ran out | Normal. Ask the Azure CLI for a new token |
+| `tester_token` | Not a token from Microsoft for this gateway | The wrong `--scope` was asked for |
+| `tester_scope`, `tester_client` | Not asked for by a person through the Azure CLI | Another program, or a program signed in as itself |
+| `tester_role` | The person does not have the role | Someone other than the owner tried, or the role was taken away in Entra |
+| `tester_keys` | Microsoft's public keys could not be fetched | Try again in a minute |
+| `model_not_allowed` | The app or the tester asked for a name that is not on its list | A new feature that was not added to `apps` |
 | `too_many_address`, `too_many_install`, `too_many_new_installs`, `too_many_challenges` | A request limit | A loop in the app, or a stranger |
 | `too_large`, `did_not_arrive`, `not_json` | The body | |
 | `challenge`, `counter`, `environment`, `app` and other single words | Apple's proof did not hold ([attest.py](../service/attest.py)) | `environment`: the build did not come from TestFlight |

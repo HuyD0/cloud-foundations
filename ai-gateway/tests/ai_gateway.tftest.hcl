@@ -47,6 +47,7 @@ override_data {
       identity_name       = "id-ai-gateway-dev-eastus2"
       audience_client_id  = "00000000-0000-4000-8000-000000000031"
       resource_group_name = "rg-ai-gateway-dev-eastus2"
+      tester              = { tenant_id = "t", audience = "a", client_id = "c", scope = "Gateway.Test", role = "Gateway.Tester" }
       environment_id      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/managedEnvironments/cae"
     }
   }
@@ -153,6 +154,65 @@ run "apps_and_limits" {
     condition     = [local.environment.INSTALL_DAY_USD, local.environment.INSTALL_MONTH_USD, local.environment.APP_DAY_USD, local.environment.PROVIDER_MONTH_USD, local.environment.NEW_INSTALLS_PER_DAY] == ["0.5", "10", "5", "90", "20"]
     error_message = "Limits that are not set must keep their defaults."
   }
+}
+
+run "no_way_in_from_a_computer_unless_asked" {
+  variables {
+    apps = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+  }
+  assert {
+    condition     = !contains(keys(local.environment), "GATEWAY_TESTER")
+    error_message = "The tester's way in must be closed by default."
+  }
+}
+
+run "a_tester_of_one_app" {
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+    tester = { app = "app-one" }
+  }
+  assert {
+    condition     = jsondecode(local.environment.GATEWAY_TESTER) == { tenant_id = "t", audience = "a", client_id = "c", scope = "Gateway.Test", role = "Gateway.Tester", app = "app-one", day_usd = 1 }
+    error_message = "The service must be told what to check, whose models are meant, and the tester's own limit."
+  }
+}
+
+run "a_tester_before_the_foundation_is_ready" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.foundation
+    values = { outputs = {
+      identity_client_id  = "i"
+      identity_object_id  = "o"
+      identity_id         = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id"
+      identity_name       = "n"
+      audience_client_id  = "a"
+      resource_group_name = "rg"
+      environment_id      = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.App/managedEnvironments/cae"
+    } }
+  }
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+    tester = { app = "app-one" }
+  }
+  expect_failures = [data.terraform_remote_state.foundation]
+}
+
+run "refuses_a_tester_of_an_unknown_app" {
+  command = plan
+  variables {
+    tester = { app = "app-one" }
+  }
+  expect_failures = [var.tester]
+}
+
+run "refuses_a_tester_with_a_high_limit" {
+  command = plan
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+    tester = { app = "app-one", day_usd = 21 }
+  }
+  expect_failures = [var.tester]
 }
 
 run "one_feature_on_another_model" {
@@ -325,4 +385,53 @@ run "refuses_two_spend_tables" {
     spend_tables = ["spend", "devices"]
   }
   expect_failures = [var.spend_tables]
+}
+
+run "speech_needs_its_own_account" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one" }
+  }
+  expect_failures = [data.terraform_remote_state.gcp]
+}
+
+run "voice_uses_separate_bounded_allowance_even_without_google_text_models" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one" }
+  }
+  override_data {
+    target = data.terraform_remote_state.gcp
+    values = { outputs = {
+      speech_account = "111111111111111111111"
+      gemini = {
+        project_id       = "project-a"
+        token_scope      = "api://google-audience/.default"
+        provider         = "projects/1/locations/global/workloadIdentityPools/pool/providers/entra"
+        service_accounts = { ai-gateway = "gateway@project-a.iam.gserviceaccount.com" }
+      }
+    } }
+  }
+  assert {
+    condition = (
+      local.environment.DRILL_SPEECH_LIMIT == "900000" &&
+      local.environment.DRILL_SPEECH_APP == "app-one" &&
+      local.environment.DRILL_SPEECH_AUDIENCE == "api://google-audience" &&
+      local.environment.DRILL_SPEECH_ACCOUNT == "111111111111111111111" &&
+      startswith(local.environment.DRILL_SPEECH_PROVIDER, "//iam.googleapis.com/projects/") &&
+      !can(local.environment.GOOGLE_SERVICE_ACCOUNT)
+    )
+    error_message = "Only the speech route gets those settings."
+  }
+}
+
+run "rejects_a_higher_speech_limit" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", limit = 900001 }
+  }
+  expect_failures = [var.drill_speech]
 }

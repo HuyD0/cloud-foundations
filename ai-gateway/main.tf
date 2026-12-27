@@ -23,7 +23,7 @@ locals {
   uses_foundry = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "foundry/")])
   foundry      = one(data.terraform_remote_state.foundry[*].outputs)
 
-  # The same for Google: gcp/ is read only while a chosen model is Google's.
+  # The speech identity and the Google models share the same Azure sign-in link.
   uses_google = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "google/")])
   google      = one(data.terraform_remote_state.gcp[*].outputs.gemini)
 
@@ -59,6 +59,10 @@ locals {
     APP_DAY_USD          = tostring(var.limits.app_day_usd)
     PROVIDER_MONTH_USD   = tostring(var.limits.provider_month_usd)
     NEW_INSTALLS_PER_DAY = tostring(var.limits.new_installs_per_day)
+    }, var.tester == null ? {} : {
+
+    # The owner's way in from a computer. Without this setting it does not exist.
+    GATEWAY_TESTER = jsonencode(merge(local.foundation.tester, { app = var.tester.app, day_usd = var.tester.day_usd }))
     }, length(var.models.by_feature) == 0 ? {} : {
 
     GATEWAY_MODELS = jsonencode(var.models.by_feature)
@@ -71,12 +75,19 @@ locals {
     GOOGLE_WIF_AUDIENCE    = trimsuffix(local.google.token_scope, "/.default")
     GOOGLE_WIF_PROVIDER    = local.google.provider
     GOOGLE_SERVICE_ACCOUNT = local.google.service_accounts[local.workload]
-  } : {})
+  } : {}, local.speech_env)
 }
 
 data "terraform_remote_state" "foundation" {
   backend = "azurerm"
   config  = merge(local.backend, { container_name = "tfstate", key = "ai-gateway-foundation.tfstate" })
+
+  lifecycle {
+    postcondition {
+      condition     = var.tester == null || can(self.outputs.tester)
+      error_message = "Deploy ai-gateway-foundation/ first: it has not made the tester's registration yet."
+    }
+  }
 }
 
 data "terraform_remote_state" "bootstrap" {
@@ -116,12 +127,16 @@ data "terraform_remote_state" "foundry" {
 }
 
 data "terraform_remote_state" "gcp" {
-  count = local.uses_google ? 1 : 0
+  count = local.uses_google || var.drill_speech != null ? 1 : 0
 
   backend = "azurerm"
   config  = merge(local.backend, { container_name = "tfstate", key = "gcp.tfstate" })
 
   lifecycle {
+    postcondition {
+      condition     = var.drill_speech == null || can(regex("^[0-9]{10,24}$", self.outputs.speech_account))
+      error_message = "Set up the dedicated speech account in gcp/ before enabling the voice."
+    }
     # The right to call Gemini is given there too, after the spend cap exists.
     postcondition {
       condition     = can(self.outputs.gemini.service_accounts[local.workload])

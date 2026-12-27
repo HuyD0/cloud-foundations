@@ -7,6 +7,7 @@ Who the personal AI gateway is, and its address. Built once and then left alone.
 | Resource group `rg-ai-gateway-dev-eastus2` | It holds everything below, and what [`ai-gateway/`](../ai-gateway/README.md) builds |
 | Managed identity `id-ai-gateway-dev-eastus2` | Anthropic and OpenAI trust its object ID, which you typed into their consoles. A new identity gets a new one |
 | App registration `ai-gateway-dev-eastus2-audience` | The labs check that a token was addressed to it. It has no secret and no permissions |
+| App registration `ai-gateway-dev-eastus2-tester` | It can be rebuilt. It lets you, signed in with the Azure CLI, [call the gateway from a computer](../services/ai-gateway/docs/GATEWAY.md#calling-it-from-a-computer), once that is switched on in `ai-gateway/`. It has no secret |
 | Container Apps environment `cae-ai-gateway-dev-eastus2` | Half of the gateway's address comes from it, and that address is built into the iPhone apps. It costs nothing by itself |
 
 The gateway's logs are kept here too, for 30 days, in `log-ai-gateway-dev-eastus2`. They can be rebuilt; only old lines are lost. `make logs` reads them. A daily limit of 0.1 GB keeps them inside the 5 GB a month Azure gives free. When it is reached, Azure drops lines until the next day.
@@ -17,7 +18,8 @@ make deploy WHAT=ai-gateway-foundation
 terraform -chdir=ai-gateway-foundation output
 ```
 
-You need Owner or Contributor on the subscription, and the right to register apps in Entra ID.
+You need Owner or Contributor on the subscription, and the right to register apps and give out app roles in Entra ID.
+Cloud Application Administrator has both.
 
 Next: [the console steps](../docs/ai-gateway/CONSOLE-STEPS.md), then `ai-gateway/`.
 

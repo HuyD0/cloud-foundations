@@ -32,6 +32,7 @@ ALL_SETTINGS = [
     "PROBE_TOKEN",
     "GATEWAY_APPS",
     "GATEWAY_MODELS",
+    "GATEWAY_TESTER",
     "SPEND_STORAGE_ACCOUNT",
     "SPEND_TABLE",
     "PROBE_MAX_OUTPUT_TOKENS",
@@ -203,6 +204,8 @@ class FakeWorld:
             return "google_account"
         if host == "aiplatform.googleapis.com" and path.endswith(":streamGenerateContent"):
             return "google_call"
+        if host == "login.microsoftonline.com" and path.endswith("/discovery/v2.0/keys"):
+            return "entra_keys"
         if host == "databricks.test" and path == "/api/2.0/mlflow/experiments/get":
             return "databricks_read"
         if host == "databricks.test" and path.endswith("/set-experiment-tag"):
