@@ -386,3 +386,52 @@ run "refuses_two_spend_tables" {
   }
   expect_failures = [var.spend_tables]
 }
+
+run "speech_needs_its_own_account" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one" }
+  }
+  expect_failures = [data.terraform_remote_state.gcp]
+}
+
+run "voice_uses_separate_bounded_allowance_even_without_google_text_models" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one" }
+  }
+  override_data {
+    target = data.terraform_remote_state.gcp
+    values = { outputs = {
+      speech_account = "111111111111111111111"
+      gemini = {
+        project_id       = "project-a"
+        token_scope      = "api://google-audience/.default"
+        provider         = "projects/1/locations/global/workloadIdentityPools/pool/providers/entra"
+        service_accounts = { ai-gateway = "gateway@project-a.iam.gserviceaccount.com" }
+      }
+    } }
+  }
+  assert {
+    condition = (
+      local.environment.DRILL_SPEECH_LIMIT == "900000" &&
+      local.environment.DRILL_SPEECH_APP == "app-one" &&
+      local.environment.DRILL_SPEECH_AUDIENCE == "api://google-audience" &&
+      local.environment.DRILL_SPEECH_ACCOUNT == "111111111111111111111" &&
+      startswith(local.environment.DRILL_SPEECH_PROVIDER, "//iam.googleapis.com/projects/") &&
+      !can(local.environment.GOOGLE_SERVICE_ACCOUNT)
+    )
+    error_message = "Only the speech route gets those settings."
+  }
+}
+
+run "rejects_a_higher_speech_limit" {
+  command = plan
+  variables {
+    apps         = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["daily-drill-coach"] } }
+    drill_speech = { app = "app-one", limit = 900001 }
+  }
+  expect_failures = [var.drill_speech]
+}
