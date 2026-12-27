@@ -6,6 +6,9 @@ mock_provider "azurerm" {
   mock_resource "azurerm_role_assignment" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleAssignments/r" }
   }
+  mock_resource "azurerm_role_definition" {
+    defaults = { role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/d" }
+  }
 }
 mock_provider "azapi" {
   mock_resource "azapi_resource" {
@@ -34,7 +37,10 @@ mock_provider "random" {
 
 override_resource {
   target = azapi_resource.app
-  values = { output = { hostname = "ca.example.com" } }
+  values = {
+    id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/containerApps/ca"
+    output = { hostname = "ca.example.com" }
+  }
 }
 
 override_data {
@@ -54,7 +60,10 @@ override_data {
 }
 override_data {
   target = data.terraform_remote_state.bootstrap
-  values = { outputs = { admins_group = { name = "sg-platform-dev-admins" } } }
+  values = { outputs = {
+    admins_group            = { name = "sg-platform-dev-admins" }
+    code_pipeline_object_id = "00000000-0000-4000-8000-000000000041"
+  } }
 }
 override_data {
   target = data.terraform_remote_state.azure
@@ -115,6 +124,38 @@ run "small_and_in_the_kept_environment" {
     condition     = !contains(["gw-probe", "gw-express"], output.app_name)
     error_message = "The names must not collide with the hand-made test resources."
   }
+}
+
+run "the_workflow_may_only_change_this_app" {
+  assert {
+    condition = { for name, a in azurerm_role_assignment.deploy : name => a.scope } == {
+      app         = azapi_resource.app.id
+      environment = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.App/managedEnvironments/cae"
+      identity    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id"
+    }
+    error_message = "The right to change things is for the app and what it uses, never for a resource group."
+  }
+  assert {
+    condition     = alltrue([for a in values(azurerm_role_assignment.deploy) : a.principal_id == "00000000-0000-4000-8000-000000000041"]) && azurerm_role_assignment.follow.principal_id == "00000000-0000-4000-8000-000000000041"
+    error_message = "Only the ai-gateway workflow gets these."
+  }
+  assert {
+    condition     = alltrue([for action in azurerm_role_definition.follow.permissions[0].actions : endswith(action, "/read")])
+    error_message = "What it holds on the whole subscription may only read."
+  }
+  assert {
+    condition     = !anytrue([for action in azurerm_role_definition.deploy.permissions[0].actions : strcontains(action, "*") || endswith(action, "/delete")])
+    error_message = "It may not delete anything, and every right is named."
+  }
+}
+
+run "before_bootstrap_made_the_workflow" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.bootstrap
+    values = { outputs = { admins_group = { name = "sg-platform-dev-admins" } } }
+  }
+  expect_failures = [data.terraform_remote_state.bootstrap]
 }
 
 run "settings_and_no_secrets" {

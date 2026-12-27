@@ -11,6 +11,7 @@ Everything in this folder can be destroyed and built again. Who the gateway is, 
 |---|---|
 | `main.tf` | One container app, at most one copy, and its settings |
 | `storage.tf` | A storage account without keys, the spend tables, and the gateway's right to use those tables |
+| `pipeline.tf` | What the `ai-gateway` workflow on GitHub may do: change this one app, and see whether the change has finished |
 | `databricks.tf` | The gateway as a Databricks service principal, a trace schema, an experiment per app, and its access to them |
 
 ## Build it

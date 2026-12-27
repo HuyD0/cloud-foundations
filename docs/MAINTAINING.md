@@ -5,7 +5,7 @@ copy of `main` and run the command.
 
 | I want to | Change | Then run |
 |---|---|---|
-| Put a new version of the personal AI gateway's code live | The code in [`services/ai-gateway/`](../services/ai-gateway/README.md), in a pull request | `make deploy WHAT=services/ai-gateway` |
+| Put a new version of the personal AI gateway's code live | The code in [`services/ai-gateway/`](../services/ai-gateway/README.md), in a pull request | Merge, then approve the `ai-gateway` job. Or `make deploy WHAT=services/ai-gateway` |
 | Change which model answers a phone feature | [`ai-gateway/models.auto.tfvars`](../ai-gateway/models.auto.tfvars), see [below](#changing-a-model) | `make deploy WHAT=ai-gateway` |
 | Trace another app behind the personal AI gateway | Add it to `traced_apps` in `ai-gateway/terraform.tfvars` | `make deploy WHAT=ai-gateway` |
 | Move a model service to a newer model | `model` on its line in `gateway.auto.tfvars`. For a Foundry model, add it to `models` in [`foundry/variables.tf`](../foundry/variables.tf) first | `make deploy WHAT="foundry databricks"` if Foundry changed. The gateway deploys itself on merge |

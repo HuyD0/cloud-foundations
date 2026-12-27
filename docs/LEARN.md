@@ -164,7 +164,7 @@ folder needs them. The labs' IDs stay in ignored `terraform.tfvars` files, becau
 
 1. The labs trust its identity by object ID. A rebuilt identity has a new one, so the console steps would need redoing.
 2. It is deleted with the old account.
-3. The checks never sign in, and Azure trusts GitHub only for the approved `gateway` environment.
+3. The checks never sign in, and Azure trusts GitHub only for the two approved environments, `gateway` and `ai-gateway`.
 4. When `azurerm` lacks the feature, or keeps showing changes for settings that do not exist there.
 
 </details>

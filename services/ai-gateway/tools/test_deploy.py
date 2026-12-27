@@ -69,7 +69,7 @@ def world(tmp_path):
     (cloud / "live").write_text(f"{IMAGE}@{OLD}\n")
     (cloud / "log").write_text("")
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        **{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))},
         "PATH": f"{bin_}:{os.environ['PATH']}",
         "CLOUD": str(cloud), "OLD": OLD, "NEW": NEW, "PATIENCE": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -89,10 +89,29 @@ def world(tmp_path):
                 cwd=repo, env=env, input=answer, capture_output=True, text=True, timeout=30,
             )  # fmt: skip
 
+        def on_github(self):
+            """As in the workflow: settings in the environment, nobody to type yes."""
+            (repo / ".env.deploy").unlink()
+            env.update(
+                GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(cloud / "summary"),
+                AZURE_SUBSCRIPTION="s", RESOURCE_GROUP="g", APP_NAME="a", GATEWAY_IMAGE=IMAGE,
+            )  # fmt: skip
+            return env
+
+        def merge(self, file):
+            """Somebody merges a change to this file while the commit checked out here waits."""
+            here = self.git("rev-parse", "HEAD")
+            (repo / file).write_text("changed\n")
+            self.git("add", file)
+            self.git("commit", "-qm", "newer")
+            self.git("push", "-q", "origin", "main")
+            self.git("checkout", "-q", "--detach", here)
+
         def flag(self, name):
             (cloud / name).touch()
 
         live = property(lambda self: (cloud / "live").read_text().strip().split("@")[1])
+        summary = property(lambda self: (cloud / "summary").read_text())
         log = property(lambda self: (cloud / "log").read_text().splitlines())
 
     w = World()
@@ -194,3 +213,54 @@ def test_plan_says_when_there_is_nothing_to_deploy(world):
     world.run("deploy")
     done = world.run("plan", answer="")
     assert "Nothing to deploy." in done.stdout
+
+
+def test_on_github_the_approval_came_first_and_the_checks_ran_before(world):
+    world.on_github()
+    done = world.run("deploy", answer="")
+    assert done.returncode == 0, done.stderr
+    assert world.live == NEW
+    assert "make check" not in world.log
+    assert f'image = "{IMAGE}@{NEW}"' in world.summary
+
+
+def test_on_github_a_bad_build_is_taken_back_too(world):
+    world.on_github()
+    world.flag("new-is-broken")
+    done = world.run("deploy", answer="")
+    assert done.returncode == 1
+    assert "The old build is live again" in done.stderr
+    assert world.live == OLD
+
+
+def test_on_github_a_missing_setting_is_named(world):
+    del world.on_github()["APP_NAME"]
+    assert "APP_NAME is not set in the ai-gateway environment" in world.run("deploy").stderr
+
+
+def test_a_late_approval_does_not_bring_back_older_code(world):
+    world.on_github()
+    world.merge("service/app.py")
+    assert "changed again on main" in world.run("deploy").stderr
+    assert world.log == []
+
+
+def test_a_late_approval_is_fine_when_only_something_else_changed(world):
+    world.on_github()
+    world.merge("notes.md")
+    done = world.run("deploy")
+    assert done.returncode == 0, done.stderr
+    assert world.live == NEW
+
+
+def test_on_github_a_commit_outside_main_is_refused(world):
+    world.on_github()
+    world.git("checkout", "-q", "-b", "other")
+    world.git("commit", "-q", "--allow-empty", "-m", "elsewhere")
+    assert "not on GitHub's main" in world.run("deploy").stderr
+    assert world.log == []
+
+
+def test_on_a_mac_only_the_newest_commit_goes_live(world):
+    world.merge("notes.md")
+    assert "not the newest commit" in world.run("deploy").stderr

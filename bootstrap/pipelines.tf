@@ -1,14 +1,15 @@
 # Who GitHub Actions is in Azure, Entra and Databricks. No passwords: each cloud trusts GitHub's
 # own token, and only for a job that runs in the matching GitHub environment (github.tf).
 #
-#   gateway   deploys databricks-gateway/ and can do nothing else
+#   gateway      deploys databricks-gateway/ and can do nothing else
+#   ai-gateway   puts a new build of services/ai-gateway/ live and can do nothing else
 #
 # Everything else is built from your own machine. A pipeline for that would need to be a Databricks
 # account admin and to control the whole Azure subscription.
 
 locals {
   # The same names in GitHub, Entra and Databricks.
-  pipelines = { for name in ["gateway"] : name => "github-actions-${local.settings.github_repo}-${name}" }
+  pipelines = { for name in ["gateway", "ai-gateway"] : name => "github-actions-${local.settings.github_repo}-${name}" }
 
   # GitHub puts the repo's name and its ID in the token, so renaming the repo means
   # changing settings.json and applying this folder again.
@@ -42,6 +43,8 @@ resource "azuread_application_federated_identity_credential" "github" {
   issuer         = local.github_issuer
   subject        = each.value
 }
+
+# What ai-gateway may do in Azure is in ai-gateway/pipeline.tf, beside the app it changes.
 
 # --- The gateway pipeline: its own state, and reading what the other folders recorded ---
 

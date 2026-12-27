@@ -14,3 +14,8 @@ output "admins_group" {
     databricks_id = databricks_group.admins.id
   }
 }
+
+output "code_pipeline_object_id" {
+  description = "Who the ai-gateway workflow is in Azure. ai-gateway/ lets it change the container app."
+  value       = azuread_service_principal.github["ai-gateway"].object_id
+}

@@ -8,6 +8,9 @@ provider "github" {
 locals {
   repo = local.settings.github_repo
 
+  # As ai-gateway-foundation/ and ai-gateway/ name them. They are built later, so they cannot be read here.
+  service_name = "ai-gateway-${local.settings.environment}-${local.settings.location}"
+
   # IDs, not secrets.
   variables = {
     gateway = {
@@ -18,6 +21,14 @@ locals {
 
       # The provider would otherwise ask for a token meant for one workspace, and that changes.
       DATABRICKS_TOKEN_AUDIENCE = local.settings.databricks_account_id
+    }
+    ai-gateway = {
+      AZURE_CLIENT_ID       = azuread_application.github["ai-gateway"].client_id
+      AZURE_TENANT_ID       = local.settings.tenant_id
+      AZURE_SUBSCRIPTION_ID = local.settings.subscription_id
+      RESOURCE_GROUP        = "rg-${local.service_name}"
+      APP_NAME              = "ca-${local.service_name}"
+      GATEWAY_IMAGE         = "ghcr.io/${lower(local.settings.github_owner)}/ai-gateway"
     }
   }
 }

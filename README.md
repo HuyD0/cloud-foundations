@@ -6,7 +6,7 @@ before it recorded, so nothing needs editing after a rebuild.
 
 | Order | Folder | What it makes | Deployed by |
 |---|---|---|---|
-| Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipeline's identity, this repo's GitHub protections | You, from your machine |
+| Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipelines' identities, this repo's GitHub protections | You, from your machine |
 | 1 | [`azure/`](azure/README.md) | Databricks workspace and its storage | You |
 | 2 | [`foundry/`](foundry/README.md) | Microsoft Foundry: the models, the gateway's identity, a budget | You |
 | 3 | [`databricks/`](databricks/README.md) | Catalog, schemas, SQL warehouse, who may use what | You |
@@ -19,7 +19,7 @@ These folders are infrastructure only. Code that runs on it is kept apart:
 
 | Folder | What it is | Goes live with |
 |---|---|---|
-| [`services/ai-gateway/`](services/ai-gateway/README.md) | The program inside the personal AI gateway's container | `make deploy WHAT=services/ai-gateway`, from your machine |
+| [`services/ai-gateway/`](services/ai-gateway/README.md) | The program inside the personal AI gateway's container | `ai-gateway` workflow when a change to it is merged, or `make deploy WHAT=services/ai-gateway` |
 
 The apps are not here. BotLane, BotLane Play and Daily Drill each have a repo of their own, and an app's own
 infrastructure stays in that repo, under `infra/`.
@@ -87,22 +87,24 @@ the cause and run the same command again.
 - `make destroy WHAT=all` leaves `ai-gateway-foundation/` alone. Rebuilding it would break the gateway's sign-in to Anthropic and OpenAI.
 - **The workspace gets a new address on every rebuild.** Daily Drill must be given the new one, and `make deploy WHAT=ai-gateway` gives it to the gateway:
   `terraform -chdir=databricks output -raw workspace_host`
-- While things are down, the `gateway` workflow fails. That is expected.
+- While things are down, the `gateway` and `ai-gateway` workflows fail. That is expected.
 
 ## Deploying from GitHub
 
-After `bootstrap`, GitHub Actions deploys the model services. Everything else you build from your own machine
-with `make`. No passwords or keys are stored: Azure and Databricks trust GitHub's own token, only for
+After `bootstrap`, GitHub Actions deploys the model services and the personal AI gateway's code. Everything else
+you build from your own machine with `make`. No passwords or keys are stored: Azure and Databricks trust GitHub's own token, only for
 this repo, and only after you approve the job.
 
 | Workflow | Runs | Can sign in to a cloud? |
 |---|---|---|
 | `checks` | On every pull request, for the folders it changes. On `main`, for all of them | **No.** Offline tests only, so a pull request from a stranger is harmless |
 | `gateway` | When a change to `databricks-gateway/` is merged | Yes, after approval, as an identity that can change only the gateway |
+| `ai-gateway` | When a change to `services/ai-gateway/service/` is merged. It needs [setting up once](services/ai-gateway/docs/DEPLOY.md#deploying-from-github) | Yes, after approval, as an identity that can only give that one app a new build |
 
 1. Open a pull request. `main` accepts only pull requests whose checks passed.
 2. Merge it.
-3. If it changed `databricks-gateway/`, approve the `gateway` job. For any other folder, update your copy of
+3. If it changed `databricks-gateway/`, approve the `gateway` job. If it changed the gateway's code, approve the
+   `ai-gateway` job. For any other folder, update your copy of
    `main` and run `make plan`, then `make deploy` with the folder's name.
 
 This repo is public, so its logs are too: they show the names of things that change, not their IDs or values.
@@ -194,12 +196,14 @@ No identity made here has a password or a key. Permissions go to groups.
 | You | Subscription Owner, Databricks account admin | Everything. Approves every deployment |
 | `sg-platform-dev-admins` | You, and anyone in `admins` | Administer the workspace, own the catalog, build in Foundry |
 | `platform-dev-deployers` | The `gateway` workflow | Manage the `ai_gateway` schema and use the Foundry credential |
+| `github-actions-cloud-foundations-ai-gateway` | The `ai-gateway` workflow | Give the personal AI gateway's app a new build. Nothing in Databricks |
 | The personal AI gateway | `id-ai-gateway-dev-eastus2` | Write to its trace experiments and its spend tables, use the shared warehouse. No model service |
 | Daily Drill | An identity Databricks makes | What its own bundle asks for |
 | `dbac-platform-...` | The workspace | Data on one storage account |
 | `dbac-ai-platform-...` | The gateway | Call OpenAI models on one Foundry account |
 
-On Azure the gateway pipeline can read all state and write only its own.
+On Azure the `gateway` workflow can read all state and write only its own. The `ai-gateway` workflow can read no
+state. It can change one container app, which also means choosing the code that runs as the personal AI gateway.
 
 Rules for anything added later:
 
@@ -207,9 +211,9 @@ Rules for anything added later:
 - Give a role on the one resource or schema that needs it, not on the subscription or catalog.
 - A workflow that hands out permissions waits for approval and runs only from `main`. Pull requests never sign in.
 
-**Know this:** your GitHub account can approve changes to the model services, so protect it with a passkey or
-two-factor sign-in.
-Do not put secrets in Terraform state: the gateway pipeline can read it.
+**Know this:** your GitHub account can approve changes to the model services and the code that runs as the
+personal AI gateway, so protect it with a passkey or two-factor sign-in.
+Do not put secrets in Terraform state: the `gateway` workflow can read it.
 
 ## Checks
 
