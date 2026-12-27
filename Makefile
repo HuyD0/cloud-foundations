@@ -103,8 +103,9 @@ logs: one-kind
 sync:
 	@tools/traces.py sync
 
-# Through the environment, so that quotes in the SQL survive.
-query: export SQL := $(value SQL)
+# Through the environment, so that quotes in the SQL survive, and as typed, so that a $ does too.
+export SQL
+query: override SQL := $(value SQL)
 query: export OFFLINE := $(OFFLINE)
 query:
 	@tools/traces.py query
