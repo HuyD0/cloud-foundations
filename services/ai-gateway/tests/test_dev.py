@@ -236,3 +236,9 @@ def test_nothing_of_dev_is_in_the_image_or_used_by_the_service():
     for file in (HERE / "service").glob("*.py"):
         text = file.read_text()
         assert "from dev" not in text and "import dev" not in text, file.name
+
+
+@pytest.mark.parametrize("env", [{"DEV_MODEL": "big-model:120b-cloud"}, {"DEV_MODELS": '{"my-app-ask": "other:cloud"}'}])
+def test_a_model_that_ollama_hosts_elsewhere_is_refused(tmp_path, env):
+    with pytest.raises(ValueError):
+        Dev(tmp_path, **env)

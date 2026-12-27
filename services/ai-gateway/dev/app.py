@@ -87,6 +87,12 @@ class DevGateway(gateway.Gateway):
         if not isinstance(named, dict) or not all(isinstance(m, str) for m in named.values()):
             raise ValueError("DEV_MODELS must be a JSON object of names")
         usual = env.get("DEV_MODEL") or "llama3.1:8b"
+        # Ollama can pass a request on to its own servers for a model it hosts.
+        # Those are named "...cloud" today. Ollama's pages give no sure sign of
+        # one, so this catches the usual case only: docs/DEV.md says how to
+        # switch that part of Ollama off.
+        if any("cloud" in name.lower() for name in (usual, *named.values())):
+            raise ValueError("a model that Ollama hosts would send requests off this machine")
         settings = Settings(
             apps={},
             models=_Models(f"ollama/{usual}", {f: f"ollama/{m}" for f, m in named.items()}),

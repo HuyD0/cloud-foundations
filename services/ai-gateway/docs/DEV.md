@@ -1,6 +1,6 @@
 # The gateway on your own machine
 
-For building an app against the gateway without Azure, a lab or a real iPhone. Everything stays on the Mac and nothing costs money.
+For building an app against the gateway without Azure, a lab or a real iPhone. The app and the gateway stay on the Mac and nothing costs money. Whether the model does too is up to Ollama: see [Keeping it on this machine](#keeping-it-on-this-machine).
 
 | | Development | The real one |
 |---|---|---|
@@ -37,8 +37,12 @@ All optional, read from the environment when it starts.
 |---|---|---|
 | `DEV_MODEL` | The Ollama model that answers | `llama3.1:8b` |
 | `DEV_MODELS` | Another model for one feature, as JSON: `{"my-app-ask": "qwen3:14b"}` | every feature gets `DEV_MODEL` |
-| `OLLAMA_URL` | Where Ollama listens. Only `http` on this machine is accepted, so nothing an app sends can leave it | `http://127.0.0.1:11434` |
+| `OLLAMA_URL` | Where Ollama listens. Only `http` on this machine is accepted | `http://127.0.0.1:11434` |
 | `DEV_RECORDS` | The file the records go to | `.dev/records.jsonl` |
+
+## Keeping it on this machine
+
+The gateway only ever calls Ollama on this machine. Ollama itself can pass a request on to its own servers when the model named is one it hosts (a "cloud" model). To rule that out, switch that part of Ollama off: set `OLLAMA_NO_CLOUD=1` for Ollama, or put `{"disable_ollama_cloud": true}` in `~/.ollama/server.json`, and restart it (Ollama's FAQ, "How do I disable Ollama's cloud features?", read on 26 December 2026). As a second guard, `make dev` refuses to start with a model whose name holds "cloud", which is how those models are named today; Ollama's pages do not promise that name, so do not rely on this guard alone.
 
 ## What is the same and what is not
 
