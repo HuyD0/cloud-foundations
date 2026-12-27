@@ -263,11 +263,7 @@ class Gateway:
                 )
             model = self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
-            if lab == "anthropic":
-                body, prompt_tokens = checked.ready(model)
-            else:
-                translator = gemini if lab == "google" else responses
-                body, prompt_tokens = translator.ready(checked, model)
+            body, prompt_tokens = self._ready(checked, model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
@@ -363,6 +359,13 @@ class Gateway:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store", "X-Request-Id": request_id},
         )
+
+    def _ready(self, checked: messages.Checked, model: str) -> tuple[bytes, int]:
+        """The request in the lab's own form, and how many tokens its prompt can be."""
+        lab, _ = providers.split_model(model)
+        if lab == "anthropic":
+            return checked.ready(model)
+        return (gemini if lab == "google" else responses).ready(checked, model)
 
     async def _call(self, model: str, body: bytes) -> messages.Call:
         """Sign in at the lab and get the call ready. Nothing is sent to a model yet."""
