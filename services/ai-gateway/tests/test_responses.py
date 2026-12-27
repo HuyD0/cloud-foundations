@@ -418,7 +418,8 @@ async def test_without_a_final_count_the_full_amount_stays(ask, usage):
     assert got[-2]["usage"] == {"output_tokens": 0}  # the app's package needs a number
     record = w.traces.written[0][1]
     assert record["outcome"] == "no_count"
-    assert w.spent() == record["reserved_micros"] == record["cost_micros"]
+    assert w.spent() == w.held[0]
+    assert record["cost_basis"] == "reserved" and "cost_micros" not in record
 
 
 @pytest.mark.parametrize(("last", "outcome"), [
@@ -438,7 +439,7 @@ async def test_an_answer_that_breaks_off_is_never_taken_for_a_whole_one(ask, cap
     assert got[-1]["error"]["message"].startswith(gateway.MARK_CUT)
     record = w.traces.written[0][1]
     assert record["outcome"] == outcome
-    assert w.spent() == record["reserved_micros"]
+    assert w.spent() == w.held[0]
     kept = "\n".join(r.getMessage() for r in caplog.records) + json.dumps(w.traces.written)
     assert MARKER not in kept + reply.text
 
@@ -467,8 +468,7 @@ async def test_a_call_the_lab_refuses(ask, lab, status, kind, free):
     assert reply.status_code == status
     assert reply.json()["error"]["type"] == kind
     assert MARKER not in reply.text + json.dumps(w.traces.written)
-    record = w.traces.written[0][1]
-    assert w.spent() == (0 if free else record["reserved_micros"])
+    assert w.spent() == (0 if free else w.held[0])
     if status == 429:
         assert reply.headers.get("retry-after") == lab.headers.get("retry-after")
 

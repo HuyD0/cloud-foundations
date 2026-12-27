@@ -11,7 +11,7 @@ make sync-auto                # look once a day, and fetch only when there are n
 make sync-auto OFF=1          # stop doing that
 ```
 
-`calls` has one row for each call through the gateway: app, feature, model, outcome, tokens, cost and time. The other tables are as Databricks has them, and hold details in `attributes`: `attributes['gw.app']::varchar`. The language is [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction).
+`calls` has one row for each call through the gateway: app, feature, lab, model, outcome, tokens, cost, app build and time. A call whose real price never came has no `usd`, and `cost_basis` says `reserved`. The other tables are as Databricks has them, and hold details in `attributes`: `attributes['gw.app']::varchar`. The language is [DuckDB's SQL](https://duckdb.org/docs/stable/sql/introduction).
 
 ## How it works
 

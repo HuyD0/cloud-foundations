@@ -53,10 +53,13 @@ JOB = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 CALLS = """
 create or replace view calls as
 select time, attributes['gw.app']::varchar as app, attributes['gw.feature']::varchar as feature,
+  attributes['gw.provider']::varchar as provider,
   attributes['gw.model']::varchar as model, attributes['gw.outcome']::varchar as outcome,
   attributes['gw.input_tokens']::bigint as input_tokens,
   attributes['gw.output_tokens']::bigint as output_tokens,
   attributes['gw.cost_micros']::bigint / 1e6 as usd,
+  attributes['gw.cost_basis']::varchar as cost_basis,
+  attributes['gw.build']::varchar as build, attributes['gw.cap']::varchar as cap,
   attributes['gw.total_ms']::bigint as total_ms, attributes['gw.request_id']::varchar as request_id
 from ({spans}) where name = 'gateway.call' order by time
 """

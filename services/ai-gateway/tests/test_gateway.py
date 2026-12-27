@@ -20,7 +20,7 @@ import pytest
 from conftest import ANTHROPIC_ACCESS, FULL_ENV, sse
 from fake_apple import DEVELOPMENT, FakeApple, Phone
 
-from service import attest, gateway, messages, traces
+from service import attest, gateway, messages, prices, traces
 from service.app import app
 from service.settings import Settings
 from service.storage import MemoryStore, StoreError
@@ -116,6 +116,14 @@ class World:
         self.gateway = gateway.Gateway(
             settings, fakes.client(), self.store, self.traces, lambda: self.clock, **options
         )
+        self.held: list[int] = []  # the amount set aside for each call
+        reserve = self.gateway.ledger.reserve
+
+        async def noted(*args):
+            self.held.append(args[-1])
+            return await reserve(*args)
+
+        self.gateway.ledger.reserve = noted
         app.state.gateway = self.gateway
         self.http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="https://gateway.test"
@@ -182,6 +190,12 @@ def body(**change) -> dict:
     }  # fmt: skip
     made.update(change)
     return {name: value for name, value in made.items() if value is not ...}
+
+
+def reserved(**change) -> int:
+    checked = messages.check(json.dumps(body(**change)).encode(), 64_000)
+    _, tokens = checked.ready("claude-haiku-5-5")
+    return prices.worst_case("claude-haiku-5-5", tokens, checked.max_tokens)
 
 
 @pytest.fixture(scope="module")
@@ -690,7 +704,8 @@ async def test_an_answer_cut_short_says_so_and_stays_charged(w, ending):
     assert error["error"]["message"].startswith("gateway_stream_cut")
     assert MARKER not in last.decode()
     [(_, record)] = w.traces.written
-    assert w.spent() == record["reserved_micros"] == record["cost_micros"]
+    assert w.spent() == reserved()
+    assert record["cost_basis"] == "reserved" and "cost_micros" not in record
     assert record["outcome"] != "ok"
 
 
@@ -707,7 +722,7 @@ async def test_an_answer_with_no_final_count_stays_charged(w):
     _, token = await w.signed_in()
     w.fakes.reply("anthropic_call", stream(sse(START, TEXT, STOP)))
     assert (await w.ask(token)).content == sse(START, TEXT, STOP)
-    assert w.spent() == w.traces.written[0][1]["reserved_micros"]
+    assert w.spent() == reserved()
 
 
 # ------------------------------------------------------- phones, stores, traces
@@ -755,7 +770,8 @@ async def test_a_phone_that_hangs_up_stays_charged_and_the_call_is_closed(w):
     assert pieces.closed
     [(_, record)] = w.traces.written
     assert record["outcome"] == "phone_left"
-    assert w.spent() == record["reserved_micros"]
+    assert w.spent() == reserved()
+    assert record["cost_basis"] == "reserved" and "cost_micros" not in record
 
 
 async def test_a_phone_that_hangs_up_on_the_last_event_pays_the_real_price(w):
@@ -795,6 +811,8 @@ async def test_a_prompt_that_cost_more_than_was_reserved_is_charged_in_full(w):
     w.fakes.reply("anthropic_call", stream(sse(start, TEXT)))
     await w.ask(token)
     assert w.spent() == 75_003  # 150,000 in and 1 out at the long-prompt price, rounded up
+    [(_, record)] = w.traces.written
+    assert record["cost_basis"] == "reserved" and "cost_micros" not in record  # only a minimum
 
 
 async def test_a_container_that_stops_ends_its_answers_properly(w, monkeypatch):
@@ -902,15 +920,16 @@ async def test_a_store_that_breaks_during_the_call_does_not_spoil_the_answer(w, 
 
     monkeypatch.setattr(w.gateway.ledger, "settle", fail)
     assert (await w.ask(token)).content == WHOLE
-    assert w.spent() == w.traces.written[0][1]["reserved_micros"]
+    assert w.spent() == reserved()
 
 
-def test_only_listed_fields_become_tags(monkeypatch):
+def written(monkeypatch, record: dict) -> dict:
+    """What MLflow is given for a record."""
     sent = {}
 
     class Span:
-        def end(self, **_):
-            pass
+        def end(self, **given):
+            sent["end"] = given
 
     import mlflow
 
@@ -921,18 +940,138 @@ def test_only_listed_fields_become_tags(monkeypatch):
     for name in ("DATABRICKS_HOST", "DATABRICKS_TOKEN", "MLFLOW_ENABLE_DB_SDK",
                  "MLFLOW_HTTP_REQUEST_TIMEOUT", "MLFLOW_HTTP_REQUEST_MAX_RETRIES"):  # fmt: skip
         monkeypatch.setenv(name, "1")
-    record = traces.only_listed({
+    traces.MlflowTraces(None)._write("h", "t", "1", traces.only_listed(record), 1, 2)
+    return sent
+
+
+def test_only_listed_fields_become_tags(monkeypatch):
+    sent = written(monkeypatch, {
         "app": "play", "feature": "planner", "logical_model": "play-planner", "outcome": "ok",
         "model": "claude-haiku-5-5", "app_version": None, "install": "0a1b2c3d4e5f",
         "status": 200, "question": MARKER, "stop_reason": {"text": MARKER},
+        "build": "20261226.259", "reserved_micros": 987654321,
     })  # fmt: skip
-    traces.MlflowTraces(None)._write("h", "t", "1", record, 1, 2)
     assert sent["tags"] == {
         "app": "play", "feature": "planner", "logical_model": "play-planner", "outcome": "ok",
         "model": "claude-haiku-5-5", "environment": "dev", "edition": "personal",
+        "build": "20261226.259",
     }  # fmt: skip
     assert sent["metadata"] == {"mlflow.trace.user": "0a1b2c3d4e5f"}
-    assert MARKER not in str(sent)
+    assert MARKER not in str(sent) and "987654321" not in str(sent)
+    assert "mlflow.chat.tokenUsage" not in sent["attributes"]
+
+
+def test_mlflow_reports_nothing_and_fetches_no_prices():
+    from mlflow.environment_variables import MLFLOW_DISABLE_TELEMETRY, MLFLOW_MODEL_CATALOG_URI
+
+    assert MLFLOW_DISABLE_TELEMETRY.get() is True and MLFLOW_MODEL_CATALOG_URI.get() == ""
+
+
+async def test_the_reserved_amount_is_not_recorded_and_the_table_says_little(w, caplog):
+    caplog.set_level(logging.DEBUG)
+    _, token = await w.signed_in()
+    await w.ask(token)
+    w.fakes.reply("anthropic_call", stream(sse(START, TEXT)))
+    await w.ask(token)
+    await w.quiet()
+    kept = "\n".join(r.getMessage() for r in caplog.records) + json.dumps(w.traces.written)
+    calls = [row for (_, key), (row, _) in w.store.rows.items() if key.startswith("call_")]
+    assert len(calls) == 2 and {row["state"] for row in calls} == {"settled", "open"}
+    for row in calls:
+        assert set(row) == {"state", "app", "provider", "day"}
+    assert str(reserved()) not in kept
+    for _, record in w.traces.written:
+        assert record["request_id"] not in str(list(w.store.rows))
+
+
+@pytest.mark.parametrize("stop, outcome", [
+    ("end_turn", "ok"), ("stop_sequence", "ok"), ("tool_use", "ok"), ("max_tokens", "max_tokens"),
+    ("refusal", "refusal"), ("pause_turn", "pause_turn"), ("something_new", "other"),
+    (None, "no_stop_reason"),
+])  # fmt: skip
+async def test_ok_means_that_the_answer_ended_by_itself(w, stop, outcome):
+    _, token = await w.signed_in()
+    delta = {**DELTA, "delta": {"stop_reason": stop}}
+    w.fakes.reply("anthropic_call", stream(sse(START, TEXT, delta, STOP)))
+    await w.ask(token)
+    await w.quiet()
+    [(_, record)] = w.traces.written
+    assert record["outcome"] == outcome
+    assert record["cost_micros"] == w.spent() == COST and record["cost_basis"] == "real"
+
+
+async def test_a_price_that_is_known_is_recorded_even_when_the_table_is_late(w, monkeypatch):
+    monkeypatch.setattr(gateway, "SETTLE_AGAIN", (0.01,))
+    _, token = await w.signed_in()
+    settle, failures = w.gateway.ledger.settle, [1]
+
+    async def late(*args):
+        if failures:
+            failures.pop()
+            raise StoreError
+        await settle(*args)
+
+    monkeypatch.setattr(w.gateway.ledger, "settle", late)
+    await w.ask(token)
+    await w.quiet()
+    [(_, record)] = w.traces.written
+    assert record["cost_micros"] == w.spent() == COST and record["cost_basis"] == "real"
+
+
+async def test_counts_that_did_not_come_are_left_out(w):
+    _, token = await w.signed_in()
+    empty = {**START, "message": {**START["message"], "usage": {}}}
+    w.fakes.reply("anthropic_call", stream(sse(empty, TEXT, STOP)))
+    await w.ask(token)
+    await w.quiet()
+    [(_, record)] = w.traces.written
+    assert record["outcome"] == "no_count"
+    assert not [name for name in record if name.endswith("_tokens")]
+
+
+@pytest.mark.parametrize("sent, kept", [
+    ("20261226.259", "20261226.259"), ("20261226.1", "20261226.1"), ("20261226.12345", "unknown"),
+    ("20261226", "unknown"), (f"20261226.1 {MARKER}", "unknown"), ("", "unknown"),
+    ("20261226.1, 20261226.2", "unknown"),
+])  # fmt: skip
+async def test_only_a_build_number_is_taken_as_the_build(w, sent, kept):
+    _, token = await w.signed_in()
+    await w.ask(token, headers={"X-Gateway-Build": sent})
+    await w.quiet()
+    assert w.traces.written[0][1]["build"] == kept
+
+
+async def test_an_unexpected_failure_is_not_named_in_the_trace(w, monkeypatch):
+    _, token = await w.signed_in()
+
+    async def broken():
+        raise KeyError(MARKER)
+
+    monkeypatch.setattr(w.gateway.tokens, "anthropic", broken)
+    assert (await w.ask(token)).status_code == 503
+    await w.quiet()
+    [(_, record)] = w.traces.written
+    assert record["outcome"] == "internal_error" and record["cost_micros"] == 0
+    assert "KeyError" not in str(record)
+
+
+async def test_a_refusal_at_a_limit_is_traced_once_a_minute_for_each_install(make):
+    w = make(settings={"INSTALL_DAY_USD": "0.0001"})
+    _, token = await w.signed_in()
+    _, other = await w.signed_in()
+    for _ in range(3):
+        problem(await w.ask(token), 429, "rate_limit_error", "gateway_cap_reached")
+    await w.quiet()
+    [(_, record)] = w.traces.written
+    assert record["outcome"] == "cap_reached" and record["cap"] == "install_day"
+    assert not [name for name in record if name.endswith(("_tokens", "_micros"))]
+    await w.ask(other)
+    await w.quiet()
+    assert len(w.traces.written) == 2
+    w.clock += timedelta(minutes=1)
+    await w.ask(token)
+    await w.quiet()
+    assert len(w.traces.written) == 3
 
 
 async def test_a_failed_trace_does_not_spoil_the_answer(w):
