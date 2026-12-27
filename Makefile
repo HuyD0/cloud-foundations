@@ -21,6 +21,8 @@ SHELLCHECK := koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745
 # On GitHub nobody can type yes: the approval happened there. That way also refuses to delete anything.
 APPLY := $(if $(filter true,$(GITHUB_ACTIONS)),deploy,up)
 
+include scripts/issues.mk
+
 .PHONY: help folders check plan deploy rollback destroy logs sync query sync-auto alpha alpha-auto bootstrap settings-save settings-restore named one-kind
 
 help:
@@ -35,6 +37,7 @@ help:
 	@echo "make sync-auto [OFF=1]                 look daily and fetch only new rows, or stop"
 	@echo "make alpha    [AGAIN=1]                send labelled pull requests to the alpha apps now (docs/ALPHA.md)"
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
+	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
 	@echo "make bootstrap                         once: state storage and GitHub's settings"
 	@echo "make settings-save                     copy your ignored settings files to Azure"
@@ -57,6 +60,7 @@ check/scripts:
 	docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK) $$(git ls-files --cached --others --exclude-standard '*.sh')
 	tests/stack-test.sh
 	tests/make-test.sh
+	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(UV) run -q --script tests/alpha-test.py
 

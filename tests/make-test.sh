@@ -10,6 +10,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.
 cd "$work"
 mkdir -p tools tests docs azure ai-gateway services/ai-gateway
 cp "$repo/Makefile" .
+mkdir scripts
+cp "$repo/scripts/issues.mk" scripts/
 cp "$repo/tools/changed-folders.sh" tools/
 # shellcheck disable=SC2016 # expanded later, by the stand-ins
 {
