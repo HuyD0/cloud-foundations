@@ -44,7 +44,8 @@ make settings-save       # copies every terraform.tfvars that exists
 make settings-restore    # on a new computer; never replaces a file that is already there
 ```
 
-Only you and the `infrastructure` workflow can read them, and only you can change them. They are for IDs, not for passwords or keys.
+You and the `infrastructure` workflow can read them. After restoring them on a new computer, look at who is in
+`bootstrap/terraform.tfvars` before you run `make bootstrap`: that workflow is powerful enough to have changed it. They are for IDs, not for passwords or keys.
 
 ## Renaming the repo
 

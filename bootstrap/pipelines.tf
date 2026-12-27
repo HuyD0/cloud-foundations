@@ -113,8 +113,8 @@ resource "databricks_service_principal_federation_policy" "gateway" {
 
 # --- The infrastructure pipeline ---
 # It builds resource groups, workspaces and access from nothing, so it needs broad rights. Three things it does
-# not get: anything in Entra ID, a way to write roles, and a way to give itself or anyone else more than the
-# six roles below. What guards the rest is GitHub's side: only main, and only after you approve.
+# not get: anything in Entra ID, a way to write new roles, and a way to give out any but the six below, to
+# itself or anyone else. What guards the rest is GitHub's side: only main, and only after you approve.
 
 locals {
   subscription = "/subscriptions/${local.settings.subscription_id}"
@@ -170,7 +170,7 @@ resource "azurerm_role_assignment" "infrastructure_state" {
   principal_id         = azuread_service_principal.github["infrastructure"].object_id
 }
 
-# The settings files Git ignores. It reads them; only you save them.
+# The settings files Git ignores. Reading them is all it needs. It could give itself more: see the list above.
 resource "azurerm_role_assignment" "infrastructure_settings" {
   scope                = azurerm_storage_container.settings.id
   role_definition_name = "Storage Blob Data Reader"

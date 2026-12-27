@@ -38,6 +38,13 @@ resource "databricks_grant" "ai_gateway" {
   privileges = ["USE_SCHEMA", "CREATE_SERVICE", "EXECUTE", "MANAGE", "APPLY_TAG"]
 }
 
+# Owning the schema is not enough to make a model service from a provider service that someone else made.
+resource "databricks_grant" "ai_gateway_admins" {
+  schema     = databricks_schema.ai_gateway.id
+  principal  = local.admins.name
+  privileges = ["EXECUTE", "APPLY_TAG"]
+}
+
 resource "databricks_group_member" "pipeline" {
   provider = databricks.account
 

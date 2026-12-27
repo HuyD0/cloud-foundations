@@ -100,7 +100,7 @@ run "infrastructure_pipeline_cannot_raise_itself" {
   }
   assert {
     condition     = azurerm_role_assignment.infrastructure_settings.role_definition_name == "Storage Blob Data Reader"
-    error_message = "Only you save the settings files."
+    error_message = "It only needs to read the settings files."
   }
 }
 

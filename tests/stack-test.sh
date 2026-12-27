@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo"
 cp "$repo/stack.sh" "$repo/settings.json" "$repo/backend.json" "$work/repo/"
 for folder in bootstrap azure foundry databricks databricks-gateway ai-gateway-foundation ai-gateway gcp; do mkdir -p "$work/repo/$folder"; done
-export LOG="$work/log" ACCOUNT_EXISTS="" EMPTY="" FAIL_ON="" SIGNED_OUT="" NO_GITHUB="" SAVED="" ACTION=create
+unset GITHUB_ACTIONS ARM_USE_OIDC
+export LOG="$work/log" ACCOUNT_EXISTS="" EMPTY="" FAIL_ON="" SIGNED_OUT="" NO_GITHUB="" SAVED="" ACTION=create OUTPUTS="{}"
 SUBSCRIPTION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["subscription_id"])' "$repo/settings.json")"
 export SUBSCRIPTION
 
@@ -23,7 +24,7 @@ case "$*" in
     action="$3" name="" file=""
     while [ $# -gt 0 ]; do case "$1" in --name) name="$2" ;; --file) file="$2" ;; esac; shift; done
     echo "$action $name" >>"$LOG"
-    if [ "$action" = download ]; then echo "from Azure" >"$file"; fi ;;
+    if [ "$action" = download ]; then echo "${SETTINGS:-from Azure}" >"$file"; fi ;;
 esac
 S
 # shellcheck disable=SC2016 # expanded later, by the stand-in
@@ -35,9 +36,9 @@ case "$1" in
   init)    case "$*" in *-reconfigure*-backend-config*) case "$*" in *-lockfile=readonly*) ;; *) echo "unlocked $folder" >>"$LOG" ;; esac ;; esac
            case "$*" in *-migrate-state*) echo "migrate $folder" >>"$LOG" ;; esac ;;
   state)   case " $EMPTY " in *" $folder "*) exit ;; esac; grep -qx "destroy $folder" "$LOG" || printf 'data.x.y\nx.y\n' ;;
-  show)    echo "{\"resource_changes\":[{\"address\":\"x.y\",\"change\":{\"actions\":[\"$ACTION\"]}}]}" ;;
+  show)    echo "{\"resource_changes\":[{\"address\":\"x.y\",\"change\":{\"actions\":[\"$ACTION\"]}}],\"output_changes\":$OUTPUTS}" ;;
   *)       echo "$1 $folder" >>"$LOG"
-           [ "$folder" != "$FAIL_ON" ] || exit 1
+           if [ "$folder" = "$FAIL_ON" ]; then printf 'Error: Invalid value\n\n  on terraform.tfvars line 10:\n  10: apps = { "private-id" }\n' >&2; exit 1; fi
            if [ "$1" = apply ]; then printf 'x.y: Creation complete [id=private-id]\n\nOutputs:\nhost = private-host\n'; fi
            if [ "$folder" = bootstrap ] && [ -f bootstrap/backend_override.tf ]; then echo '{}' >bootstrap/terraform.tfstate; fi ;;
 esac
@@ -97,9 +98,25 @@ FAIL_ON=azure check "deploy stops at a failure" "plan azure,exit" deploy
 ACTION=delete check "deploy refuses to delete" "plan azure,exit" deploy azure
 ACTION=delete ALLOW_DELETE=yes check "deploy deletes when allowed" "plan azure,apply azure" deploy azure
 
+ACTION=no-op check "nothing to do is said" "plan azure" plan azure
+grep -q "  no changes" "$work/out" || { echo "FAIL no changes were not reported"; exit 1; }
+ACTION=no-op OUTPUTS='{"x":{"actions":["delete"]},"y":{"actions":["no-op"]}}' check "a changed output counts, and is not a deletion" "plan azure,apply azure" deploy azure
+grep -q "  1 to change" "$work/out" || { echo "FAIL a changed output was not reported"; exit 1; }
+FAIL_ON=databricks check "plan waits for a folder whose changes are not made yet" "plan foundry,plan databricks,plan databricks-gateway" plan foundry databricks databricks-gateway
+grep -q "databricks: cannot be planned until the changes to foundry are made" "$work/out" || { echo "FAIL the wait was not explained"; exit 1; }
+ACTION=no-op FAIL_ON=databricks check "plan fails when nothing else explains it" "plan foundry,plan databricks,exit" plan foundry databricks
+grep -q private-id "$work/out" || { echo "FAIL the full error is hidden on a Mac too"; exit 1; }
+GITHUB_ACTIONS=true FAIL_ON=azure check "a failure on GitHub does not quote the settings" "plan azure,exit" plan azure
+if grep -q private-id "$work/out" || ! grep -q "Error: Invalid value" "$work/out"; then echo "FAIL the error on GitHub"; cat "$work/out"; exit 1; fi
+
 echo "mine" >"$work/repo/gcp/terraform.tfvars"
 check "settings save copies the files that exist" "upload gcp/terraform.tfvars" settings save
 SAVED="gcp/terraform.tfvars ai-gateway/terraform.tfvars" check "settings restore gets only what is missing" "download ai-gateway/terraform.tfvars" settings restore
 if [ "$(cat "$work/repo/gcp/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" | paste -sd, -)" != "mine,from Azure" ]; then echo "FAIL restore replaced a local file"; exit 1; fi
+rm "$work/repo/ai-gateway/terraform.tfvars"
+export SETTINGS='a = "wrkspc_0123" # "botlane-app"'
+GITHUB_ACTIONS=true SAVED="ai-gateway/terraform.tfvars" check "settings restore hides IDs on GitHub" "download ai-gateway/terraform.tfvars" settings restore
+if [ "$(grep -c '^::add-mask::' "$work/out")" != 1 ] || ! grep -q '^::add-mask::wrkspc_0123$' "$work/out"; then echo "FAIL the IDs were not hidden"; cat "$work/out"; exit 1; fi
+unset SETTINGS
 SIGNED_OUT=yes check "settings stops when the storage cannot be opened" "exit" settings restore
 check "settings needs to know which way" "exit" settings

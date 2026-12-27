@@ -1,7 +1,7 @@
 name: ai-gateway
 
 # Puts the personal AI gateway's code live after a merge, once you approve. The same command as on a Mac:
-# services/ai-gateway/docs/DEPLOY.md. What it runs on (ai-gateway/) is still deployed from your own machine.
+# services/ai-gateway/docs/DEPLOY.md. What it runs on (ai-gateway/) has infrastructure.yml.
 on:
   push:
     branches: [main]
@@ -15,6 +15,7 @@ permissions:
 concurrency:
   group: ai-gateway-${{ github.ref }}
   cancel-in-progress: false
+  queue: max # otherwise a new run would drop the one that was waiting
 
 jobs:
   # Before you are asked, and apart from the sign-in: the tests bring packages that need no rights.

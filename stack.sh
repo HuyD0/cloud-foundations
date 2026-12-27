@@ -24,7 +24,17 @@ KEPT="ai-gateway-foundation"
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 setting() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }
-tf() { local folder="$1"; shift; terraform -chdir="$folder" "$@"; }
+on_github() { [ "${GITHUB_ACTIONS:-}" = true ]; }
+
+# An error quotes the lines it is about, also from terraform.tfvars. GitHub's logs are public, so not there.
+tf() {
+  local folder="$1"; shift
+  if on_github; then
+    { terraform -chdir="$folder" "$@" 2>&1 >&3 | sed -E '/^[^0-9a-zA-Z]*[0-9]+: /d' >&2; } 3>&1
+  else
+    terraform -chdir="$folder" "$@"
+  fi
+}
 
 check_sign_in() {
   local want have
@@ -112,17 +122,31 @@ built() {
 # unless ALLOW_DELETE=yes.
 preview() {
   local folder="$1" file="$2"
-  tf "$folder" plan -input=false -no-color -out="$file" >/dev/null
+  tf "$folder" plan -input=false -no-color -out="$file" >/dev/null || return 1
   tf "$folder" show -json "$file" | python3 -c '
 import json, os, sys
 signs = {"create": "+", "update": "~", "delete": "-"}
-changes = [(c["change"]["actions"], c["address"]) for c in json.load(sys.stdin).get("resource_changes", [])]
+plan = json.load(sys.stdin)
+changes = [(c["change"]["actions"], c["address"]) for c in plan.get("resource_changes", [])]
+deletes = any("delete" in actions for actions, _ in changes)
+# What a folder records for the others counts too, even when nothing it built changes.
+changes += [(c["actions"], "output." + name) for name, c in plan.get("output_changes", {}).items()]
 changes = [(actions, address) for actions, address in changes if actions[0] in signs]
+if changes:
+    open(sys.argv[1] + ".changes", "w").close()
 for actions, address in changes:
     print("  " + "/".join(signs[a] for a in actions), address)
 print("  no changes" if not changes else f"  {len(changes)} to change")
-if any("delete" in actions for actions, _ in changes) and os.environ.get("ALLOW_DELETE") != "yes":
-    sys.exit("Error: this would delete something. If that is intended, run it again with deleting allowed.")'
+if deletes and os.environ.get("ALLOW_DELETE") != "yes":
+    sys.exit("Error: this would delete something. If that is intended, run it again with deleting allowed.")' "$file"
+}
+
+# The folder this one is built on whose changes were planned just now, but are not made yet.
+waits_for() {
+  local other
+  for other in $FOLDERS; do
+    if [ -f "$plans/$other.changes" ]; then case " $(built_on "$other") " in *" $1 "*) echo "$other"; return ;; esac; fi
+  done
 }
 
 plan() {
@@ -136,7 +160,11 @@ plan() {
     done
     say "$folder"
     connect "$folder"
-    ALLOW_DELETE=yes preview "$folder" "$plans/$folder"
+    if ! ALLOW_DELETE=yes preview "$folder" "$plans/$folder"; then
+      other="$(waits_for "$folder")"
+      [ -n "$other" ] || exit 1
+      say "$folder: cannot be planned until the changes to $other are made"
+    fi
   done
 }
 
@@ -189,6 +217,8 @@ settings() {
         if [ -f "$file" ]; then echo "kept      $file, already here"; continue; fi
         (umask 077; blob download --name "$file" --file "$plans/settings" --no-progress -o none)
         mv "$plans/settings" "$file"
+        # GitHub then writes *** for every ID, address and e-mail in it, wherever it turns up in the log.
+        if on_github; then grep -oE '"[^"]{6,}"' "$file" | tr -d '"' | grep '[0-9@./]' | sort -u | sed 's/^/::add-mask::/' || true; fi
         echo "restored  $file" ;;
     esac
   done

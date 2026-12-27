@@ -108,7 +108,8 @@ GitHub's own token, only for this repo, and only after you approve the job.
 3. Approve the job that starts. `infrastructure` asks twice: before it may look, and again when its page lists what
    would change. With nothing to change it does not ask the second time.
 
-This repo is public, so its logs are too: they show the names of things that change, not their IDs or values.
+This repo is public, so its logs are too: they show the names of things that change, not their IDs or values. An error from Azure or
+Databricks can still name an ID. For the lines of your settings an error is about, run `make plan` on your machine.
 No workflow deletes or replaces anything by itself. When that is what you want, start `infrastructure` from the
 Actions tab with **Allow deleting and replacing things** ticked. Removing a whole folder is `make destroy`, from your machine.
 

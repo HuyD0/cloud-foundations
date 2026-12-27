@@ -30,8 +30,8 @@ make deploy WHAT=ai-gateway
 terraform -chdir=ai-gateway output
 ```
 
-This repo is public, so the lab IDs and the image go in `terraform.tfvars`, which Git ignores. That is also why
-GitHub Actions does not deploy this folder: it never sees that file.
+This repo is public, so the lab IDs and the image go in `terraform.tfvars`, which Git ignores. The
+`infrastructure` workflow deploys this folder with the copy you last saved, so run `make settings-save` after every change.
 
 ## Know this
 

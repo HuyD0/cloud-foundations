@@ -28,6 +28,7 @@ permissions:
 concurrency:
   group: infrastructure-${{ github.ref }}
   cancel-in-progress: false
+  queue: max # otherwise a new run would drop the one that was waiting
 
 env:
   WHAT: ${{ inputs.folder && inputs.folder != 'everything' && inputs.folder || 'azure foundry databricks databricks-gateway ai-gateway' }}
@@ -82,8 +83,8 @@ jobs:
       - name: Stop if this is older than main
         run: |
           # shellcheck disable=SC2086 # split into folder names on purpose
-          git diff --quiet HEAD origin/main -- $WHAT settings.json ||
-            { echo "::error::These folders changed again on main. Nothing was changed; use the newer run."; exit 1; }
+          git diff --quiet HEAD origin/main -- $WHAT settings.json ':(exclude,glob)**/*.md' ':(exclude,glob)*/tests/**' ||
+            { echo "::error::These folders changed again on main. Nothing was changed. Use the newer run, or start one by hand if there is none."; exit 1; }
       - *terraform
       - *sign-in
       - *settings
