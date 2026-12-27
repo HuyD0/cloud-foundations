@@ -168,8 +168,10 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     out("git", "fetch", "--quiet", "origin", f"refs/pull/{pull['number']}/head", cwd=checkout)
     # Exactly the commit that was looked at. A newer one gets its turn at the next look.
     out("git", "checkout", "--quiet", "--force", "--detach", pull["headRefOid"], cwd=checkout)
+    # Twice "force", or a whole repository the last branch had inside it (BotLane's play/) stays and is tested too.
+    out("git", "clean", "-ffdq", cwd=checkout)
     out("git", "submodule", "update", "--init", "--force", cwd=checkout)
-    out("git", "clean", "-fdq", cwd=checkout)
+    out("git", "submodule", "foreach", "--quiet", "git clean -ffdq", cwd=checkout)
     shutil.copyfile(folder(app) / "settings", checkout / app.settings)
     return checkout
 

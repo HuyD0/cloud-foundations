@@ -146,6 +146,28 @@ class Looking(Base):
         self.assertEqual(alpha.load()["tried"], {})
 
 
+class CheckingOut(Base):
+    def test_nothing_of_the_last_branch_is_left(self):
+        git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main")
+        origin, source, there = self.home / "origin", self.home / "source", self.home / "checkouts/lane"
+        origin.mkdir()
+        alpha.out(*git, "init", "-q", cwd=origin)
+        alpha.out(*git, "commit", "-q", "--allow-empty", "-m", "x", cwd=origin)
+        alpha.out("git", "update-ref", "refs/pull/1/head", "HEAD", cwd=origin)
+        alpha.out("git", "clone", "-q", str(origin), str(source))
+        alpha.folder(LANE).mkdir()
+        (alpha.folder(LANE) / "settings").touch()
+        mine = pull(1, alpha.out("git", "rev-parse", "HEAD", cwd=origin))
+        with self.assertRaises(FileNotFoundError):  # this small repository has no place for the settings
+            alpha.check_out(LANE, "o/lane", str(source), mine)
+        alpha.out(*git, "init", "-q", str(there / "play"))
+        (there / LANE.settings).parent.mkdir(parents=True)
+        (there / "left.txt").touch()
+        with self.assertRaises(FileNotFoundError):
+            alpha.check_out(LANE, "o/lane", str(source), mine)
+        self.assertEqual([p.name for p in there.iterdir()], [".git"])
+
+
 class Building(Base):
     def build(self, app=LANE, script="--alpha)", steps=(True, True), locked=(False, False), key=None):
         (self.home / app.script).parent.mkdir(parents=True, exist_ok=True)
