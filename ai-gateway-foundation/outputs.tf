@@ -49,3 +49,19 @@ output "environment_id" {
 output "environment_name" {
   value = azapi_resource.environment.name
 }
+
+output "tester" {
+  description = "What the service checks in a tester's token. No secrets."
+  value = {
+    tenant_id = lower(var.tenant_id) # as it is in a token, however it was typed
+    audience  = azuread_application.tester.client_id
+    client_id = local.tester.client_id
+    scope     = local.tester.scope
+    role      = local.tester.role
+  }
+}
+
+output "tester_token_scope" {
+  description = "For: az account get-access-token --scope <this>"
+  value       = "${azuread_application_identifier_uri.tester.identifier_uri}/.default"
+}

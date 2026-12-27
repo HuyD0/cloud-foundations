@@ -55,6 +55,7 @@ Nothing here uses a stored password or key. Each arrow is a different way of pro
 | From | To | How | Made in |
 |---|---|---|---|
 | You | Azure, Databricks | `az login` | |
+| You, testing from a computer | The personal AI gateway | Entra token for a registration made only for this, asked for by the Azure CLI. You need its role. Only while `tester` is set | `ai-gateway-foundation/`, `ai-gateway/` |
 | GitHub Actions | Azure | Federated credential on an Entra app: Azure trusts GitHub's token for this repo and one approved environment | `bootstrap/` |
 | GitHub Actions, `gateway` | Databricks | Federation policy on a Databricks service principal: the same idea on the Databricks side | `bootstrap/` |
 | Daily Drill | Databricks | Its own Databricks identity, made by Databricks Apps | `langgraph` repo |

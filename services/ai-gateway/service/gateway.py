@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, gemini, identity, messages, prices, providers, responses, signin
+from . import attest, gemini, identity, messages, prices, providers, responses, signin, tester
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -126,6 +126,7 @@ class Gateway:
         self.traces = traces or MlflowTraces(self.tokens)
         self.ledger = Ledger(self.store, settings, now)
         self.signin = signin.SignIn(self.store, settings, now)
+        self.tester = tester.TesterSignIn(client, settings.tester) if settings.tester else None
         # Signing in takes three requests, and each app does it every 14 minutes.
         # The totals are high, so that a few strangers cannot use them up and
         # lock everyone out. Calls with a good token are counted apart.
@@ -194,8 +195,20 @@ class Gateway:
         """Who is calling, once the request limits and the token are in order."""
         if not self.call_limit.allow(_address(request)):
             raise _too_many("address")
+        authorization = request.headers.get("authorization", "")
+        token = tester.token_in(authorization) if self.tester else None
         try:
-            caller = await self.signin.caller(request.headers.get("authorization", ""))
+            if self.tester and token:
+                caller = await self.tester.caller(token)
+            else:
+                caller = await self.signin.caller(authorization)
+        except tester.KeysUnavailable:
+            raise Problem(
+                503,
+                "api_error",
+                f"{MARK_UNAVAILABLE}: the gateway could not check the sign-in",
+                reason="tester_keys",
+            ) from None
         except signin.NotSignedIn as exc:
             raise Problem(
                 401, "authentication_error", "the session is missing or over", reason=exc.reason
