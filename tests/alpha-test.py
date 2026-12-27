@@ -25,6 +25,12 @@ def pull(number=1, commit="a" * 40, fork=False):
     return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN"}
 
 
+def key_file(home, text='# mine\nexport X_ASC_KEY_ID=a\nX_ASC_ISSUER_ID="b-1"\nexport X_ASC_KEY_PATH=k.p8\n'):
+    (home / "k.p8").touch()
+    (home / "key.env").write_text(text)
+    return str(home / "key.env")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -126,6 +132,12 @@ class Looking(Base):
         alpha.run()
         self.assertEqual(self.built(), ["BotLane Alpha", "Drill Alpha"])
 
+    def test_with_a_key_a_locked_mac_does_not_wait(self):
+        self.locked = True
+        alpha.save(alpha.load() | {"key": key_file(self.home)})
+        alpha.run()
+        self.assertEqual(alpha.build.call_args.kwargs["key"]["KEY_ID"], "a")
+
     def test_a_trial_leaves_no_trace(self):
         alpha.run(only="Drill Alpha", trial=4)
         self.assertEqual(self.built(), ["Drill Alpha"])
@@ -135,13 +147,13 @@ class Looking(Base):
 
 
 class Building(Base):
-    def build(self, app=LANE, script="--alpha)", steps=(True, True), locked=(False, False)):
+    def build(self, app=LANE, script="--alpha)", steps=(True, True), locked=(False, False), key=None):
         (self.home / app.script).parent.mkdir(parents=True, exist_ok=True)
         (self.home / app.script).write_text(script)
         (alpha.folder(app)).mkdir()
         (alpha.folder(app) / "build.txt").write_text("Uploaded build 20261227.5 from abc. App Store")
         self.put(step=mock.Mock(side_effect=steps), locked=mock.Mock(side_effect=locked), tidy=mock.Mock())
-        return alpha.build(app, self.home, upload=True)
+        return alpha.build(app, self.home, upload=True, key=key or {})
 
     def test_every_upload_is_an_alpha(self):
         for app in alpha.APPS:
@@ -166,12 +178,75 @@ class Building(Base):
             self.build(steps=[True, False], locked=[False, True])
         alpha.tidy.assert_called_once()
 
+    def test_only_the_build_gets_the_key(self):
+        with mock.patch.dict(os.environ, {"BOTLANE_ASC_KEY_ID": "another", "ASC_KEY_ID": "another"}):
+            self.build(app=DRILL, key={"KEY_ID": "x"}, locked=[])
+        tests, build = (call.args[3] for call in alpha.step.call_args_list)
+        self.assertEqual([name for name in tests if "ASC_" in name], [])
+        self.assertEqual({name: build[name] for name in build if "ASC_" in name}, {"DRILL_ASC_KEY_ID": "x"})
+
+    def test_with_a_key_a_failure_is_not_put_down_to_the_lock(self):
+        with self.assertRaises(alpha.Failed):
+            self.build(key={"KEY_ID": "x"}, steps=[True, False], locked=[])
+
     def test_only_old_builds_go(self):
         for n in range(5):
             (self.home / "b" / str(n)).mkdir(parents=True)
             os.utime(self.home / "b" / str(n), (n, n))
         alpha.tidy(self.home / "b")
         self.assertEqual(sorted(p.name for p in (self.home / "b").iterdir()), ["2", "3", "4"])
+
+
+class Key(Base):
+    def test_no_file_means_no_key(self):
+        self.assertEqual(alpha.signing(""), {})
+
+    def test_the_path_is_made_whole(self):
+        found = alpha.signing(key_file(self.home))
+        self.assertEqual(found, {"KEY_ID": "a", "ISSUER_ID": "b-1", "KEY_PATH": str((self.home / "k.p8").resolve())})
+
+    def test_what_is_wrong_is_said_without_the_values(self):
+        rest = "\nX_ASC_ISSUER_ID=b\nX_ASC_KEY_PATH="
+        for text in ("X_ASC_KEY_ID=secret", f"X_ASC_KEY_ID=secret{rest}/nowhere", f"X_ASC_KEY_ID=secret;{rest}k.p8"):
+            with self.assertRaises(alpha.Stop) as stop:
+                alpha.signing(key_file(self.home, text))
+            self.assertNotIn("secret", str(stop.exception))
+
+
+class TurningOn(Base):
+    def setUp(self):
+        super().setUp()
+        self.put(start=mock.Mock(), off=mock.Mock())
+        alpha.save({"apps": {DRILL.name: ["o/drill", "/y"]}, "tried": {}, "comments": {}})
+
+    def test_the_key_is_kept_until_it_is_dropped(self):
+        alpha.on([], key_file(self.home))
+        alpha.on([])
+        self.assertEqual(alpha.load()["key"], str((self.home / "key.env").resolve()))
+        alpha.on([], "off")
+        self.assertEqual(alpha.load()["key"], "")
+
+    def test_a_key_that_is_gone_is_said_at_once(self):
+        alpha.on([], key_file(self.home))
+        (self.home / "k.p8").unlink()
+        alpha.start.reset_mock()
+        with self.assertRaises(alpha.Stop):
+            alpha.on([])
+        alpha.start.assert_not_called()
+
+    def test_not_while_a_build_runs(self):
+        with alpha.alone(), self.assertRaises(alpha.Stop):
+            alpha.on([], key_file(self.home))
+        alpha.off.assert_not_called()
+        self.assertNotIn("key", alpha.load())
+
+    def test_the_first_look_finds_the_lock_free(self):
+        def look():
+            with alpha.alone():
+                pass
+
+        alpha.start.side_effect = look
+        alpha.on([])
 
 
 if __name__ == "__main__":

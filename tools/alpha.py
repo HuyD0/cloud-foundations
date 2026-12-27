@@ -6,6 +6,7 @@
 """Send a pull request to the alpha app on your iPhone when it has the app's label.
 
     make alpha-auto APPS="<botlane> <daily drill>"    look every 5 minutes; name the apps' checkouts once
+    make alpha-auto KEY=<file>                        sign with an App Store Connect key, also on a locked Mac
     make alpha-auto OFF=1                             stop looking
     make alpha                                        look now
     make alpha AGAIN=1                                look now, and repeat a commit that was tried before
@@ -13,20 +14,24 @@
 A look costs nothing. For each app that has one open pull request with its label, and a commit that was not
 tried yet, this checks the commit out in a folder of its own, runs the app's tests, uploads the alpha app to
 TestFlight with the app's own script, and says on the pull request how it went. A commit that failed is not
-tried again by itself. While the Mac is locked nothing can be signed, so it waits. Details: docs/ALPHA.md.
+tried again by itself. Without an App Store Connect key (KEY=<file>) nothing can be signed while the Mac is
+locked, so it waits. Details: docs/ALPHA.md.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,18 +45,19 @@ class App:
     trial: tuple[str, ...]  # the same build, without the upload
     tests: tuple[str, ...]
     settings: str  # ignored by Git, so it is copied into the build folder
+    prefix: str  # of the names under which the script looks for an App Store Connect key
     needs: str = ""  # what those settings must hold
     archives: str = ""  # where the script leaves its builds, if it takes no other place
 
 
 CORE = ("swift", "test", "--parallel", "--package-path", "ios/BotLaneCore")
-BOTLANE = ("scripts/testflight-iphone.sh", "ios/Config/Local.xcconfig", "BOTLANE_DEV_GATEWAY_HOST")
+BOTLANE = ("scripts/testflight-iphone.sh", "ios/Config/Local.xcconfig", "BOTLANE", "BOTLANE_DEV_GATEWAY_HOST")
 APPS = (
     App("BotLane Alpha", "alpha", BOTLANE[0], ("--alpha",), ("--alpha", "--no-upload"), CORE, *BOTLANE[1:]),
     App("Play Alpha", "alpha-play", BOTLANE[0], ("--alpha", "--play"), ("--alpha", "--play", "--no-upload"), CORE,
         *BOTLANE[1:]),
     App("Drill Alpha", "alpha", "ios/testflight.sh", ("--alpha", "--upload"), ("--alpha", "--check"),
-        ("make", "check"), "ios/Local.xcconfig", archives=".drill/testflight"),
+        ("make", "check"), "ios/Local.xcconfig", "DRILL", archives=".drill/testflight"),
 )  # fmt: skip
 
 LABEL = "com.cloud-foundations.alpha"
@@ -88,6 +94,31 @@ def out(*command: str, cwd: Path | None = None) -> str:
 
 def locked() -> bool:
     return "CGSSessionScreenIsLocked" in out("ioreg", "-n", "Root", "-d1", "-a")
+
+
+def signing(file: str) -> dict[str, str]:
+    """The App Store Connect key named in this file: its ID, its issuer and where it is."""
+    if not file:
+        return {}
+    try:
+        words = shlex.split(Path(file).read_text(), comments=True)
+    except (OSError, ValueError):
+        raise Stop(f"{file} cannot be read as a key file.") from None
+    found = {}
+    for word in words:
+        if match := re.fullmatch(r"[A-Z_]*ASC_(KEY_ID|ISSUER_ID|KEY_PATH)=(.+)", word):
+            found[match[1]] = match[2]
+    # Names only: the values stay out of the log.
+    if missing := {"KEY_ID", "ISSUER_ID", "KEY_PATH"} - found.keys():
+        raise Stop(f"{file} has no {' and no '.join(sorted(missing))}.")
+    # The job and the apps' scripts run in other folders, so the path has to be whole.
+    place = os.path.expanduser(os.path.expandvars(found["KEY_PATH"]))
+    found["KEY_PATH"] = str((Path(file).parent / place).resolve())
+    if not Path(found["KEY_PATH"]).is_file():
+        raise Stop(f"The key that {file} points to is not there.")
+    if not all(re.fullmatch(r"[A-Za-z0-9-]+", found[name]) for name in ("KEY_ID", "ISSUER_ID")):
+        raise Stop(f"The key ID or the issuer ID in {file} has a character that does not belong there.")
+    return found
 
 
 def folder(app: App) -> Path:
@@ -143,23 +174,26 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     return checkout
 
 
-def build(app: App, checkout: Path, upload: bool) -> str:
+def build(app: App, checkout: Path, upload: bool, key: dict[str, str]) -> str:
     """Tests, builds and uploads what is checked out. Returns words for the build."""
     mine = folder(app)
-    env = {**os.environ, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
+    # Only the key that was chosen here, whatever the shell has set.
+    clean = {name: value for name, value in os.environ.items() if "ASC_" not in name}
+    env = {**clean, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
     if Path(XCODE).is_dir():
         env.setdefault("DEVELOPER_DIR", XCODE)
+    named = {f"{app.prefix}_ASC_{name}": value for name, value in key.items()}  # the script drops only its own names
     script = checkout / app.script
     if not script.exists() or "--alpha" not in script.read_text():
         raise Failed("This branch is from before the alpha app existed. Merge `main` into it.")
     if not step(app.tests, mine / "tests.txt", 30, env, checkout):
         raise Failed("The tests failed, so nothing was uploaded.")
-    if upload and locked():
+    if upload and not key and locked():
         raise Later("the Mac was locked before the build could be signed")
-    done = step((str(script), *(app.upload if upload else app.trial)), mine / "build.txt", 60, env, checkout)
+    done = step((str(script), *(app.upload if upload else app.trial)), mine / "build.txt", 60, env | named, checkout)
     tidy(checkout / app.archives if app.archives else mine / "builds")  # one that stopped halfway leaves files too
     if not done:
-        if locked():
+        if not key and locked():
             raise Later("the Mac was locked while it was building")
         raise Failed("The tests passed, but the build or the upload failed.")
     found = re.search(r"(?:Uploaded|Exported) build ([0-9.]+[0-9])", (mine / "build.txt").read_text())
@@ -227,14 +261,15 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
         if pull is None:
             say(f"{app.name}: {why}.")
             return
-    if locked() and not trial:
+    key = signing(state.get("key", ""))
+    if not key and not trial and locked():
         say(f"{app.name}: {pull['number']} waits, because the Mac is locked and nothing can be signed.")
         return
 
     commit = pull["headRefOid"][:7]
     say(f"{app.name}: building {pull['number']} ({pull['headRefName']}) at {commit}")
     try:
-        result = build(app, check_out(app, repo, source, pull), upload=not trial)
+        result = build(app, check_out(app, repo, source, pull), upload=not trial, key=key)
         text = f"**{app.name} has this change:** {result}, from {commit}. TestFlight offers it in 5 to 15 minutes."
     except Later as reason:
         say(f"{app.name}: {pull['number']} at {commit} will be tried again, because {reason}.")
@@ -252,13 +287,21 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     report(state)
 
 
-def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
-    state = load()
+@contextlib.contextmanager
+def alone() -> Iterator[None]:
+    """Only one at a time. What is loaded and saved inside cannot be overwritten by another."""
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (HOME / "lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Stop("A build is running already.") from None
+            raise Stop("A build is running already. Try again when it is done.") from None
+        yield
+
+
+def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
+    with alone():
+        state = load()
         report(state)
         for app in APPS:
             if app.name not in state["apps"] or (only and app.name != only):
@@ -269,8 +312,14 @@ def run(again: bool = False, only: str = "", trial: int | None = None) -> None:
                 say(f"{app.name}: {problem}")  # the other apps still get their turn
 
 
-def on(checkouts: list[Path]) -> None:
-    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+def on(checkouts: list[Path], key: str = "") -> None:
+    with alone():
+        prepare(checkouts, key)
+        off(quiet=True)
+    start()  # it looks at once, so not before the lock is free
+
+
+def prepare(checkouts: list[Path], key: str) -> None:
     (HOME / "checkouts").mkdir(exist_ok=True)
     try:
         state = load()
@@ -297,10 +346,16 @@ def on(checkouts: list[Path]) -> None:
             print(f"{app.name}: label {app.label} in {repo}")
     if not state["apps"]:
         raise Stop('Name the apps\' checkouts: make alpha-auto APPS="<folder> <folder>"')
+    if key:
+        state["key"] = "" if key == "off" else str(Path(key).expanduser().resolve())
+    signing(state.get("key", ""))  # stops here if the file is gone or not complete
+    print("Signs with the App Store Connect key." if state.get("key") else "Signs with Xcode's account, while the Mac is unlocked.")
     save(state)
     # A copy, so that switching branches here does not change the job.
     shutil.copyfile(__file__, HOME / "alpha.py")
-    off(quiet=True)
+
+
+def start() -> None:
     log = str(HOME / "log.txt")
     JOB.parent.mkdir(parents=True, exist_ok=True)
     JOB.write_bytes(plistlib.dumps({
@@ -337,7 +392,7 @@ def main(words: list[str]) -> None:
         case ["auto", "off"]:
             off()
         case ["auto", *folders]:
-            on([Path(name).expanduser().resolve() for name in folders])
+            on([Path(name).expanduser().resolve() for name in folders], os.environ.get("KEY", "").strip())
         case _:
             raise Stop("Use make alpha or make alpha-auto.")
 

@@ -28,9 +28,22 @@ make alpha-auto APPS="<your BotLane checkout> <your Daily Drill checkout>"
 
 Both need their `Local.xcconfig`, as each app's `ios/README.md` says. This makes the labels and copies the script and those settings to `~/.alpha`, so run it again after changing any of them. `make alpha-auto OFF=1` stops it.
 
+## Sign while the Mac is locked
+
+```bash
+make alpha-auto KEY=<file>
+```
+
+The file sets three values, whose names end in `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH` (the `.p8` file). Make the key in App Store Connect with the Admin role: Apple refuses to sign with less.
+
+- It is one key for all the apps, and it can change anything in your App Store Connect account. Keep both files in a folder only you can open, never in a repository.
+- The job remembers where the file is, not what is in it. An app's tests do not get the key; its build script does.
+- `make alpha-auto KEY=off` goes back to Xcode's account.
+- With a key, a failed build counts as failed. It is not put down to the lock.
+
 ## Good to know
 
-- **The Mac must be on and unlocked.** Apple's signing does not work on a locked Mac. The job waits, and starts after you unlock it.
+- **The Mac must be on and awake.** Without a key it must be unlocked too: Xcode's account does not sign on a locked Mac, so the job waits.
 - **One pull request for each app.** There is one of each app on your phone. With the same label on two, it builds neither and says so in the log.
 - **Only your own branches.** Building runs the branch's code on your Mac, so a pull request from somebody else's copy is never built, whatever its labels.
 - **Comments can be public**, so they never hold build output. That stays in `~/.alpha/<app>/tests.txt` and `build.txt`. What the job did is in `~/.alpha/log.txt`.

@@ -34,7 +34,7 @@ help:
 	@echo "make query     [SQL='from calls']      query that copy; costs nothing (docs/TRACES.md)"
 	@echo "make sync-auto [OFF=1]                 look daily and fetch only new rows, or stop"
 	@echo "make alpha    [AGAIN=1]                send labelled pull requests to the alpha apps now (docs/ALPHA.md)"
-	@echo "make alpha-auto [APPS=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
+	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo
 	@echo "make bootstrap                         once: state storage and GitHub's settings"
 	@echo "make settings-save                     copy your ignored settings files to Azure"
@@ -112,7 +112,7 @@ alpha:
 	@tools/alpha.py run $(if $(AGAIN),again)
 
 alpha-auto:
-	@tools/alpha.py auto $(if $(OFF),off,$(APPS))
+	@KEY="$(KEY)" tools/alpha.py auto $(if $(OFF),off,$(APPS))
 
 bootstrap:
 	@./stack.sh bootstrap
