@@ -12,7 +12,7 @@ copy of `main` and run the command.
 | Add a model service | A new line in `gateway.auto.tfvars`, named after the model's family | A pull request |
 | Change how many requests an app may make | `requests_per_minute` in `gateway.auto.tfvars` | A pull request |
 | Add an admin | `admins` in `bootstrap/terraform.tfvars`, which Git ignores because names do not belong in a public repo | `make bootstrap` |
-| Change a tag, the region or the environment name | [`settings.json`](../settings.json) | `make deploy WHAT=all`. A new region or name rebuilds everything |
+| Change a tag, the region or the environment name | [`settings.json`](../settings.json) | `make deploy WHAT=all`. A new region or name rebuilds everything, so `dev` stays the name of [beta](../README.md#alpha-and-beta) |
 | Change the monthly budget | `monthly_budget` in `foundry/`, `monthly_budget` in `gcp/terraform.tfvars` | `make deploy WHAT="foundry gcp"` |
 | Rename the GitHub repo | `github_repo` in `settings.json`, after renaming on GitHub | `make bootstrap` |
 | Use newer provider versions | In the folder: `terraform init -upgrade`, then `terraform providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=windows_amd64` | The checks |

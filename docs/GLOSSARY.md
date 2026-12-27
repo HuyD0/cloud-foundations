@@ -2,6 +2,7 @@
 
 | Word | Meaning |
 |---|---|
+| Alpha, beta | Alpha is what runs on your Mac. Beta is what is hosted, with the apps in TestFlight. Names in Azure say `dev` for beta. [Why](../README.md#alpha-and-beta) |
 | Root (Terraform) | A folder you run `terraform apply` in. It has its own state |
 | State | Terraform's record of what it built. Here it is kept in an Azure storage account |
 | Provider (Terraform) | The plugin that turns Terraform code into calls to one cloud or service |
