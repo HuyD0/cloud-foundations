@@ -96,7 +96,7 @@ data "terraform_remote_state" "bootstrap" {
 
   lifecycle {
     postcondition {
-      condition     = can(self.outputs.code_pipeline_object_id)
+      condition     = can(self.outputs.code_pipeline)
       error_message = "Run make bootstrap first: it has not made the ai-gateway workflow's identity yet."
     }
   }

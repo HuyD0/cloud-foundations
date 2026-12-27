@@ -15,7 +15,11 @@ output "admins_group" {
   }
 }
 
-output "code_pipeline_object_id" {
-  description = "Who the ai-gateway workflow is in Azure. ai-gateway/ lets it change the container app."
-  value       = azuread_service_principal.github["ai-gateway"].object_id
+output "code_pipeline" {
+  description = "Who the ai-gateway workflow is in Azure, and its two roles. ai-gateway/ lets it change the container app."
+  value = {
+    object_id      = azuread_service_principal.github["ai-gateway"].object_id
+    deploy_role_id = azurerm_role_definition.deploy_code.role_definition_resource_id
+    follow_role_id = azurerm_role_definition.follow_code.role_definition_resource_id
+  }
 }

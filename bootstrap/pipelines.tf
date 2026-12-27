@@ -44,7 +44,38 @@ resource "azuread_application_federated_identity_credential" "github" {
   subject        = each.value
 }
 
-# What ai-gateway may do in Azure is in ai-gateway/pipeline.tf, beside the app it changes.
+# --- The ai-gateway pipeline: what its two roles contain ---
+# ai-gateway/pipeline.tf says on what it holds them, beside the app it changes.
+
+resource "azurerm_role_definition" "deploy_code" {
+  name        = "${local.pipelines["ai-gateway"]}-deploy"
+  scope       = "/subscriptions/${local.settings.subscription_id}"
+  description = "Put a new build in a container app. Managed by Terraform (bootstrap/)."
+
+  permissions {
+    actions = [
+      "Microsoft.App/containerApps/read",
+      "Microsoft.App/containerApps/write",
+      # Azure may ask for these two when an app that uses them is changed. Alone they allow nothing.
+      "Microsoft.App/managedEnvironments/join/action",
+      "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
+    ]
+  }
+}
+
+# Azure answers "is the change done yet?" at the subscription, not at the app. This reads that answer only.
+resource "azurerm_role_definition" "follow_code" {
+  name        = "${local.pipelines["ai-gateway"]}-follow"
+  scope       = "/subscriptions/${local.settings.subscription_id}"
+  description = "See whether a change to a container app has finished. Managed by Terraform (bootstrap/)."
+
+  permissions {
+    actions = [
+      "Microsoft.App/locations/containerappOperationResults/read",
+      "Microsoft.App/locations/containerappOperationStatuses/read",
+    ]
+  }
+}
 
 # --- The gateway pipeline: its own state, and reading what the other folders recorded ---
 

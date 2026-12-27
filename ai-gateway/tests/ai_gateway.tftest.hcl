@@ -6,9 +6,6 @@ mock_provider "azurerm" {
   mock_resource "azurerm_role_assignment" {
     defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleAssignments/r" }
   }
-  mock_resource "azurerm_role_definition" {
-    defaults = { role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/d" }
-  }
 }
 mock_provider "azapi" {
   mock_resource "azapi_resource" {
@@ -61,8 +58,12 @@ override_data {
 override_data {
   target = data.terraform_remote_state.bootstrap
   values = { outputs = {
-    admins_group            = { name = "sg-platform-dev-admins" }
-    code_pipeline_object_id = "00000000-0000-4000-8000-000000000041"
+    admins_group = { name = "sg-platform-dev-admins" }
+    code_pipeline = {
+      object_id      = "00000000-0000-4000-8000-000000000041"
+      deploy_role_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/deploy"
+      follow_role_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/follow"
+    }
   } }
 }
 override_data {
@@ -140,12 +141,8 @@ run "the_workflow_may_only_change_this_app" {
     error_message = "Only the ai-gateway workflow gets these."
   }
   assert {
-    condition     = alltrue([for action in azurerm_role_definition.follow.permissions[0].actions : endswith(action, "/read")])
-    error_message = "What it holds on the whole subscription may only read."
-  }
-  assert {
-    condition     = !anytrue([for action in azurerm_role_definition.deploy.permissions[0].actions : strcontains(action, "*") || endswith(action, "/delete")])
-    error_message = "It may not delete anything, and every right is named."
+    condition     = endswith(azurerm_role_assignment.follow.role_definition_id, "/follow") && alltrue([for a in values(azurerm_role_assignment.deploy) : endswith(a.role_definition_id, "/deploy")])
+    error_message = "On the whole subscription it gets the role that only reads."
   }
 }
 

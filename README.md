@@ -92,8 +92,8 @@ the cause and run the same command again.
 ## Deploying from GitHub
 
 After `bootstrap`, GitHub Actions deploys the model services and the personal AI gateway's code. Everything else
-you build from your own machine with `make`. No passwords or keys are stored: Azure and Databricks trust GitHub's own token, only for
-this repo, and only after you approve the job.
+you build from your own machine with `make`. No passwords or keys are stored: Azure and Databricks trust
+GitHub's own token, only for this repo, and only after you approve the job.
 
 | Workflow | Runs | Can sign in to a cloud? |
 |---|---|---|

@@ -62,6 +62,19 @@ run "gateway_pipeline_is_limited" {
   }
 }
 
+run "code_pipeline_is_limited" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for action in azurerm_role_definition.follow_code.permissions[0].actions : endswith(action, "/read")])
+    error_message = "What it holds on the whole subscription may only read."
+  }
+  assert {
+    condition     = !anytrue([for action in azurerm_role_definition.deploy_code.permissions[0].actions : strcontains(action, "*") || endswith(action, "/delete")])
+    error_message = "It may not delete anything, and every right is named."
+  }
+}
+
 run "main_is_protected" {
   command = plan
 
