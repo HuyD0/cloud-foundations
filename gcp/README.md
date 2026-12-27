@@ -3,13 +3,14 @@
 Builds everything needed to call Gemini from Azure with no stored key, and removes it again:
 the Google project, its budget, a spending cap on model calls, and the sign-in link.
 It can also let app repos deploy to GCP. Apply it by hand, not in CI.
-**It has not been applied to a real account yet.**
+Built for the first time on 26 December 2026. Destroying and rebuilding it has not been tried.
 
 | Part | Setting | Default |
 |---|---|---|
 | A new Google project with the AI service on | `billing_account` | Required |
 | Email at 50%, 90% and 100% of a monthly budget | `monthly_budget` | 20 |
 | Pause model calls at a monthly limit | `gemini_monthly_cap` | 15 |
+| A log line for each sign-in without a key | Always on | |
 | Azure apps calling Gemini | `azure_workloads` | Off |
 | Other Google services | `extra_apis` | Off |
 | App repos deploying from GitHub | `apps` | Off |
@@ -88,6 +89,17 @@ The app can call models and nothing else. Google's newer Interactions API needs 
 add `roles/aiplatform.user` to the workload's `roles`.
 
 This links identities, not networks. Traffic goes over HTTPS on the public internet.
+
+## See who signed in
+
+Each sign-in from Azure or GitHub is logged and kept for 30 days. In the Google console, open Logs Explorer in
+this project and search for:
+
+```text
+protoPayload.serviceName=("sts.googleapis.com" OR "iamcredentials.googleapis.com")
+```
+
+The gateway keeps its Google token for up to an hour, so this shows sign-ins, not model calls. The gateway records those itself.
 
 ## Models and locations
 

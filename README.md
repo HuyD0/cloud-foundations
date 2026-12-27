@@ -29,7 +29,7 @@ Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? Se
 
 Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
 
-Every folder except `gcp/` has been built. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
+Every folder has been built once. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## One set of commands
 

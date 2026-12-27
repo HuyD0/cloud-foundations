@@ -35,6 +35,7 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | Prompts, and the questions that test them, live in the app's repo | A prompt ships with its app. A score means something only with the prompt's version and the model beside it | |
 | Test runs sign in to the labs themselves, not through the gateway | The gateway answers only genuine iPhone apps. A way around that for tests would be a way around it for anyone | |
 | Test scores are kept in Git. Traces and counters may be lost | Rebuilding deletes traces, and they leave out the text, so they show cost and speed but not whether an answer was good | |
+| Google logs every sign-in without a key | It shows who used the link, and when. Free at this size | [Google's advice](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation) |
 | Gemini is called in Google's `global` location | It is the cheapest and has every model. The cost: Google may handle a request in any country. Montreal has two of the models at 10% more | [`gcp/README.md`](../gcp/README.md#models-and-locations) |
 | One token audience for both labs | Simpler: one registration and one value to type. The cost: a token meant for one lab would also pass the other's rule, for the day it lasts. Both rules still pin the gateway's identity | [`ai-gateway-foundation/main.tf`](../ai-gateway-foundation/main.tf) |
 | An app's experiments live with the app | They are the gateway's, not the platform's, so they are built and destroyed with it | [`ai-gateway/README.md`](../ai-gateway/README.md) |
@@ -43,14 +44,13 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 
 ## Not proven yet
 
-Every folder except `gcp/` has been built once. These were checked against documentation and provider source only:
+Every folder has been built once. These were checked against documentation and provider source only:
 
 - Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
 - The `gateway` workflow, end to end.
 - `make deploy` for the personal AI gateway, from the build to the switch. Its tests use a pretend cloud.
-- The Google folder, built for real.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.

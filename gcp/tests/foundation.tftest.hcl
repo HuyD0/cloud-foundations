@@ -54,6 +54,19 @@ run "spending_is_always_limited" {
   }
 }
 
+run "sign_ins_are_logged" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(google_project_iam_audit_config.sign_ins)) == toset(["iam.googleapis.com", "sts.googleapis.com"]) && alltrue([for c in google_project_iam_audit_config.sign_ins : one(c.audit_log_config).log_type == "ADMIN_READ"])
+    error_message = "Both steps of a keyless sign-in must be logged."
+  }
+  assert {
+    condition     = contains(keys(google_project_service.this), "logging.googleapis.com")
+    error_message = "The logs cannot be read while this service is off."
+  }
+}
+
 run "rejects_a_cap_above_the_budget" {
   command = plan
 

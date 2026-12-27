@@ -45,6 +45,8 @@ locals {
       "iam.googleapis.com",
       "iamcredentials.googleapis.com",
       "sts.googleapis.com",
+      # Reading the sign-in logs
+      "logging.googleapis.com",
     ],
     # What the apps deploy to
     length(var.apps) == 0 ? [] : [
