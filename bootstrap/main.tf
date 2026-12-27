@@ -56,7 +56,7 @@ resource "azurerm_storage_container" "pipeline_state" {
 }
 
 # Copies of the terraform.tfvars files, which Git ignores: 'make settings-save'.
-# Apart from the state, so that the pipeline cannot read them.
+# Apart from the state, so that the gateway pipeline cannot read them.
 resource "azurerm_storage_container" "settings" {
   name                  = "settings"
   storage_account_id    = azurerm_storage_account.state.id

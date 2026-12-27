@@ -16,7 +16,7 @@ output "gateway_schema" {
   value = databricks_schema.ai_gateway.name
 
   # The pipeline must have its rights before anything uses the schema.
-  depends_on = [databricks_grant.catalog, databricks_grant.ai_gateway, databricks_group_member.pipeline]
+  depends_on = [databricks_grant.catalog, databricks_grant.ai_gateway, databricks_grant.ai_gateway_admins, databricks_group_member.pipeline]
 }
 
 output "foundry" {

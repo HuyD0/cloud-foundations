@@ -77,9 +77,11 @@ flowchart LR
   PR["Pull request"] --> CH["checks<br/>offline, no sign-in"] --> M["merge to main"]
   M -- "databricks-gateway/ changed" --> A1{"You approve"} --> GW["gateway workflow<br/>can change the gateway only"]
   M -- "the gateway's code changed" --> A2{"You approve"} --> SV["ai-gateway workflow<br/>can change that one app only"]
-  M -- "any other folder" --> ST["you, with make<br/>plan, then deploy"]
+  M -- "the other Azure and<br/>Databricks folders changed" --> A3{"You approve,<br/>twice"} --> IN["infrastructure workflow<br/>broad rights"]
+  M -- "bootstrap, the kept<br/>identity, Google" --> ST["you, with make<br/>plan, then deploy"]
   GW --> C["Azure and Databricks"]
   SV --> C
+  IN --> C
   ST --> C
 ```
 
@@ -105,7 +107,7 @@ This is why the order matters, and why `stack.sh` exists: it applies them in ord
 them in reverse. Splitting them buys three things:
 
 - A mistake in one folder cannot destroy what another folder owns.
-- Each pipeline can change one thing, and cannot change its own permissions.
+- The everyday pipelines can each change one thing, and no pipeline can change its own permissions.
 - A workspace must exist before Terraform can sign in to it, so the workspace and what goes
   inside it cannot share one apply.
 

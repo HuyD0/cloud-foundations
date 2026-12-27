@@ -30,6 +30,11 @@ locals {
       APP_NAME              = "ca-${local.service_name}"
       GATEWAY_IMAGE         = "ghcr.io/${lower(local.settings.github_owner)}/ai-gateway"
     }
+    infrastructure = {
+      AZURE_CLIENT_ID       = azuread_application.github["infrastructure"].client_id
+      AZURE_TENANT_ID       = local.settings.tenant_id
+      AZURE_SUBSCRIPTION_ID = local.settings.subscription_id
+    }
   }
 }
 

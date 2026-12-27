@@ -9,7 +9,7 @@ make bootstrap      # from the top folder
 | File | What it makes |
 |---|---|
 | `main.tf` | State storage, `sttfstatesharedcf01`: sign-in only (no keys), old versions kept. It also holds the copies of your settings files |
-| `pipelines.tf` | An identity for each of the two pipelines, `gateway` and `ai-gateway`, and what the first may do. The second's two roles are here too, and given out in [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
+| `pipelines.tf` | An identity for each of the three pipelines, and what `gateway` and `infrastructure` may do. The two roles of `ai-gateway` are here too, and given out in [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
 | `admins.tf` | The group `sg-platform-dev-admins`: you, and anyone in `admins` |
 | `github.tf` | The GitHub environments that wait for your approval, the IDs they need, the rules on `main`, and which actions may run |
 
@@ -44,7 +44,8 @@ make settings-save       # copies every terraform.tfvars that exists
 make settings-restore    # on a new computer; never replaces a file that is already there
 ```
 
-Only you can read them; the pipelines cannot. They are for IDs, not for passwords or keys.
+You and the `infrastructure` workflow can read them. After restoring them on a new computer, look at who is in
+`bootstrap/terraform.tfvars` before you run `make bootstrap`: that workflow is powerful enough to have changed it. They are for IDs, not for passwords or keys.
 
 ## Renaming the repo
 

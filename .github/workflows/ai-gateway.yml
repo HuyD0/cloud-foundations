@@ -1,7 +1,7 @@
 name: ai-gateway
 
 # Puts the personal AI gateway's code live after a merge, once you approve. The same command as on a Mac:
-# services/ai-gateway/docs/DEPLOY.md. What it runs on (ai-gateway/) is still deployed from your own machine.
+# services/ai-gateway/docs/DEPLOY.md. What it runs on (ai-gateway/) has infrastructure.yml.
 on:
   push:
     branches: [main]
@@ -15,6 +15,7 @@ permissions:
 concurrency:
   group: ai-gateway-${{ github.ref }}
   cancel-in-progress: false
+  queue: max # otherwise a new run would drop the one that was waiting
 
 jobs:
   # Before you are asked, and apart from the sign-in: the tests bring packages that need no rights.
@@ -50,14 +51,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # to see whether something newer was merged while this waited
-      - name: Sign in to Azure
-        run: |
-          test -n "$AZURE_CLIENT_ID" || { echo "::error::Not set up yet: services/ai-gateway/docs/DEPLOY.md"; exit 1; }
-          token="$(curl --silent --show-error --fail --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq --exit-status --raw-output .value)"
-          echo "::add-mask::$token"
-          az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" \
-            --federated-token "$token" --output none
+      - run: tools/github-azure-sign-in.sh
       - name: Sign in to the image registry
         env:
           TOKEN: ${{ github.token }}
