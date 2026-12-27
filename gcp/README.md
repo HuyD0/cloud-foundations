@@ -3,7 +3,7 @@
 Builds everything needed to call Gemini from Azure with no stored key, and removes it again:
 the Google project, its budget, a spending cap on model calls, and the sign-in link.
 It can also let app repos deploy to GCP. Apply it by hand, not in CI.
-**It has not been applied to a real account yet.**
+Built for the first time on 26 December 2026. Destroying and rebuilding it has not been tried.
 
 | Part | Setting | Default |
 |---|---|---|

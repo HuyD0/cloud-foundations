@@ -2,7 +2,7 @@
 
 What the service does for a phone, which settings it needs, and what is still unproven.
 
-It serves iPhone apps. An iPhone with a TestFlight build signed in and got an answer from Claude on 25 December 2026. The next day one short text question was answered by OpenAI and by Microsoft Foundry. Google's Gemini models are built and tested offline only.
+It serves iPhone apps. An iPhone with a TestFlight build signed in and got an answer from Claude on 25 December 2026. The next day one short text question was answered by OpenAI, by Microsoft Foundry and by Google.
 
 ## What a phone calls
 
@@ -117,8 +117,7 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 - That a token is always at least one byte of text, which the worst-case price assumes. The labs do not state it.
 - Which error Anthropic sends when the workspace's own monthly limit is used up. Its page says a plain 400, which the app sees as a refused request.
 
-- Pictures, tools and answers in a form from an OpenAI model, at OpenAI or in Foundry. Only a short text question was tried.
-- Anything from Google: signing in, and any real answer. The formats come from Google's documentation. The streaming address (`alt=sse`) is not in it, and comes from Google's own Python client.
+- Pictures, tools and answers in a form from OpenAI's or Google's models. Only a short text question was tried.
 - What a picture costs on OpenAI's newest models. Its table stops at GPT-6 Astra and GPT-5.6. The gateway sets aside 5,000 tokens for each, and charges what the lab counts.
 
 ## Not built yet

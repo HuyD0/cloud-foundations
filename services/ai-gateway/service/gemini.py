@@ -20,9 +20,11 @@ pages "Thinking", "Thought signatures", "Function calling", "Structured output",
 "Image understanding", "API errors" and "Locations". `alt=sse` is not in that
 reference; it is what Google's own Python client sends.
 
-Not confirmed, because no real call was made yet: that the last piece of a
-reply always holds the final count (without it the full reserved amount stays),
-and that text may follow a tool's result in one message.
+A first real call, a short text question to gemini-3.5-flash-lite, was answered
+and counted on 26 December 2026.
+
+Not confirmed: that text may follow a tool's result in one message, and
+anything else with tools, pictures or forms.
 """
 
 from __future__ import annotations
