@@ -56,6 +56,13 @@ This is `make dev`, reachable by your own iPhone through Tailscale, for what a S
 2. shares the gateway on your tailnet, over https on port 8444 (`HTTPS_PORT` changes it), and prints the address. The app's README says where that goes;
 3. lets only your own Tailscale login sign in. Tailscale puts the login on each request and removes one that a caller made up. A device somebody shared with you, a tagged device and anything from the public internet get a 404.
 
+If the app says the gateway couldn't be reached while Tailscale says Connected on the phone, check these on the phone:
+
+- **iCloud Private Relay**: switch it off (Settings, your name, iCloud, Private Relay). On 27 December 2026 nothing from the phone reached the Mac with it on, and the checks got through once it was off.
+- **Use Tailscale DNS** is on, in the Tailscale app's DNS settings.
+
+BotLane's sprint brief needs the larger model (see above), so start it with `DEV_MODELS='{"botlane-sprint":"qwen3:14b"}' make dev-phone`.
+
 Ctrl-C ends the gateway and the sharing, and switches Tailscale off again if this started it. Nothing else you share is changed. Every request still comes to `127.0.0.1` on the Mac, and the model is still Ollama there.
 
 ## What is the same and what is not
