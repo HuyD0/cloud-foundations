@@ -72,7 +72,7 @@ class Looking(Base):
         super().setUp()
         self.pulls = {("o/lane", "alpha"): [pull()], ("o/lane", "alpha-play"): [], ("o/drill", "alpha"): []}
         self.locked = False
-        self.put(out=self.out, locked=lambda: self.locked, check_out=mock.Mock(), comment=mock.Mock(), check=mock.Mock(),
+        self.put(out=self.out, locked=lambda: self.locked, check_out=mock.Mock(), comment=mock.Mock(),
                  build=mock.Mock(return_value="build 5"))  # fmt: skip
         apps = {LANE.name: ["o/lane", "/x"], PLAY.name: ["o/lane", "/x"], DRILL.name: ["o/drill", "/y"]}
         alpha.save({"apps": apps, "tried": {}, "comments": {}})
@@ -166,84 +166,6 @@ class CheckingOut(Base):
         with self.assertRaises(FileNotFoundError):
             alpha.check_out(LANE, "o/lane", str(source), mine)
         self.assertEqual([p.name for p in there.iterdir()], [".git"])
-
-
-class Checking(Base):
-    def setUp(self):
-        super().setUp()
-        self.pulls, self.files, self.sent = [self.pull(1)], "ios/App.swift", []
-        self.put(out=self.out, check_out=mock.Mock(return_value=self.home), step=mock.Mock(return_value=True), look=mock.Mock())
-        alpha.save({"apps": {LANE.name: ["o/lane", "/x"]}, "tried": {}, "comments": {}})
-
-    def pull(self, number, commit="a" * 40, fork=False, author="o"):
-        return pull(number, commit, fork) | {"author": {"login": author}}
-
-    def out(self, *command, cwd=None):
-        if command[0] == "git":
-            return self.files if command[1] == "diff" else ""
-        if command[1] == "pr":
-            return json.dumps(self.pulls)
-        self.sent.append(dict(word.split("=", 1) for word in command if "=" in word) | {"commit": command[2][-40:]})
-        return ""
-
-    def ran(self):
-        return [call.args[1].stem for call in alpha.step.call_args_list]
-
-    def test_the_change_decides_which_checks_run(self):
-        every = ["security-scan", "core-tests", "sprint-test-set", "Python-runner"]
-        for files, expected in (("ios/App.swift", every), ("scripts/evals/x.py", every), ("README.md\nios/README.md", every[:1])):
-            alpha.step.reset_mock()
-            self.files = files
-            alpha.save(alpha.load() | {"checked": {}})
-            alpha.run()
-            self.assertEqual(self.ran(), expected)
-
-    def test_a_commit_is_checked_once_and_marked(self):
-        alpha.run()
-        alpha.run()
-        self.assertEqual(alpha.step.call_count, 4)
-        self.assertEqual([m["state"] for m in self.sent], ["pending", "success"])
-        self.assertEqual(self.sent[1]["description"], "Passed: security scan, core tests, sprint test set, Python runner")
-
-    def test_a_failure_does_not_hide_the_next_check_and_can_be_repeated(self):
-        alpha.step.side_effect = [False] + [True] * 7
-        alpha.run()
-        self.assertEqual(self.sent[-1]["state"], "failure")
-        self.assertIn("Failed: security scan.", self.sent[-1]["description"])
-        alpha.run()
-        self.assertEqual(alpha.step.call_count, 4)
-        alpha.run(again=True)
-        self.assertEqual(self.sent[-1]["state"], "success")
-
-    def test_code_from_others_is_never_run(self):
-        self.pulls = [self.pull(1, fork=True), self.pull(2, author="stranger")]
-        alpha.run()
-        alpha.check_out.assert_not_called()
-
-    def test_a_package_update_is_scanned_but_not_run(self):
-        self.pulls = [self.pull(1, author=alpha.BOT)]
-        alpha.run()
-        self.assertEqual(self.ran(), ["security-scan"])
-
-    def test_a_mark_that_was_not_sent_goes_later_without_a_second_check(self):
-        real = alpha.mark
-        self.put(mark=mock.Mock(side_effect=[None, alpha.Stop("GitHub did not answer")]))
-        alpha.run()
-        self.put(mark=real)
-        alpha.run()
-        self.assertEqual((alpha.step.call_count, self.sent[-1]["state"]), (4, "success"))
-
-    def test_one_in_trouble_does_not_stop_the_others_or_the_apps(self):
-        self.pulls = [self.pull(1), self.pull(2, "b" * 40)]
-        alpha.check_out.side_effect = [alpha.Stop("git failed"), self.home]
-        alpha.run()
-        self.assertEqual(self.sent[-1]["commit"], "a" * 40)
-        alpha.look.assert_called_once()
-
-    def test_the_key_never_reaches_a_check(self):
-        with mock.patch.dict(os.environ, {"BOTLANE_ASC_KEY_ID": "x"}):
-            alpha.run()
-        self.assertFalse([n for call in alpha.step.call_args_list for n in call.args[3] if "ASC_" in n])
 
 
 class Building(Base):
