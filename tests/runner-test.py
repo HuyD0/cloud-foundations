@@ -27,9 +27,9 @@ class Routing(unittest.TestCase):
         for edits in ({}, {"status": "in_progress"}, {"name": "deploy"},
                       {"labels": ["self-hosted", "macOS"]}, {"labels": LABELS[:-1] + ["apple-job-123-1"]}):
             with patch.object(runner, "api", side_effect=[
-                {"workflow_runs": [RUN]}, {"jobs": [dict(JOB, **edits)]}
+                {"workflow_runs": [RUN]}, {"jobs": [dict(JOB, **edits)]}, {"workflow_runs": []}
             ]):
-                self.assertEqual(runner.waiting(TARGET), None if edits else (REPO, LABELS))
+                self.assertEqual(runner.waiting(REPO, runner.routes([TARGET])[REPO]), None if edits else (REPO, LABELS))
 
     def test_reject_other_repositories_events_and_actors(self):
         for edits in ({"repository": dict(RUN["repository"], private=False)},
@@ -38,8 +38,33 @@ class Routing(unittest.TestCase):
                       {"event": "pull_request_target"}, {"path": ".github/workflows/other.yml"},
                       {"status": "completed"}):
             with patch.object(runner, "api", return_value={"workflow_runs": [dict(RUN, **edits)]}) as api:
-                self.assertIsNone(runner.waiting(TARGET))
-                self.assertEqual(api.call_count, 1)
+                self.assertIsNone(runner.waiting(REPO, runner.routes([TARGET])[REPO]))
+                self.assertEqual(api.call_count, 2)
+
+    def test_native_docker_requires_current_default_branch_and_manual_dispatch(self):
+        workflows = {"tests.yml": {"docker+publish"}}
+        labels = ["self-hosted", "apple-docker", "apple-job-123-2-publish"]
+        job = dict(JOB, name="publish", labels=labels)
+        base = dict(RUN, event="workflow_dispatch", head_branch="main", head_sha="current")
+        for edit in ({}, {"event": "pull_request"}, {"event": "push"}, {"head_branch": "side"},
+                     {"head_sha": "stale"}, {"actor": {"login": "stranger"}}):
+            with patch.object(runner, "private", return_value="main"), patch.object(
+                    runner, "api", side_effect=[{"workflow_runs": [dict(base, **edit)]},
+                                                {"jobs": [job], "workflow_runs": []},
+                                                {"commit": {"sha": "current"}, "workflow_runs": []},
+                                                {"workflow_runs": []}]):
+                self.assertEqual(runner.waiting(REPO, workflows), None if edit else (REPO, labels))
+
+    def test_distinct_labels_in_a_multi_job_run(self):
+        targets = [TARGET, REPO + ":tests.yml:lint=Lint checks", REPO + ":other.yml:test"]
+        workflows = runner.routes(targets)[REPO]
+        labels = LABELS[:-1] + ["apple-job-123-2-lint"]
+        for name in ("Lint checks", "smoke", "unknown"):
+            with patch.object(runner, "api", side_effect=[
+                    {"workflow_runs": [RUN]}, {"jobs": [dict(JOB, name=name, labels=labels)]},
+                    {"workflow_runs": []}]) as api:
+                self.assertEqual(runner.waiting(REPO, workflows), (REPO, labels) if name == "Lint checks" else None)
+                self.assertEqual(api.call_count, 2 if name == "Lint checks" else 3)
 
     def test_private_checked_again_before_registration(self):
         for data in ({"private": False}, {"private": True, "full_name": "other/private"}):

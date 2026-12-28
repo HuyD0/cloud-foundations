@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start a disposable Apple container only for a matching private GitHub job."""
+"""Match a private job to a one-job Apple VM or a trusted manual Docker build."""
 
 import argparse
 import datetime
@@ -10,16 +10,17 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 
-IMAGE = "foundations-runner:2.339.1"
+IMAGE = "foundations-runner:2.339.1-tools1"
 STATE = Path.home() / "Library/Application Support/foundations-runners"
 LEASE = STATE / "active.json"
 LABEL = "foundations.disposable=true"
 MIN_FREE = 12 * 1024**3
-TIMEOUT = 15 * 60
-TARGET = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+):([A-Za-z0-9_-]+\.ya?ml):([A-Za-z0-9_-]+)")
+TIMEOUT = 100 * 60
+TARGET = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+):([A-Za-z0-9_-]+\.ya?ml):((?:docker[+])?[A-Za-z0-9_-]+(?:=[^:\r\n]+)?)")
 VM_NAME = re.compile(r"apple-ci-[0-9a-f]{16}")
 
 
@@ -49,7 +50,7 @@ def api(path, method="GET", body=None):
 def parse(target):
     match = TARGET.fullmatch(target)
     if not match or match[2] in (".", ".."):
-        raise ValueError("Use owner/repository:workflow.yml:job-name")
+        raise ValueError("Use owner/repository:workflow.yml:[docker+]job-id[=display name]")
     return f"{match[1]}/{match[2]}", match[3], match[4]
 
 
@@ -57,6 +58,7 @@ def private(repo):
     data = api(f"repos/{repo}")
     if not data["private"] or data["full_name"] != repo or data["owner"]["type"] != "User":
         raise RuntimeError("Expected a private personal repository with its current canonical name")
+    return data["default_branch"]
 
 
 def eligible(run, repo, workflow):
@@ -72,19 +74,47 @@ def eligible(run, repo, workflow):
     )
 
 
-def waiting(target):
-    repo, workflow, job_name = parse(target)
+def routes(targets):
+    by_repo = {}
+    for target in targets:
+        repo, workflow, job = parse(target)
+        by_repo.setdefault(repo, {}).setdefault(workflow, set()).add(job)
+    return by_repo
+
+
+def waiting(repo, workflows):
+    """Fetch active runs per repository, independent of its number of workflows."""
     path = f"repos/{repo}/actions"
-    runs = api(f"{path}/workflows/{workflow}/runs?per_page=15")["workflow_runs"]
+    runs = (run for status in ("queued", "in_progress")
+            for run in api(f"{path}/runs?status={status}&per_page=50")["workflow_runs"])
     for run in runs:
-        if not eligible(run, repo, workflow):
+        workflow = (run.get("path") or "").split("/")[-1]
+        if workflow not in workflows or not eligible(run, repo, workflow):
             continue
         number, attempt = int(run["id"]), int(run["run_attempt"])
-        label = f"apple-job-{number}-{attempt}"
-        labels = ["self-hosted", "apple-vm", label]
+        prefix = f"apple-job-{number}-{attempt}"
         for job in api(f"{path}/runs/{number}/attempts/{attempt}/jobs?per_page=100")["jobs"]:
-            if (job["status"] == "queued" and job["name"] == job_name
-                    and set(job["labels"]) == set(labels)):
+            if job["status"] != "queued":
+                continue
+            for spec in workflows[workflow]:
+                native = spec.startswith("docker+")
+                key, _, display = spec.removeprefix("docker+").partition("=")
+                if job["name"] != (display or key):
+                    continue
+                # Original single-job workflows use the shorter run label.
+                label = prefix if len(workflows[workflow]) == 1 and not native else f"{prefix}-{key}"
+                labels = ["self-hosted", "apple-docker" if native else "apple-vm", label]
+                if set(job["labels"]) != set(labels):
+                    continue
+                if native:
+                    # Never give a pull request or an old ref access to Docker Desktop.
+                    if run["event"] != "workflow_dispatch":
+                        continue
+                    branch = private(repo)
+                    if run.get("head_branch") != branch:
+                        continue
+                    if api(f"repos/{repo}/branches/{branch}")["commit"]["sha"] != run.get("head_sha"):
+                        continue
                 return repo, labels
     return None
 
@@ -103,7 +133,7 @@ def image_id():
 def guest(name, config):
     # The image runs the firewall first, then irrevocably drops privileges.
     cmd = ["container", "run", "--rm", "--progress", "none", "--name", name, "--label", LABEL,
-           "--cpus", "2", "--memory", "2G", "--cap-add", "NET_ADMIN",
+           "--cpus", "2", "--memory", "5G", "--cap-add", "NET_ADMIN",
            "-i", IMAGE, "listen" if config else "test"]
     env = {key: os.environ[key] for key in ("HOME", "PATH", "USER", "TMPDIR") if key in os.environ}
     result = subprocess.run(cmd, input=config + "\n", text=True, env=env, timeout=TIMEOUT,
@@ -111,6 +141,36 @@ def guest(name, config):
                             stderr=subprocess.DEVNULL if config else None)
     if result.returncode:
         raise RuntimeError(f"Guest exited with status {result.returncode}. Check Actions and run the local test.")
+
+
+def docker_job(name, config):
+    """Trusted owner dispatch only. A clean home is hygiene, not VM isolation."""
+    root = STATE / name
+    root.mkdir(mode=0o700)
+    home = root / "home"
+    home.mkdir()
+    source = Path((STATE / "mac-tools").read_text().strip())
+    # Clone binaries only. Never inherit an existing registration, .env or work directory.
+    for folder in ("bin", "externals"):
+        subprocess.run(["/bin/cp", "-cR", str(source / folder), str(root)], check=True)
+    (home / ".docker").mkdir()
+    plugin = home / ".docker/cli-plugins"
+    plugin.mkdir()
+    (plugin / "docker-buildx").symlink_to(Path.home() / ".docker/cli-plugins/docker-buildx")
+    env = {"HOME": str(home), "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+           "LANG": "en_US.UTF-8", "ACTIONS_RUNNER_INPUT_JITCONFIG": config,
+           "DOCKER_HOST": "unix://" + str(Path.home() / ".docker/run/docker.sock"),
+           "AZURE_CONFIG_DIR": str(home / ".azure")}
+    command = "run" if config else "--version"
+    with subprocess.Popen([str(root / "bin/Runner.Listener"), command], cwd=root, env=env,
+                          start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        try:
+            if proc.wait(timeout=TIMEOUT):
+                raise RuntimeError("Local Docker listener failed. Check Actions.")
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            raise
 
 
 def containers():
@@ -130,6 +190,8 @@ def cleanup():
     engine()
     if name in containers():
         subprocess.run(["container", "delete", "--force", name], check=True, timeout=60)
+    if (STATE / name).exists():
+        shutil.rmtree(STATE / name)
     path = f"repos/{repo}/actions/runners"
     for runner in api(f"{path}?per_page=100")["runners"]:
         if runner["name"] == name:
@@ -154,7 +216,8 @@ def serve(repo, labels):
         if data["runner"]["name"] != name:
             raise RuntimeError("Unexpected runner name")
         log(f"Starting {name} for {repo} {labels[-1]}")
-        guest(name, data["encoded_jit_config"])
+        listener = docker_job if "apple-docker" in labels else guest
+        listener(name, data["encoded_jit_config"])
         log(f"Listener exited for {name}. See GitHub Actions for the job result.")
     finally:
         cleanup()
@@ -182,9 +245,9 @@ def main():
         if not args.targets:
             parser.error("Provide at least one private repository target")
         problems = []
-        for target in args.targets:
+        for repo, workflows in routes(args.targets).items():
             try:
-                pending = waiting(target)
+                pending = waiting(repo, workflows)
             except (RuntimeError, subprocess.TimeoutExpired) as error:
                 problems.append(str(error))
                 continue
