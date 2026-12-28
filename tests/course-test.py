@@ -51,6 +51,10 @@ for arg in ["--oidc-email-claim=oid", "--authenticated-emails-file=/etc/access/a
             "--redirect-url=http://localhost:18787/oauth2/callback"]:
     assert arg in args
 assert not any(a.startswith(("--email-domain", "--skip-auth-route", "--insecure-oidc-skip-issuer")) for a in args)
+rules = yaml.safe_load((here / "tunnel.example.yml").read_text())["ingress"]
+assert len(rules) == 2 and rules[1] == {"service": "http_status:404"}
+assert rules[0]["hostname"] == "course.example.invalid"
+assert rules[0]["service"] == "http://127.0.0.1:19443"
 project = objects("application.yaml")["AppProject", "local-course"]["spec"]
 assert project["clusterResourceWhitelist"] == []
 assert {r["kind"] for r in project["namespaceResourceWhitelist"]} == {"Deployment", "Service"}

@@ -7,7 +7,8 @@ address, model calls, hosted registry, paid worker, or scheduled cloud job is ne
 | Stage | Who uses it | Where it runs | What happens when the Mac sleeps |
 |---|---|---|---|
 | Alpha | The owner | Mac, local database, separate Microsoft web login | Offline |
-| Beta | Invited users | Existing hosted app with its own identity and data | Stays available |
+| Beta today | Invited users | Azure Container Apps with its own identity and data | Stays available |
+| Proposed beta | Invited users | A separate hardened Mac deployment behind Cloudflare Tunnel | Offline without a second host |
 
 Existing cloud resources named dev can serve beta. Never assume that name means disposable.
 The phone's alpha label still builds a phone app. It does not deploy this website.
@@ -110,12 +111,34 @@ the archive index. To prove recovery, restore into a new empty scratch database 
 granting that role schema creation there. Compare row counts and a test record. Never
 restore over the running database. Keep a verified off-machine backup before relying on it.
 
-## Before any move from beta
+## Plan for taking beta off Container Apps
+
+Keep Microsoft Entra for sign-in and Key Vault for credential recovery. The future request
+path is browser → Cloudflare HTTPS → authenticated outbound tunnel → beta sign-in proxy →
+beta app → beta PostgreSQL. The Mac is still a single point of failure. A connector on an
+unavailable host cannot serve requests. Azure does not automatically take them back.
+
+[The connector example](tunnel.example.yml) has no working hostname or credential. Its
+dedicated port must have a protected beta proxy before a connector can use it. Do not
+point it at alpha. Check the rules offline from the repository root.
+
+```sh
+cloudflared tunnel --config local/course/tunnel.example.yml ingress validate
+cloudflared tunnel --config local/course/tunnel.example.yml ingress rule https://course.example.invalid/
+cloudflared tunnel --config local/course/tunnel.example.yml ingress rule https://other.example.invalid/
+```
+
+The first URL must match only the intended proxy. The second must return the 404 rule.
+These checks make no route or DNS change. The actual hostname, connector and credentials
+belong in the private configuration. Keep a default deny rule for unmatched hosts.
+
+## Release gates
 
 This proxy is for **localhost only**. The local callback and cookie policy are unsuitable for
 public traffic. A tunnel carries requests, it does not replace authentication or backups.
 
-1. Build a separate hardened profile with the exact HTTPS callback, secure cookies, a strict
+1. Use a separate namespace, volume, database role, backup destination and application
+   registration. Pin a reviewed release from main. Build a hardened profile with the exact HTTPS callback, secure cookies, a strict
    hostname, short sessions, the original account restrictions and separate admin roles.
    Keep the existing Azure login, DNS ownership proof and certificate working for rollback.
 2. Route only to the sign-in proxy. Store the connector credential outside Git. Test a
