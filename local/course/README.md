@@ -97,8 +97,8 @@ Changing a vault entry alone does not update an existing pod or PostgreSQL role.
 
 ## Verify and recover
 
-Check that Argo reports Synced and Healthy. The course check requires PostgreSQL, no
-fallback, a non-empty lesson count, login enabled and AI disabled. Also test a fresh browser,
+Check that Argo reports Synced and Healthy. The course check confirms that anonymous access is denied, the app can read its
+PostgreSQL schema and no model is configured. Verify the lesson count after signing in. Also test a fresh browser,
 an unapproved account, a forged identity header, a write followed by a read, and the same
 read after restarting PostgreSQL. A redirect alone proves only that login started.
 

@@ -48,10 +48,29 @@ spec:
             failureThreshold: 36
             periodSeconds: 5
             timeoutSeconds: 4
+          # Anonymous health deliberately hides storage details. Exercise the actual
+          # database role too. A failed connection removes this pod from service.
           readinessProbe:
-            httpGet: {path: /api/health, port: http}
-            periodSeconds: 10
-            timeoutSeconds: 4
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import json, os, urllib.request, psycopg
+                  try:
+                      url = os.environ["DRILL_DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:", 1)
+                      with psycopg.connect(url, connect_timeout=2) as conn:
+                          conn.execute("SELECT 1 FROM drill.docs LIMIT 1")
+                      with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=2) as r:
+                          data = json.load(r)
+                      if not data.get("ok") or data.get("access") != "signed_out":
+                          raise SystemExit(1)
+                  except Exception:
+                      raise SystemExit(1) from None
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 1
+            successThreshold: 2
           livenessProbe:
             tcpSocket: {port: http}
             periodSeconds: 30

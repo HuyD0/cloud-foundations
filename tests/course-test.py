@@ -38,6 +38,9 @@ for name in ("postgres", "course", "login"):
         assert "@sha256:" in pod["containers"][0]["image"]
 course = web["Deployment", "course"]["spec"]["template"]["spec"]["containers"][0]
 assert course["imagePullPolicy"] == "Never"
+probe = course["readinessProbe"]["exec"]["command"][-1]
+compile(probe, "<readiness>", "exec")
+assert "signed_out" in probe and "drill.docs" in probe
 env = {e["name"]: e for e in course["env"]}
 assert env["DRILL_ACCESS"]["value"] == "approval"
 assert env["DRILL_USER_HEADER"]["value"] == "x-forwarded-email"

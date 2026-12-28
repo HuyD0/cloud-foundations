@@ -18,12 +18,19 @@ check() {
     k rollout status deployment/"$service" --timeout=120s
   done
   k exec deploy/course -- python -c '
-import json, urllib.request
+import json, os, urllib.request, psycopg
 with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=10) as response:
     h = json.load(response)
-if not (h["ok"] and h["app"] and not h["ai"] and h["store"] == "postgresql"
-        and not h["store_fallback"] and h["lessons"] > 0 and h["owner"] is None):
-    raise SystemExit("Unexpected data store, login or model settings")
+if h.get("access") != "signed_out" or not h["ok"] or h.get("owner"):
+    raise SystemExit("Unexpected anonymous access")
+if os.getenv("DRILL_HOSTED_MODEL") or os.getenv("DRILL_HOSTED_API_KEY") or os.getenv("OLLAMA_MODEL"):
+    raise SystemExit("Unexpected model configuration")
+url = os.environ["DRILL_DATABASE_URL"].replace("postgresql+psycopg:", "postgresql:", 1)
+try:
+    with psycopg.connect(url, connect_timeout=3) as conn:
+        conn.execute("SELECT 1 FROM drill.docs LIMIT 1")
+except Exception:
+    raise SystemExit("Course database unavailable") from None
 print("Course ready with PostgreSQL and sign-in required. AI disabled.")'
   argo get application local-course
 }
