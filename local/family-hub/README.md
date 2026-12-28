@@ -1,0 +1,30 @@
+# Family Hub on the Mac
+
+Cloud Foundations manages the launch agents, the connector, the DNS route and the independent sign-in project. The private sibling application owns the Google sign-in implementation, MCP tools, local importer and data. The connector serves a single origin. This installation does not touch the course tunnel, the development gateway or any production iOS API.
+
+## How it works
+
+Gemini talks to an HTTPS hostname through a dedicated named Cloudflare Tunnel. Only MCP, OAuth and discovery paths reach an owner-only Unix socket. All other routes return 404. The normal loopback development server stays separate. The origin requires an application access token for all tools, including reads. Sign-in uses Google's OpenID Connect service for email and identity only. A user must also be on the server's household list. The app runs on the Mac while its owner is logged in and the Mac is awake and connected. A sleep or outage interrupts requests. There is no cloud compute or model call in this setup.
+
+## Operator checks
+
+Run these from the Cloud Foundations checkout with the Mac account that owns the installation. The default source is the sibling application under the developer directory. Set `FAMILY_HUB_SOURCE` if the checkout is elsewhere. Use the original persistent checkout for installs and backups.
+
+- `make family-hub-check` checks both agents, ingress rules, the local socket, the public HTTPS authentication challenge and both discovery documents. Also check a genuine Google login, an unlisted account denial and revocation after changing the identity configuration. A 401 on a direct request to the MCP path is expected. DNS caches can take several minutes after first registration.
+- `make family-hub-backup` makes a private, timestamped SQLite online backup and tests restoring it in memory. Backups are manual and local. Keep an independently protected copy for disaster recovery. Do not commit them.
+- `make family-hub-stop` unloads only these agents and removes their login entries. It leaves DNS, credentials, data and released code intact. The public name will have no working origin.
+- `make family-hub-install` stages the committed app code and locked runtime dependencies offline and starts two dedicated login agents. The connector starts only after an anonymous request to the local socket returns an OAuth challenge. Reinstall with a reviewed earlier app revision for rollback. Take a backup and check schema compatibility before rolling back.
+
+## First setup or migration to a new Mac
+
+Get the owner's approval for the hostname, exact household members, sign-in project and running login agents before provisioning. Use the existing domain and a dedicated named tunnel. Check for existing resources first. Do not create replacements when restoring an installation. Install a current cloudflared CLI and uv, then run the private app's setup and tests once to prime the local cache.
+
+All files in the following list belong under `~/Library/Application Support/Family Hub` with mode 700 for directories and 600 for files. Use a private encrypted backup for credentials. Keep them out of shell history, Git and deployment logs.
+
+1. In a dedicated **unbilled** Google project for Google Auth Platform, configure a web application in Testing with the two authorized personal accounts. Use the origin's exact HTTPS callback at `/oauth/google/callback`. Supply the web client download as `google.json`. Keep the project handle in the private `project` file. Verify billing stays disabled. This project has no workload or model APIs. Keep it separate from bulk GCP teardown.
+2. Place a JSON object in `household.json` with `host` set to the single hostname without a scheme or path, and `members` set to the exact approved addresses. The server checks membership again on every request. For immediate removal use an atomic replacement with the remaining address and remove the former Google tester. To revoke all sessions, stop both agents and move only the private sessions database aside before reinstalling.
+3. Follow the [temporary authorization procedure](../course/tunnel/README.md#bootstrap-once) for cloudflared login. Create a **separate** locally managed tunnel using its own name and `--credentials-file` pointing to the private `tunnel.json`. Do not run any course commands. On recovery use the same original tunnel credentials. The short-lived setup directory holds an account management certificate with much broader permissions than a connector.
+4. Run `make family-hub-install`. Verify the new tunnel has connections and the target hostname is unused before running `make family-hub-route` with `TUNNEL_ORIGIN_CERT` set to the temporary certificate path. This creates a proxied record without an overwrite option. Remove the local setup certificate and setup logs after use, including after a failure. No account certificate is needed by either agent.
+5. Check public discovery, anonymous denial and an unknown route. In Gemini web open Connected Apps, select Create custom app, and use the HTTPS hostname with `/mcp`. Each person connects separately. Never share login links or cookies. Revoke a connection from Connected Apps.
+
+The app checkout keeps the persistent household SQLite database in its ignored data directory. The service runs a separate pinned release under private Application Support. The live database is outside the release and shared with the local command line. Log files contain route categories and response codes only and rotate locally. The app does not expose a file upload, finance endpoint, dashboard or development login.

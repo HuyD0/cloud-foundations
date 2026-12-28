@@ -1,0 +1,120 @@
+"""Offline checks for host routing, credential boundaries and the launch agent."""
+
+import importlib.util
+import json
+import re
+import tempfile
+import sqlite3
+from contextlib import closing
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+source = Path(__file__).resolve().parents[1] / "local/family-hub/control.py"
+spec = importlib.util.spec_from_file_location("family_control", source)
+ctl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctl)
+HOST = "family.example.org"
+
+
+class HomeTunnelTests(unittest.TestCase):
+    def test_single_host_private_socket(self):
+        config = ctl.config(HOST, "example")
+        accepted, fallback = config["ingress"]
+        self.assertEqual(fallback, {"service": "http_status:404"})
+        self.assertEqual(accepted["hostname"], HOST)
+        self.assertEqual(accepted["service"], "unix:" + str(ctl.SOCKET))
+        self.assertEqual(config["metrics"], "127.0.0.1:0")
+        for p in (
+            "/mcp",
+            "/oauth/consent",
+            "/oauth/google/callback",
+            "/register",
+            "/token",
+            "/authorize",
+            "/revoke",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-protected-resource/mcp",
+        ):
+            self.assertTrue(re.fullmatch(accepted["path"], p))
+        for p in (
+            "/",
+            "/api/overview",
+            "/mcp/other",
+            "/data/household.sqlite3",
+            "/oauth/google/callback/..",
+            "/data",
+            "/debug",
+            "/metrics",
+        ):
+            self.assertIsNone(re.fullmatch(accepted["path"], p))
+
+    def test_private_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings"
+            path.write_text("{}")
+            path.chmod(0o600)
+            self.assertEqual(ctl.private(path), path)
+            path.chmod(0o644)
+            with self.assertRaises(SystemExit):
+                ctl.private(path)
+            link = path.with_name("link")
+            link.symlink_to(path)
+            with self.assertRaises(SystemExit):
+                ctl.private(link)
+
+    def test_backup_survives_source_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "db"
+            with closing(sqlite3.connect(source)) as db:
+                db.executescript(
+                    "CREATE TABLE items(name TEXT); CREATE TABLE offers(price INTEGER); INSERT INTO items VALUES('tea');"
+                )
+                source.chmod(0o600)
+                copy = ctl.backup(source, Path(folder) / "copies")
+                db.executescript("DELETE FROM items;")
+            with closing(sqlite3.connect(copy)) as restored:
+                self.assertEqual(
+                    restored.execute("SELECT * FROM items").fetchall(), [("tea",)]
+                )
+
+    def test_refuse_open_origin(self):
+        with patch.object(ctl, "run", return_value="HTTP/1.1 200 OK"):
+            with self.assertRaises(ValueError):
+                ctl.probe(HOST)
+        with patch.object(
+            ctl,
+            "run",
+            side_effect=[
+                "HTTP/2 401\nWWW-Authenticate: Bearer",
+                json.dumps({"issuer": "https://unrelated.example.org"}),
+                "{}",
+            ],
+        ):
+            with self.assertRaises(ValueError):
+                ctl.probe(HOST)
+
+    def test_tunnel_stays_stopped_on_preflight_failure(self):
+        with (
+            patch.object(ctl, "stage", return_value=Path("/example")),
+            patch.object(ctl, "save"),
+            patch.object(ctl, "run"),
+            patch.object(ctl, "stop") as stop,
+            patch.object(ctl, "start") as start,
+            patch.object(ctl.shutil, "which", return_value="/example/cloudflared"),
+            patch.object(ctl, "preflight", side_effect=SystemExit("unprotected")),
+        ):
+            with self.assertRaises(SystemExit):
+                ctl.install(HOST, "example")
+            stop.assert_called_once_with(ctl.TUNNEL)
+            self.assertEqual(start.call_count, 1)
+            job = start.call_args.args[0]
+            self.assertTrue(job["KeepAlive"])
+            self.assertEqual(job["Label"], ctl.WEB)
+            self.assertEqual(job["ProgramArguments"][-1], "family_hub.remote")
+            self.assertEqual(job["Umask"], 0o077)
+            self.assertIn("FAMILY_HUB_DATABASE", job["EnvironmentVariables"])
+
+
+if __name__ == "__main__":
+    unittest.main()
