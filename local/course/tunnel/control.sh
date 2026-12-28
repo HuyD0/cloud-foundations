@@ -48,19 +48,26 @@ case "${1:-}" in
     python3 -I identity.py ;;
   tunnel-stage|tunnel-up)
     t get secret connector-identity -o name
-    kubectl apply -f foundation.yaml
     if [[ $1 == tunnel-stage ]]; then
       [[ -z $(argo get application "$app" --ignore-not-found -o name) ]] || fail 'Use course-tunnel-up after Argo adoption.'
+      kubectl apply -f foundation.yaml
       kubectl apply -k connector
     else
       repo=${2:?Published repo required}
       revision=${3:?Pinned commit required}
       [[ $revision =~ ^[a-f0-9]{40}$ && $repo =~ ^https://github.com/[a-zA-Z0-9-]+/cloud-foundations.git$ ]]
+      kubectl apply -f foundation.yaml
       sed -e "s|REPO_URL|$repo|g" -e "s/REVISION/$revision/g" application.yaml | kubectl apply -f -
       argo annotate "application/$app" argocd.argoproj.io/refresh=hard --overwrite
       argo wait "application/$app" --for=jsonpath='{.status.sync.revision}'="$revision" --timeout=120s
     fi
+    check
+    # When rolling back from beta, remove just its paired network permissions.
+    kubectl delete -f ../beta/allow-connector.yaml --ignore-not-found ;;
+  tunnel-check)
+    if [[ $(argo get application "$app" --ignore-not-found -o jsonpath='{.spec.source.path}') == local/course/beta/tunnel ]]; then
+      exec ../beta/control.sh verify
+    fi
     check ;;
-  tunnel-check) check ;;
   *) exit 2 ;;
 esac

@@ -2,7 +2,7 @@
 
 Use the Mac to try a deployment without touching the cloud. This setup serves one tiny
 [test page](smoke/index.html). Daily Drill, its database and the AI gateway stay where they are.
-The cluster has no public website. An [optional tunnel rehearsal](course/tunnel/README.md) connects to Cloudflare and returns 404 for every request.
+The cluster has no public website. An [optional tunnel rehearsal](course/tunnel/README.md) starts with a 404 response for every request. The [protected beta](course/beta/README.md) can then be connected without publishing DNS.
 
 For a private course with local PostgreSQL, see [the optional alpha setup](course/README.md). It has separate Argo CD applications for PostgreSQL, the website and sign-in. The disk stays outside Argo CD.
 
@@ -26,6 +26,16 @@ When the Mac sleeps or shuts down, the site and Mac runners are unavailable. Job
 The cloud apps keep running independently. After waking, start Docker Desktop and run
 `make local-check`. Use `make local-start` if the cluster is stopped. Stop it before a big
 local build if memory is tight. Pausing keeps the images and cluster data on disk.
+
+## View Argo CD Core
+
+Use the matching Argo CD CLI in PATH or `~/.local/bin/argocd`. Run `make local-dashboard`
+and open [Applications](http://127.0.0.1:18080/applications) on this Mac. Use the
+applications link if a browser lands on a login form. Core uses the local Kubernetes
+identity. No separate Argo account is configured. The admin page is limited to loopback
+for 30 minutes. Anyone able to use that local port can act with those permissions.
+Close it with Control+C when done. Stop `make local-open` first if it is using the same
+port. Never route the dashboard through the course tunnel.
 
 ## First install or rebuild
 

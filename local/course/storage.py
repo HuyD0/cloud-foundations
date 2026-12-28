@@ -86,5 +86,7 @@ if __name__ == "__main__":
             and kube("config", "current-context") == "k3d-foundations"
             and kube("config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
             == "https://127.0.0.1:6551")
-    require(sys.argv[1:] in (["start"], ["bound"], ["check"]))
+    require(len(sys.argv) == 3 and sys.argv[1] in ("start", "bound", "check"))
+    require(sys.argv[2] in ("local-course", "local-course-beta"))
+    NS = sys.argv[2]
     protect(sys.argv[1])

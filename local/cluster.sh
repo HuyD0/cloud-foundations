@@ -104,9 +104,10 @@ case "$action" in
   up|follow)
     choose_source
     if ! docker container inspect "$node" >/dev/null 2>&1; then create_node; fi ;;
-  course-up|course-tunnel-up) choose_source ;;
+  course-up|course-tunnel-up|course-beta-up|course-beta-connect) choose_source ;;
+  course-beta-prepare|course-beta-init|course-beta-restore|course-beta-check|course-beta-backup|course-beta-verify|course-beta-tls) ;;
   course-tunnel-prepare|course-tunnel-stage|course-tunnel-check) ;;
-  course-init|course-restore|course-prepare|course-build|course-check|course-open|course-backup|start|stop|check|status|open) ;;
+  course-init|course-restore|course-prepare|course-build|course-check|course-open|course-backup|start|stop|check|status|open|dashboard) ;;
   *) fail "Use make help for local commands." ;;
 esac
 check_node
@@ -120,6 +121,8 @@ case "$action" in
 esac
 connect
 case "$action" in
+  course-beta-connect|course-beta-verify|course-beta-tls)
+    local/course/beta/control.sh "${action#course-beta-}" "${repo:-}" "${revision:-}" ;;
   course-*) local/course/control.sh "${action#course-}" "${repo:-}" "${revision:-}" ;;
   up|follow) install; check ;;
   start|check) check ;;
@@ -128,5 +131,13 @@ case "$action" in
     kubectl -n argocd get application local-smoke -o 'custom-columns=TARGET:.spec.source.targetRevision,REVISION:.status.sync.revision,SYNC:.status.sync.status,HEALTH:.status.health.status,PROBLEM:.status.conditions[*].message'
     kubectl -n local-smoke get deployment,service
     docker stats --no-stream "$node" ;;
+  dashboard)
+    # Core uses this isolated Kubernetes identity. Keep the admin UI on loopback.
+    kubectl config set-context --current --namespace=argocd >/dev/null
+    cli=$(command -v argocd || true)
+    if [[ -z $cli ]]; then cli="$HOME/.local/bin/argocd"; fi
+    [[ -x $cli ]] || fail "Install the matching Argo CD CLI first."
+    echo "Argo CD Core on http://127.0.0.1:18080 for 30 minutes. Control+C closes it."
+    timeout -k 5 1800 "$cli" admin dashboard --namespace argocd --address 127.0.0.1 --port 18080 || [[ $? == 124 ]] ;;
   open) kubectl -n local-smoke port-forward --address 127.0.0.1 service/welcome 18080:80 ;;
 esac
