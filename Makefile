@@ -63,6 +63,7 @@ check/scripts:
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(UV) run -q --script tests/alpha-test.py
+	python3 -B tests/runner-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*
