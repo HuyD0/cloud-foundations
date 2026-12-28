@@ -64,7 +64,7 @@ would rebuild everything. So treat what is called `dev` with care: the TestFligh
 
 ## Build, destroy, rebuild
 
-You need Terraform 1.9 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
+You need Terraform 1.17 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
 the Azure subscription, Global Administrator in Entra ID, a Databricks account admin, and admin of the
 GitHub repo, which must already have the name in `settings.json`.
 
