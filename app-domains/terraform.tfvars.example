@@ -1,4 +1,6 @@
 # Copy to terraform.tfvars on your Mac. Use the workload name from the app.
 sites = {
   course = { hostname = "learn.example.com", bind = false }
+  # With a page that needs no sign-in, name each of its addresses in full:
+  # course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] }
 }

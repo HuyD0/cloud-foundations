@@ -101,6 +101,89 @@ run "refuses_paths_that_skip_sign_in" {
   expect_failures = [data.azapi_resource.auth]
 }
 
+run "allows_only_the_public_paths_named_for_this_site" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  override_data {
+    target = data.azapi_resource.auth
+    values = { output = { enabled = true, action = "RedirectToLoginPage", excluded = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  assert {
+    condition     = length(azurerm_container_app_custom_domain.site) == 1
+    error_message = "Named public paths must not stop the address."
+  }
+}
+run "naming_paths_before_the_app_uses_them_is_fine" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  override_data {
+    target = data.azapi_resource.auth
+    values = { output = { enabled = true, action = "RedirectToLoginPage", excluded = null } }
+  }
+  assert {
+    condition     = length(azurerm_container_app_custom_domain.site) == 1
+    error_message = "Named public paths must not stop the address."
+  }
+}
+run "refuses_a_path_beside_the_named_ones" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  override_data {
+    target = data.azapi_resource.auth
+    values = { output = { enabled = true, action = "RedirectToLoginPage", excluded = ["/welcome/", "/api/people"] } }
+  }
+  expect_failures = [data.azapi_resource.auth]
+}
+run "refuses_a_wildcard_in_azure" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  override_data {
+    target = data.azapi_resource.auth
+    values = { output = { enabled = true, action = "RedirectToLoginPage", excluded = ["/welcome/*"] } }
+  }
+  expect_failures = [data.azapi_resource.auth]
+}
+run "naming_paths_never_allows_everyone_through" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  override_data {
+    target = data.azapi_resource.auth
+    values = { output = { enabled = true, action = "AllowAnonymous", excluded = ["/welcome/", "/welcome/logo.webp"] } }
+  }
+  expect_failures = [data.azapi_resource.auth]
+}
+run "refuses_public_paths_that_are_not_exact" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", public_paths = ["/welcome/*"] } }
+  }
+  expect_failures = [var.sites]
+}
+run "refuses_the_front_page_as_public" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", public_paths = ["/"] } }
+  }
+  expect_failures = [var.sites]
+}
+run "refuses_a_path_that_climbs_out" {
+  command = plan
+  variables {
+    sites = { course = { hostname = "learn.example.com", public_paths = ["/welcome/../api"] } }
+  }
+  expect_failures = [var.sites]
+}
+
 run "refuses_two_apps_with_one_hostname" {
   command = plan
   variables {

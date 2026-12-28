@@ -122,6 +122,20 @@ https://learn.example.com/.auth/login/aad/callback
 
 Open the new address in a private browser window. Expect Microsoft sign-in, followed by a return to the same hostname. Confirm your saved work appears. Test the original address too. A certificate alone never gives someone permission to enter.
 
+## Show one page without a sign-in
+
+This folder refuses an app that leaves any address out of its sign-in. If the app has a welcome page that anyone may see, name
+the page and each of its files in full. Wildcards and the front page are refused.
+
+```hcl
+course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] }
+```
+
+1. Add the list here first and run `make plan WHAT=app-domains`. Expect no changes.
+2. Switch the page on in the app's own Terraform, which decides what Azure really leaves out. Before you confirm, compare the
+   `excludedPaths` in its plan with your list.
+3. Run `make plan WHAT=app-domains` again. It reads what Azure now leaves out and refuses anything that isn't on your list.
+
 ## Recover a missing HTTPS binding
 
 In the Azure portal, check **Custom domains** on the app and **Certificates** on its environment. If the hostname is already present and the managed certificate has succeeded, a missing secure binding can be repaired without buying another certificate. Check that the app is open and the sign-in and DNS checks pass. Run `terraform -chdir=app-domains state list` after initialization. If the HTTPS action was never recorded, the normal plan should propose it.
