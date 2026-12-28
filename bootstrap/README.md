@@ -8,7 +8,7 @@ make bootstrap      # from the top folder
 
 | File | What it makes |
 |---|---|
-| `main.tf` | State storage, `sttfstatesharedcf01`: sign-in only (no keys), old versions kept. It also holds the copies of your settings files, and in `tfstate-apps` the state of apps from other repos, which the pipelines may not read |
+| `main.tf` | State storage, `sttfstatesharedcf01`: sign-in only (no keys), old versions kept. It also holds the copies of your settings files, and in `tfstate-apps` the state of apps from other repos. No pipeline is given access to that, but `infrastructure` is powerful enough to give itself some, so look before you approve its runs |
 | `pipelines.tf` | An identity for each of the three pipelines, and what `gateway` and `infrastructure` may do. The two roles of `ai-gateway` are here too, and given out in [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
 | `admins.tf` | The group `sg-platform-dev-admins`: you, and anyone in `admins` |
 | `github.tf` | The GitHub environments that wait for your approval, the IDs they need, the rules on `main`, and which actions may run |

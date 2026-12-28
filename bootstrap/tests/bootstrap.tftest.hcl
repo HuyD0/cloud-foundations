@@ -123,7 +123,7 @@ run "state_storage_is_closed" {
   }
 }
 
-run "apps_state_is_private_and_no_pipelines_business" {
+run "apps_state_is_given_to_no_pipeline" {
   command = plan
   assert {
     condition     = azurerm_storage_container.apps_state.name == "tfstate-apps" && azurerm_storage_container.apps_state.container_access_type == "private"
@@ -131,7 +131,7 @@ run "apps_state_is_private_and_no_pipelines_business" {
   }
   assert {
     condition     = toset(keys(azurerm_role_assignment.infrastructure_state)) == toset(["state", "pipeline_state"])
-    error_message = "It can hold passwords, so the infrastructure pipeline must not read it."
+    error_message = "It can hold passwords, so the infrastructure pipeline is not given it. It could still give itself access: pipelines.tf."
   }
 }
 
