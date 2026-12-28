@@ -39,6 +39,9 @@ help:
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
+	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
+	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
+	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
 	@echo "make local-up                          create or update the Mac cluster at this published commit"
 	@echo "make local-follow                      opt in to tracking the shared repo's main branch"
 	@echo "make local-start / local-stop          resume or pause this Mac cluster"
@@ -51,6 +54,11 @@ help:
 	@echo
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
+
+COURSE_COMMANDS := course-init course-restore course-prepare course-build course-up course-check course-open course-backup
+.PHONY: $(COURSE_COMMANDS)
+$(COURSE_COMMANDS):
+	@local/cluster.sh $@
 
 LOCAL_COMMANDS := local-up local-follow local-start local-stop local-check local-status local-open
 .PHONY: $(LOCAL_COMMANDS)
@@ -72,6 +80,7 @@ check/scripts:
 	tests/stack-test.sh
 	tests/make-test.sh
 	tests/local-test.sh
+	$(UV) run -q --script tests/course-test.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(UV) run -q --script tests/alpha-test.py
