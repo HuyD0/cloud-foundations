@@ -56,6 +56,13 @@ check() { # name, expected log, then the stack.sh arguments
   echo "ok   $name"
 }
 
+mkdir -p "$work/repo/app-domains"
+check "domains require local settings" "exit" plan app-domains
+touch "$work/repo/app-domains/terraform.tfvars"
+check "domain plan uses its own state" "plan app-domains" plan app-domains
+check "apply domains by name only" "apply app-domains" up app-domains
+check "domains cannot be destroyed by accident" "exit" down app-domains
+GITHUB_ACTIONS=true check "no domain details in GitHub logs" "exit" plan app-domains
 check "up runs in order and skips what has no settings" \
   "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply app-hosting" up
 touch "$work/repo/ai-gateway-foundation/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" "$work/repo/gcp/terraform.tfvars"

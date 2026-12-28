@@ -16,6 +16,8 @@ before it recorded, so nothing needs editing after a rebuild.
 | 7 | [`app-hosting/`](app-hosting/README.md) | Kept: the environment where web apps run behind Azure's built-in sign-in. The apps are not here | You, once |
 | 8 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
 
+After deploying a web app, you can [give it a custom address](app-domains/README.md). The optional `app-domains/` folder checks Cloudflare DNS and connects HTTPS in Azure. Run it by name from your Mac. It stays out of bulk commands and GitHub deployments.
+
 These folders are infrastructure only. Code that runs on it is kept apart:
 
 | Folder | What it is | Goes live with |
@@ -30,7 +32,7 @@ Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? Se
 
 Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
 
-Every folder has been built once, except `app-hosting/`. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
+The shared hosting environment is running with a signed-in web app. Remaining checks are listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## One set of commands
 

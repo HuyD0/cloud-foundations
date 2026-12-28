@@ -3,6 +3,8 @@
 Each change is one or two lines in one file. Make it in a pull request. Once merged, update your
 copy of `main` and run the command.
 
+For a web address, follow [Connect and maintain an app domain](../app-domains/README.md). Those commands run on the Mac and keep the private list of domains out of settings backups.
+
 Every deploy below of an Azure or Databricks folder can also be the `infrastructure` workflow: merge and approve, or
 start it by hand ([how](../README.md#deploying-from-github)). After changing a `terraform.tfvars`, run `make settings-save` first.
 
