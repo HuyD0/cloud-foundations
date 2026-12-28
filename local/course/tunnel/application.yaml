@@ -1,0 +1,26 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: local-course-tunnel, namespace: argocd}
+spec:
+  sourceRepos: [REPO_URL]
+  destinations:
+    - {namespace: local-course-tunnel, server: https://kubernetes.default.svc}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: "", kind: ConfigMap}
+    - {group: apps, kind: Deployment}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: local-course-tunnel, namespace: argocd}
+spec:
+  project: local-course-tunnel
+  source:
+    repoURL: REPO_URL
+    targetRevision: REVISION
+    path: local/course/tunnel/connector
+  destination: {namespace: local-course-tunnel, server: https://kubernetes.default.svc}
+  syncPolicy:
+    automated: {selfHeal: true, prune: true, allowEmpty: false}
+    syncOptions: [FailOnSharedResource=true, PruneLast=true]
+    retry: {limit: 3}

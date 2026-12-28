@@ -72,6 +72,7 @@ print("Course ready with PostgreSQL and sign-in required. AI disabled.")'
 }
 
 case "${1:-}" in
+  tunnel-*) exec local/course/tunnel/control.sh "$@" ;;
   init|restore) python3 -I local/course/provision.py "$1" ;;
   prepare)
     namespace=$(kubectl get namespace local-course --ignore-not-found -o name)
