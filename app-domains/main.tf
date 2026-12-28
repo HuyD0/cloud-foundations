@@ -5,6 +5,8 @@ variable "sites" {
   type = map(object({
     hostname = string
     bind     = optional(bool, false)
+    # Addresses the app shows without a sign-in, such as a welcome page and its files. Each in full.
+    public_paths = optional(list(string), [])
   }))
   nullable = false
 
@@ -21,6 +23,13 @@ variable "sites" {
   validation {
     condition     = length(distinct([for site in var.sites : site.hostname])) == length(var.sites)
     error_message = "Each subdomain must point to one app."
+  }
+
+  validation {
+    condition = alltrue(flatten([for site in var.sites : [
+      for path in site.public_paths : can(regex("^(/[A-Za-z0-9_-]+(\\.[A-Za-z0-9]+)*)+/?$", path))
+    ]]))
+    error_message = "Name each public path in full, such as /welcome/ or /welcome/logo.webp. The front page and wildcards are not allowed."
   }
 }
 
@@ -69,8 +78,10 @@ data "azapi_resource" "auth" {
 
   lifecycle {
     postcondition {
-      condition     = self.output.enabled && self.output.action == "RedirectToLoginPage" && try(length(self.output.excluded), 0) == 0
-      error_message = "All paths must require sign-in before connecting a domain."
+      condition = self.output.enabled && self.output.action == "RedirectToLoginPage" && alltrue([
+        for path in coalesce(self.output.excluded, []) : contains(each.value.public_paths, path)
+      ])
+      error_message = "All paths must require sign-in before connecting a domain, except the ones named in this site's public_paths."
     }
   }
 }
