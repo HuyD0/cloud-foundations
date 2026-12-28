@@ -83,8 +83,8 @@ run "logs_are_kept_and_stay_free" {
     error_message = "The environment must send its logs to the workspace made here."
   }
   assert {
-    condition     = azurerm_log_analytics_workspace.gateway.retention_in_days == 30 && azurerm_log_analytics_workspace.gateway.daily_quota_gb * 31 < 5
-    error_message = "Logs are kept 30 days, and a month of them must fit in the 5 GB Azure gives free."
+    condition     = azurerm_log_analytics_workspace.gateway.retention_in_days == 30 && (azurerm_log_analytics_workspace.gateway.daily_quota_gb + 0.05) * 31 < 5
+    error_message = "Logs are kept 30 days, and a month of them must fit in the 5 GB Azure gives free, together with the 0.05 GB a day app-hosting/ may use."
   }
 }
 

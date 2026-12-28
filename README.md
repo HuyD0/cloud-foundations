@@ -13,7 +13,8 @@ before it recorded, so nothing needs editing after a rebuild.
 | 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, or you |
 | 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust, and its address | You, once |
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | `infrastructure` workflow, or you. The first time after the console steps |
-| 7 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
+| 7 | [`app-hosting/`](app-hosting/README.md) | Kept: the environment where web apps run behind Azure's built-in sign-in. The apps are not here | You, once |
+| 8 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
 
 These folders are infrastructure only. Code that runs on it is kept apart:
 
@@ -29,7 +30,7 @@ Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? Se
 
 Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
 
-Every folder has been built once. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
+Every folder has been built once, except `app-hosting/`. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## One set of commands
 
@@ -85,7 +86,7 @@ the cause and run the same command again.
   See [after a rebuild](databricks/README.md#daily-drill-after-a-rebuild).
 - `ai-gateway-foundation/`, `ai-gateway/` and `gcp/` are skipped until their `terraform.tfvars` exists.
 - `make settings-save` copies those files to the state storage, and `make settings-restore` gets them back.
-- `make destroy WHAT=all` leaves `ai-gateway-foundation/` alone. Rebuilding it would break the gateway's sign-in to Anthropic and OpenAI.
+- `make destroy WHAT=all` leaves `ai-gateway-foundation/` and `app-hosting/` alone. Rebuilding the first would break the gateway's sign-in to Anthropic and OpenAI. Rebuilding the second would change the apps' web addresses.
 - **The workspace gets a new address on every rebuild.** Daily Drill must be given the new one, and `make deploy WHAT=ai-gateway` gives it to the gateway:
   `terraform -chdir=databricks output -raw workspace_host`
 - While things are down, the `gateway` and `ai-gateway` workflows fail. That is expected. `infrastructure` builds everything again,
@@ -119,12 +120,13 @@ hand. GitHub always uses the saved copy, so an unsaved change would be undone by
 
 **A run that waits for you holds back the next one.** Reject it if you no longer want it.
 
-Three folders stay on your machine, and are rarely touched:
+Four folders stay on your machine, and are rarely touched:
 
 | Folder | Why |
 |---|---|
 | `bootstrap/` | It decides what the workflows may do. A workflow that could change it could give itself anything |
 | `ai-gateway-foundation/` | Built once and kept. It would need the right to hand out permissions in Entra ID, which is as good as being its administrator |
+| `app-hosting/` | Built once and kept. The apps' web addresses depend on it |
 | `gcp/` | It signs in to Google as you, to reach your billing account |
 
 ## Who uses this
@@ -154,6 +156,7 @@ Inside it, a resource group holds things that are built and destroyed together:
 | `rg-platform-dev-eastus2-<random>` | Databricks workspace and its storage | Rebuilt |
 | `rg-ai-platform-dev-eastus2-<random>` | Microsoft Foundry and the gateway's identity for it | Rebuilt |
 | `rg-ai-gateway-dev-eastus2` | The personal AI gateway: its identity and hosting environment (kept), and its container, storage and tables (rebuilt) | Permanent |
+| `rg-apps-dev-eastus2` | The environment web apps run in, and its logs | Permanent |
 | each app's own | The app | The app's repo decides |
 
 Entra ID is the one place that says who is in a group. Azure roles and Databricks both follow it.

@@ -6,7 +6,7 @@
 #   infrastructure   deploys azure/, foundry/, databricks/, databricks-gateway/ and ai-gateway/. In practice it
 #                    controls the subscription and the Databricks account: see the end of this file
 #
-# This folder, ai-gateway-foundation/ and gcp/ are built from your own machine.
+# This folder, app-hosting/, ai-gateway-foundation/ and gcp/ are built from your own machine.
 
 locals {
   # The same names in GitHub, Entra and Databricks.

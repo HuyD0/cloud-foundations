@@ -78,7 +78,7 @@ flowchart LR
   M -- "databricks-gateway/ changed" --> A1{"You approve"} --> GW["gateway workflow<br/>can change the gateway only"]
   M -- "the gateway's code changed" --> A2{"You approve"} --> SV["ai-gateway workflow<br/>can change that one app only"]
   M -- "the other Azure and<br/>Databricks folders changed" --> A3{"You approve,<br/>twice"} --> IN["infrastructure workflow<br/>broad rights"]
-  M -- "bootstrap, the kept<br/>identity, Google" --> ST["you, with make<br/>plan, then deploy"]
+  M -- "bootstrap, the two kept<br/>folders, Google" --> ST["you, with make<br/>plan, then deploy"]
   GW --> C["Azure and Databricks"]
   SV --> C
   IN --> C
@@ -101,6 +101,7 @@ flowchart LR
   AF["ai-gateway-foundation<br/>(stays)"] --> AG
   AF -. "looked up by name" .-> GCP["gcp"]
   GCP -. "for a Google model" .-> AG
+  B --> AH["app-hosting<br/>(stays)"]
 ```
 
 This is why the order matters, and why `stack.sh` exists: it applies them in order and destroys
