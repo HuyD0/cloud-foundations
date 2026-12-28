@@ -4,7 +4,7 @@ Use the Mac to try a deployment without touching the cloud. This setup serves on
 [test page](smoke/index.html). Daily Drill, its database and the AI gateway stay where they are.
 There is no tunnel or public web address for the cluster.
 
-For a private course with local PostgreSQL, see [the optional alpha setup](course/README.md). Its login, database and Git pin have separate checks.
+For a private course with local PostgreSQL, see [the optional alpha setup](course/README.md). It has separate Argo CD applications for PostgreSQL, the website and sign-in. The disk stays outside Argo CD.
 
 ## Everyday use
 

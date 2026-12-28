@@ -25,4 +25,5 @@ spec:
   destination: {namespace: local-course, server: https://kubernetes.default.svc}
   syncPolicy:
     automated: {selfHeal: true, prune: true, allowEmpty: false}
+    syncOptions: [FailOnSharedResource=true]
     retry: {limit: 3}
