@@ -131,8 +131,10 @@ the page and each of its files in full. Wildcards and the front page are refused
 course = { hostname = "learn.example.com", bind = true, public_paths = ["/welcome/", "/welcome/logo.webp"] }
 ```
 
-Add the list here first and run `make plan WHAT=app-domains`. Expect no changes. Then switch the page on in the app's own Terraform,
-which decides what Azure really leaves out. This list only says what is allowed.
+1. Add the list here first and run `make plan WHAT=app-domains`. Expect no changes.
+2. Switch the page on in the app's own Terraform, which decides what Azure really leaves out. Before you confirm, compare the
+   `excludedPaths` in its plan with your list.
+3. Run `make plan WHAT=app-domains` again. It reads what Azure now leaves out and refuses anything that isn't on your list.
 
 ## Recover a missing HTTPS binding
 
