@@ -241,6 +241,18 @@ fi
 
 named="$*"
 
+# Domain names and proof values stay with the owner. Keep them out of bulk
+# deploys, tear-downs, settings backups and public workflow logs.
+if [ "$named" = app-domains ]; then
+  if on_github; then fail "Manage app-domains from your machine."; fi
+  case "$command" in plan|up) ;; *) fail "See app-domains/README.md before removing an address." ;; esac
+  [ -f app-domains/terraform.tfvars ] || fail "Set the addresses in app-domains/terraform.tfvars first."
+  check_sign_in
+  connect app-domains
+  if [ "$command" = plan ]; then tf app-domains plan; else tf app-domains apply; fi
+  exit
+fi
+
 # Named folders are always handled in build order, whatever order they were typed in.
 chosen=""
 for name in "$@"; do
