@@ -1,7 +1,11 @@
 # Only this service may be forwarded to localhost. A tunnel requires a separate TLS configuration.
 apiVersion: v1
 kind: Service
-metadata: {name: login, namespace: local-course}
+metadata:
+  name: login
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   type: ClusterIP
   selector: {app: login}
@@ -9,11 +13,15 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: login, namespace: local-course}
+metadata:
+  name: login
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   replicas: 1
   revisionHistoryLimit: 1
-  strategy: {type: Recreate}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
   selector: {matchLabels: {app: login}}
   template:
     metadata: {labels: {app: login}}
@@ -31,6 +39,11 @@ spec:
           args:
             - --http-address=0.0.0.0:4180
             - --provider=oidc
+            # Reopen the account picker instead of silently reusing an email-only session.
+            - --prompt=select_account
+            - --custom-templates-dir=/etc/pages
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=4
             - --scope=openid profile email
             - --code-challenge-method=S256
             - --insecure-oidc-skip-nonce=false
@@ -63,10 +76,12 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
+            - {name: pages, mountPath: /etc/pages, readOnly: true}
             - {name: allowed, mountPath: /etc/access, readOnly: true}
           resources:
             requests: {cpu: 20m, memory: 16Mi}
             limits: {cpu: 300m, memory: 80Mi}
       volumes:
+        - {name: pages, configMap: {name: login-pages}}
         - name: allowed
           secret: {secretName: login-allowlist}

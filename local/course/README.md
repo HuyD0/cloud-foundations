@@ -18,17 +18,17 @@ Switching on this setup does not move the live domain or transfer any users' pro
 
 1. The private repo owns the Dockerfile, course, server and storage contract. The build uses
    only selected files from a reviewed Git commit and imports the image into k3d. No push.
-2. Argo CD reads only [the workload directory](workload) from an exact published Git commit.
-   Its project allows a Deployment and internal Service in one namespace. The image tag is the
-   private commit, supplied locally. Kubernetes must find it on this machine. Argo can repair
-   deployment drift but cannot prune the database, login configuration or volume.
-3. [The sign-in proxy](login.yaml) checks the single directory, client, code exchange and
+2. Terraform prepares the optional [Entra registration](login/main.tf) and
+   [dedicated vault](vault/main.tf). The private setup step puts credentials in the cluster.
+   Argo CD keeps three workloads in sync with an exact published commit. The web image
+   comes from the private commit supplied locally. Kubernetes must find it on this Mac.
+3. [The sign-in proxy](proxy/login.yaml) checks the single directory, client, code exchange and
    allowed account IDs. It replaces the browser's identity header. The header convention is
    called forwarded email, but its value comes from Microsoft's stable **oid** claim. Changing
    an email must not change ownership of saved work. The app also requires approval.
    This alpha template treats the selected owners as admins. Never add ordinary learners
    to that list. See [Microsoft's claims reference](https://learn.microsoft.com/entra/identity-platform/id-token-claims-reference).
-4. [Network policies and storage](foundation.yaml) deny unsolicited traffic. Only the login
+4. [Network policies](foundation.yaml) deny unsolicited traffic. Only the login
    proxy can contact the app. Only the app can reach the database. The app has no model
    credentials or public egress. The database user can create its own schema in the course
    database and cannot administer the server. The single app replica keeps in-memory limits
@@ -36,6 +36,28 @@ Switching on this setup does not move the live domain or transfer any users' pro
 5. Cluster administrators and anyone who controls Docker on this Mac remain trusted. They
    can bypass network policy with port forwarding or read runtime secrets. Keep untrusted
    builds off the host. Never forward the raw app, database or Kubernetes API to a tunnel.
+
+## What Argo CD owns
+
+The browser goes through the login proxy to the course. The course reads and writes
+PostgreSQL. Start them in reverse order so each service has what it needs.
+
+| Application | Directory and resources | What happens when a file disappears |
+|---|---|---|
+| `local-course-postgres` | [PostgreSQL](postgres), internal Service and first-start SQL | No automatic removal |
+| `local-course` | [Web Deployment and internal Service](workload) | Argo may remove tracked web resources |
+| `local-course-login` | [OAuth2 Proxy](proxy), internal Service and retry page | No automatic removal |
+
+Each app has its own project restricted to the shared repository, local namespace and
+approved resource types. All three repair drift and refuse resources tracked by another
+app. The two [supporting apps](service-application.yaml) also disable pruning and mark
+resources to survive an Argo delete. There is no cascading deletion finalizer. Never
+force a sync or use replace to resolve a conflict. Check ownership first.
+
+The Mac prepares the namespace, quota, network policies, [disk claim](claim.yaml),
+storage identity record and runtime secrets separately. Argo cannot manage those secrets,
+claims or cluster resources through these projects. A deployment can still mount secrets
+in its namespace. Review every Git pin as trusted code. Keep private settings out of Git.
 
 ## Use it after setup
 
@@ -48,9 +70,45 @@ make course-open
 ```
 
 Open **http://localhost:18787** in a browser on the Mac. Use the exact name registered with
-Microsoft. Control+C closes the local connection. `make local-stop` pauses the whole cluster,
+Microsoft. Select **Google** on the Microsoft page and use the approved Google account.
+If there is a saved account picker, choose **Use another account** first if needed.
+An email code can sign in a different directory identity. The proxy will then deny access
+before the course sees a request. Choose **Choose an account** on the retry page or open
+the root address in a private window. Do not reload the callback, share its URL, or add
+a second administrator to fix sign-in. If access still fails, privately compare the
+successful sign-in's object ID with the approved Google-linked identity, then check the
+application approval separately.
+
+Control+C closes the local connection. `make local-stop` pauses the whole cluster,
 including the test site. Normal starts do not read Key Vault. Argo still contacts GitHub,
 and a new sign-in needs Microsoft. The regular local health button checks only the test page.
+
+## Adopt an existing local database
+
+Use the shared repo on a reviewed, published branch with the original Mac cluster running.
+Set `APP` to the existing, trusted private app checkout. Use its existing image tag to
+keep the web version fixed. Choose a private directory outside Git on encrypted storage.
+
+```sh
+PRIVATE_DIRECTORY="$HOME/Library/Application Support/foundations-backups/alpha"
+mkdir -p -m 700 "$PRIVATE_DIRECTORY"
+make course-backup BACKUP="$PRIVATE_DIRECTORY"
+# Prove this backup restores in a scratch database before proceeding.
+make course-up APP="$APP" BACKUP="$PRIVATE_DIRECTORY"
+make course-check
+```
+
+Do not repeat initialization. First adoption takes another dump and checks its index
+before changing the existing database. It uses the same Deployment name, data path,
+volume and credentials. The [storage check](storage.py) confirms the two-way binding,
+changes only that volume's reclaim policy to **Retain** and records both Kubernetes
+identifiers in an immutable local ConfigMap. The original storage class stays in place.
+The command waits for PostgreSQL and its disk, then the web app, then the proxy.
+Reopen the local connection if the proxy rolls over.
+
+If setup stops, keep the disk and backups. Inspect the first failing application.
+Resolve the problem and rerun the same command. A missing claim, changed identity or
+deleting volume needs recovery first. Never delete the storage record to silence a failure.
 
 ## First install
 
@@ -81,7 +139,10 @@ and a new sign-in needs Microsoft. The regular local health button checks only t
 - With approval, run `python3 -I local/course/provision.py link` to add just this client
   to the existing sign-in flow. Confirm the live client remains on it. Check membership
   again if the original sign-up stack ever replaces that flow.
-- Run `make course-prepare`. The database and login wait for private settings. For a new
+- Only for an intentionally empty installation, run `make course-prepare FRESH=yes`.
+  This creates policies and a claim with a [retaining storage class](storage-class.yaml).
+  A Pending claim is expected until PostgreSQL starts. The normal `make course-prepare`
+  refreshes policies and refuses to recreate a missing claim in an existing namespace. For a new
   setup, with approval run `make course-init` **once**. It creates a random database
   password and a 180-day application credential, stores both in Key Vault and sends the
   runtime values to Kubernetes on standard input. Vault operations can incur a small fee.
@@ -107,18 +168,28 @@ Changing a vault entry alone does not update an existing pod or PostgreSQL role.
 
 ## Verify and recover
 
-Check that Argo reports Synced and Healthy. The course check confirms that anonymous access is denied, the app can read its
+Run `make course-check`. All three applications must show Synced and Healthy at the
+same revision. This also checks the original storage identities and Retain policy. The course check confirms that anonymous access is denied, the app can read its
 PostgreSQL schema and no model is configured. Verify the lesson count after signing in. Also test a fresh browser,
 an unapproved account, a forged identity header, a write followed by a read, and the same
 read after restarting PostgreSQL. A redirect alone proves only that login started.
 
-A restart keeps the local volume. Deleting the claim, namespace, cluster or Docker data can
-destroy it. Before any such operation run `make course-backup BACKUP="$PRIVATE_DIRECTORY"`
+Retain keeps the disk after accidental claim deletion. Rebinding requires manual recovery.
+If a claim disappears, stop writes, locate the released volume by its original identity
+and preserve the data before attempting to rebind. Do not initialize an empty replacement.
+A disk on the local k3d node can still be lost if the node, cluster, Docker data or Mac
+is removed. Retention cannot undo a bad database write. Before any destructive operation run `make course-backup BACKUP="$PRIVATE_DIRECTORY"`
 with an existing, private directory outside Git. Use encrypted storage. The command checks
 the archive index. To prove recovery, restore into a new empty scratch database with
 `pg_restore --exit-on-error --no-owner --role=course` as a database administrator after
 granting that role schema creation there. Compare row counts and a test record. Never
 restore over the running database. Keep a verified off-machine backup before relying on it.
+No backup is scheduled. Take a new one before upgrades and after important work.
+
+For a template-only edit, the proxy reads its page at startup. After sync, restart the
+login Deployment in the verified local context and reopen the connection. Avoid changing
+the PostgreSQL major version in place. Take a backup and rehearse its migration separately.
+Rolling back YAML does not reverse SQL changes.
 
 ## Plan for taking beta off Container Apps
 

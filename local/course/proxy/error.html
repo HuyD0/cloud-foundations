@@ -1,0 +1,59 @@
+{{define "error.html"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in · Daily Drill</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: #f6f4f2; --ink: #1d1b30; --muted: #5a5870;
+      --accent: #3b5cc0; --action: #b3470c; --label: #fffdfb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #0b0a17; --ink: #f6f2f2; --muted: #b4b4cc;
+        --accent: #84a8fa; --action: #ffa65a; --label: #1d1b30;
+      }
+    }
+    body {
+      margin: 0; background: var(--page); color: var(--ink);
+      font: 1.0625rem/1.55 system-ui, sans-serif;
+      min-height: 100vh; min-height: 100svh; display: grid; place-items: center;
+    }
+    main { width: min(28rem, 86vw); padding: 2rem 0; }
+    header { display: flex; align-items: center; gap: .6rem; font-weight: 650; color: var(--accent); }
+    h1 { font-size: clamp(1.8rem, 6vw, 2.4rem); letter-spacing: -.035em; line-height: 1.14; margin: 1.6rem 0 1rem; }
+    p { margin: 0 0 1.7rem; color: var(--muted); }
+    strong { color: var(--ink); }
+    a { display: inline-block; background: var(--action); color: var(--label);
+        padding: .8rem 1.3rem; border-radius: .9rem; font-weight: 650; text-decoration: none; }
+    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+    a:hover { text-decoration: underline; text-underline-offset: .2em; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none"
+           stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <path d="M3 21h26M8 26h16M16 4v4M5 9l3 3m19-3-3 3"/>
+        <path d="M9 21a7 7 0 0 1 14 0" stroke="var(--action)"/>
+      </svg>
+      Daily Drill
+    </header>
+    {{if eq (printf "%v" .StatusCode) "403"}}
+    <h1>Try your Google account</h1>
+    <p>On the Microsoft sign-in page, choose <strong>Google</strong> and use the account you set up for Daily Drill. An email code signs you in to a different profile.</p>
+    <a href="/oauth2/start?rd=%2F">Choose an account</a>
+    {{else}}
+    <h1>Sign-in was interrupted</h1>
+    <p>Start again in this tab. If the problem continues, check that the local service is running.</p>
+    <a href="/oauth2/start?rd=%2F">Try again</a>
+    {{end}}
+  </main>
+</body>
+</html>
+{{end}}

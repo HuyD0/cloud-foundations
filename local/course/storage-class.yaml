@@ -1,0 +1,7 @@
+# Only new course volumes use this class. Leave the cluster default unchanged.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: course-local-retain}
+provisioner: rancher.io/local-path
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer

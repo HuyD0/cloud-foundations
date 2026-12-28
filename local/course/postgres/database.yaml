@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  type: ClusterIP
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: first-start
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+data:
+  course.sql: |
+    \getenv password COURSE_PASSWORD
+    CREATE ROLE course LOGIN PASSWORD :'password' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    REVOKE ALL ON DATABASE course FROM PUBLIC;
+    GRANT CONNECT, CREATE ON DATABASE course TO course;
+    CREATE SCHEMA drill AUTHORIZATION course;
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+          args: ["postgres", "-c", "max_connections=35", "-c", "shared_buffers=48MB", "-c", "max_wal_size=256MB"]
+          env:
+            - {name: POSTGRES_DB, value: course}
+            - {name: PGDATA, value: /data/db}
+          envFrom:
+            - secretRef: {name: database-bootstrap}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 40m, memory: 96Mi}
+            limits: {cpu: 600m, memory: 320Mi}
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "course"]
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: socket, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: course-data}
+        - {name: socket, emptyDir: {sizeLimit: 4Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        - {name: init, configMap: {name: first-start}}
