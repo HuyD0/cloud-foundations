@@ -82,9 +82,15 @@ def install(tenant, client, allowed, db, credential):
 
 
 def main():
+    global NAMESPACE, HERE, DB, LOGIN
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["link", "init", "restore"])
+    parser.add_argument("--namespace", choices=["local-course", "local-course-beta"], default="local-course")
     args = parser.parse_args()
+    beta = args.namespace == "local-course-beta"
+    if beta:
+        NAMESPACE, HERE = args.namespace, HERE / "beta"
+        DB, LOGIN = "course-beta-postgres", "course-beta-login"
     if args.action != "link":
         check_cluster()
     private = json.loads((HERE / "private.json").read_text())
@@ -92,6 +98,12 @@ def main():
     allowed = [str(uuid.UUID(i)) for i in private["owners"]]
     if not allowed or len(set(allowed)) != len(allowed):
         raise SystemExit("Expected distinct owner IDs.")
+    if beta:
+        hostname = private["hostname"]
+        if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", hostname) or len(allowed) != 1:
+            raise SystemExit("Expected a single private hostname and owner for beta.")
+        if private["vault"] != json.loads((HERE / "vault/terraform.tfvars.json").read_text())["vault"]:
+            raise SystemExit("Use the dedicated beta vault.")
     vault = private["vault"]
     if not re.fullmatch("[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]", vault):
         raise SystemExit("Invalid vault name.")
@@ -125,12 +137,14 @@ def main():
         graph = token("https://graph.microsoft.com/", "--tenant", tenant)
         base = "/v1.0/applications/" + obj
         app = call("graph.microsoft.com", base, graph)
-        if (app["appId"] != client or app["displayName"] != "course-local-login" or app["passwordCredentials"]
-                or app["web"]["redirectUris"] != ["http://localhost:18787/oauth2/callback"]):
+        expected = "course-beta-login" if beta else "course-local-login"
+        redirect = f"https://{hostname}/oauth2/callback" if beta else "http://localhost:18787/oauth2/callback"
+        if (app["appId"] != client or app["displayName"] != expected or app["passwordCredentials"]
+                or app["web"]["redirectUris"] != [redirect]):
             raise SystemExit("Expected a fresh, separate local registration.")
         end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=180)
         created = call("graph.microsoft.com", base + "/addPassword", graph, "POST", {
-            "passwordCredential": {"displayName": "alpha-oidc", "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}})
+            "passwordCredential": {"displayName": "beta-oidc" if beta else "alpha-oidc", "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")}})
         db, credential = secrets.token_hex(32), created["secretText"]
         call(host, paths[1], access, "PUT", {"value": credential, "attributes": {"exp": int(end.timestamp())}})
         call(host, paths[0], access, "PUT", {"value": db})

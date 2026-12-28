@@ -7,20 +7,30 @@ cd "$(dirname "$0")/../.."
    $(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}') == https://127.0.0.1:6551 ]] ||
    { echo "Use the local course Make targets on the Mac." >&2; exit 1; }
 
-k() { kubectl -n local-course "$@"; }
+ns=local-course
+src=local/course
+action=${1:-}
+if [[ $action == beta-* ]]; then
+  ns=local-course-beta
+  src=local/course/beta
+  action=${action#beta-}
+  case "$action" in prepare|init|restore|up|check|backup) ;; *) exit 2 ;; esac
+fi
+render() { sed "s/local-course/$ns/g" "local/course/$1.yaml"; }
+k() { kubectl -n "$ns" "$@"; }
 argo() { kubectl -n argocd "$@"; }
 
 backup() {
   umask 077
   [[ -n ${BACKUP:-} && -d $BACKUP && $BACKUP == /* ]] || { echo 'Set BACKUP to a private absolute directory outside Git.' >&2; exit 1; }
   if git -C "$BACKUP" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 1; fi
-  target=$(mktemp "$BACKUP/course.dump.XXXXXXXX")
+  target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
   k exec deploy/postgres -- pg_dump -U postgres -d course -Fc >"$target"
   k exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null
   echo "Backup written to $target"
 }
 
-storage() { python3 -I local/course/storage.py "$1"; }
+storage() { python3 -I local/course/storage.py "$1" "$ns"; }
 
 wait_app() {
   local ref="application/$1" pin="$2"
@@ -31,11 +41,10 @@ wait_app() {
 }
 
 deploy() {
-  local component=$1 directory=$2 template=service-application name=local-course
+  local component=$1 directory=$2 template=service-application name="$ns"
   if [[ $component == course ]]; then template=application; else name="$name-$component"; fi
-  sed -e "s|REPO_URL|$repo|g" -e "s/REVISION/$revision/g" -e "s/IMAGE_TAG/$tag/g" \
-    -e "s/COMPONENT/$component/g" -e "s/DIRECTORY/$directory/g" \
-    "local/course/$template.yaml" | kubectl apply -f -
+  render "$template" | sed -e "s|local/course/|$src/|g" -e "s|REPO_URL|$repo|g" -e "s/REVISION/$revision/g" -e "s/IMAGE_TAG/$tag/g" \
+    -e "s/COMPONENT/$component/g" -e "s/DIRECTORY/$directory/g" | kubectl apply -f -
   argo annotate "application/$name" argocd.argoproj.io/refresh=hard --overwrite
   wait_app "$name" "$revision"
   k rollout status deployment/"$component" --timeout=180s
@@ -44,8 +53,8 @@ deploy() {
 check() {
   local pin app
   storage check
-  pin=$(argo get application local-course -o jsonpath='{.spec.source.targetRevision}')
-  for app in local-course-postgres local-course local-course-login; do
+  pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
+  for app in "$ns-postgres" "$ns" "$ns-login"; do
     [[ $(argo get application "$app" -o jsonpath='{.spec.source.targetRevision}') == "$pin" ]]
     wait_app "$app" "$pin"
   done
@@ -68,27 +77,27 @@ try:
 except Exception:
     raise SystemExit("Course database unavailable") from None
 print("Course ready with PostgreSQL and sign-in required. AI disabled.")'
-  argo get application local-course-postgres local-course local-course-login
+  argo get application "$ns-postgres" "$ns" "$ns-login"
 }
 
-case "${1:-}" in
+case "$action" in
   tunnel-*) exec local/course/tunnel/control.sh "$@" ;;
-  init|restore) python3 -I local/course/provision.py "$1" ;;
+  init|restore) python3 -I local/course/provision.py "$action" --namespace "$ns" ;;
   prepare)
-    namespace=$(kubectl get namespace local-course --ignore-not-found -o name)
+    namespace=$(kubectl get namespace "$ns" --ignore-not-found -o name)
     if [[ -n $namespace ]]; then
       k get pvc course-data -o name
-      kubectl apply -f local/course/foundation.yaml
+      render foundation | kubectl apply -f -
     else
       [[ ${FRESH:-} == yes ]] || { echo "Missing namespace. See the fresh install and recovery guide." >&2; exit 1; }
-      prior=$(kubectl get pv -o jsonpath='{.items[?(@.spec.claimRef.namespace=="local-course")].metadata.name}')
-      apps=$(argo get applications local-course local-course-login local-course-postgres --ignore-not-found -o name)
+      prior=$(kubectl get pv -o jsonpath='{.items[?(@.spec.claimRef.namespace=="'"$ns"'")].metadata.name}')
+      apps=$(argo get applications "$ns" "$ns-login" "$ns-postgres" --ignore-not-found -o name)
       [[ -z $prior && -z $apps ]] || { echo "Existing course resources. Stop and recover." >&2; exit 1; }
       if [[ -z $(kubectl get storageclass course-local-retain --ignore-not-found -o name) ]]; then
         kubectl create -f local/course/storage-class.yaml
       fi
-      kubectl create -f local/course/foundation.yaml
-      k create -f local/course/claim.yaml
+      render foundation | kubectl create -f -
+      render claim | k create -f -
     fi
     ;;
   build|up)
@@ -96,7 +105,7 @@ case "${1:-}" in
     tag=$(git -C "$APP" rev-parse --verify 'HEAD^{commit}')
     [[ $tag =~ ^[a-f0-9]{40}$ ]]
     image="local.invalid/daily-drill:$tag"
-    if [[ $1 == build ]]; then
+    if [[ $action == build ]]; then
       # Only committed build inputs. Never copy a developer's checkout or publish an image.
       git -C "$APP" archive "$tag" -- deploy/app/Dockerfile deploy/app/Dockerfile.dockerignore \
         src content-packs .claude/skills/vet-ai-use-case pyproject.toml uv.lock |
@@ -122,6 +131,10 @@ case "${1:-}" in
         echo "Found an existing disk without its database. Inspect it before proceeding." >&2
         exit 1
       fi
+    fi
+    if [[ $ns == local-course-beta ]]; then
+      k get secret beta-tls -o name
+      k get configmap beta-host -o name
     fi
     storage start
     deploy postgres postgres

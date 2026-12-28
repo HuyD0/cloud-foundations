@@ -197,6 +197,10 @@ The [isolated tunnel guide](tunnel/README.md) covers the CLI, the fourth course 
 application, optional Terraform adoption and recovery. The staged connector returns 404
 for every host. It has no path to alpha. Check it with `make course-tunnel-check`.
 
+The [protected beta guide](beta/README.md) covers the next step, including the separate
+login and vault, private HTTPS origin, network checks, backup and rollback. It leaves DNS
+and the hosted app alone.
+
 ## Plan for taking beta off Container Apps
 
 Keep Microsoft Entra for sign-in and Key Vault for credential recovery. The future request

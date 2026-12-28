@@ -14,6 +14,10 @@ A green connector means it can talk to Cloudflare. It says nothing about a websi
 sign-in or a database. When the Mac sleeps the connector goes offline. A standard
 named tunnel requires no continuously running cloud server. The Mac still uses power.
 
+This is the initial mode and the rollback target. After [connecting protected beta](../beta/README.md),
+one exact hostname matches the beta HTTPS gateway. All other names still return 404.
+The tunnel check then runs the beta verification automatically. DNS remains separate.
+
 ## Normal use
 
 In the shared checkout on the Mac with Docker Desktop running, use the following.

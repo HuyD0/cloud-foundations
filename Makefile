@@ -41,8 +41,10 @@ help:
 	@echo
 	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
 	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
+	@echo "make course-beta-verify                check beta TLS, sign-in, isolation and tunnel rules"
 	@echo "make course-tunnel-check              verify the isolated connector and its default 404"
 	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
+	@echo "make local-dashboard                   open Argo CD Core on loopback for 30 minutes"
 	@echo "make local-up                          create or update the Mac cluster at this published commit"
 	@echo "make local-follow                      opt in to tracking the shared repo's main branch"
 	@echo "make local-start / local-stop          resume or pause this Mac cluster"
@@ -58,11 +60,12 @@ help:
 
 COURSE_COMMANDS := course-init course-restore course-prepare course-build course-up course-check course-open course-backup
 COURSE_COMMANDS += course-tunnel-prepare course-tunnel-stage course-tunnel-up course-tunnel-check
+COURSE_COMMANDS += course-beta-prepare course-beta-init course-beta-restore course-beta-check course-beta-backup course-beta-up course-beta-connect course-beta-verify course-beta-tls
 .PHONY: $(COURSE_COMMANDS)
 $(COURSE_COMMANDS):
 	@local/cluster.sh $@
 
-LOCAL_COMMANDS := local-up local-follow local-start local-stop local-check local-status local-open
+LOCAL_COMMANDS := local-up local-follow local-start local-stop local-check local-status local-open local-dashboard
 .PHONY: $(LOCAL_COMMANDS)
 $(LOCAL_COMMANDS):
 	@local/cluster.sh $(@:local-%=%)
@@ -84,6 +87,7 @@ check/scripts:
 	tests/local-test.sh
 	$(UV) run -q --script tests/course-test.py
 	$(UV) run -q --script tests/course-tunnel-test.py
+	$(UV) run -q --script tests/course-beta-test.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(UV) run -q --script tests/alpha-test.py
