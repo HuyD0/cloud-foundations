@@ -64,6 +64,15 @@ and a new sign-in needs Microsoft. The regular local health button checks only t
   run `terraform init`, `terraform plan` and review the three resources. This optional root
   has local state and is excluded from bulk deployments. Only after approval apply the plan.
   It grants basic sign-in scopes to this client. Never reuse the live registration's secret.
+- Use [the optional dedicated alpha vault](vault/main.tf) to keep passwords away from
+  service identities that can read other vaults. Sign in to Azure as the intended owner.
+  In `vault/terraform.tfvars.json`, supply the subscription ID as `subscription`, a new
+  globally unique `vault` name and a `location`. Initialize and review this independent
+  Terraform root. After approval, it creates one resource group, a standard vault with
+  deletion protection and a Secrets Officer assignment for the signed-in owner.
+  Check inherited roles too. An administrator able to change roles remains trusted.
+  No secret values belong in these files. Protect both local state files and keep them
+  in separate private storage before changing machines.
 - Keep these four settings in an ignored, owner-readable `local/course/private.json` file.
   Use `directory` for the external directory ID, `flow` for the chosen sign-in flow ID,
   `owners` for the list of approved owner's directory object IDs and `vault` for the
