@@ -104,7 +104,8 @@ case "$action" in
   up|follow)
     choose_source
     if ! docker container inspect "$node" >/dev/null 2>&1; then create_node; fi ;;
-  course-up) choose_source ;;
+  course-up|course-tunnel-up) choose_source ;;
+  course-tunnel-prepare|course-tunnel-stage|course-tunnel-check) ;;
   course-init|course-restore|course-prepare|course-build|course-check|course-open|course-backup|start|stop|check|status|open) ;;
   *) fail "Use make help for local commands." ;;
 esac

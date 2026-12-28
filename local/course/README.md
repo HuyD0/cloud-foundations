@@ -191,6 +191,12 @@ login Deployment in the verified local context and reopen the connection. Avoid 
 the PostgreSQL major version in place. Take a backup and rehearse its migration separately.
 Rolling back YAML does not reverse SQL changes.
 
+## Stage the connection
+
+The [isolated tunnel guide](tunnel/README.md) covers the CLI, the fourth course Argo
+application, optional Terraform adoption and recovery. The staged connector returns 404
+for every host. It has no path to alpha. Check it with `make course-tunnel-check`.
+
 ## Plan for taking beta off Container Apps
 
 Keep Microsoft Entra for sign-in and Key Vault for credential recovery. The future request
@@ -198,7 +204,7 @@ path is browser → Cloudflare HTTPS → authenticated outbound tunnel → beta 
 beta app → beta PostgreSQL. The Mac is still a single point of failure. A connector on an
 unavailable host cannot serve requests. Azure does not automatically take them back.
 
-[The connector example](tunnel.example.yml) has no working hostname or credential. Its
+[The future host example](tunnel.example.yml) is separate from the staged Kubernetes rules. It has no working hostname or credential. Its
 dedicated port must have a protected beta proxy before a connector can use it. Do not
 point it at alpha. Check the rules offline from the repository root.
 
