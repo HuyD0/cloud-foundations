@@ -39,12 +39,23 @@ help:
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
+	@echo "make local-up                          create or update the Mac cluster at this published commit"
+	@echo "make local-follow                      opt in to tracking the shared repo's main branch"
+	@echo "make local-start / local-stop          resume or pause this Mac cluster"
+	@echo "make local-status / local-check        see the running revision or test the local page"
+	@echo "make local-open                        serve the page on this Mac at http://127.0.0.1:18080"
+	@echo
 	@echo "make bootstrap                         once: state storage and GitHub's settings"
 	@echo "make settings-save                     copy your ignored settings files to Azure"
 	@echo "make settings-restore                  get back the ones missing on this computer"
 	@echo
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
+
+LOCAL_COMMANDS := local-up local-follow local-start local-stop local-check local-status local-open
+.PHONY: $(LOCAL_COMMANDS)
+$(LOCAL_COMMANDS):
+	@local/cluster.sh $(@:local-%=%)
 
 # For tools/changed-folders.sh.
 folders:
@@ -60,6 +71,7 @@ check/scripts:
 	docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK) $$(git ls-files --cached --others --exclude-standard '*.sh')
 	tests/stack-test.sh
 	tests/make-test.sh
+	tests/local-test.sh
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(UV) run -q --script tests/alpha-test.py

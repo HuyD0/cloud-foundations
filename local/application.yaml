@@ -1,0 +1,45 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: local-smoke
+  namespace: argocd
+spec:
+  sourceRepos:
+    - REPO_URL
+  destinations:
+    - namespace: local-smoke
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: apps
+      kind: Deployment
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: local-smoke
+  namespace: argocd
+spec:
+  project: local-smoke
+  source:
+    repoURL: REPO_URL
+    targetRevision: REVISION
+    path: local/smoke
+  destination:
+    namespace: local-smoke
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true
+      allowEmpty: false
+    retry:
+      limit: 3
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 30s
