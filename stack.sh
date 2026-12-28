@@ -4,8 +4,8 @@
 #
 #   ./stack.sh bootstrap       once: state storage, the pipelines' identities, GitHub's settings
 #   ./stack.sh plan            what 'up' would change, without changing it
-#   ./stack.sh up              azure, foundry, databricks, then the optional gcp and ai-gateway
-#   ./stack.sh down            the same folders in reverse; bootstrap and the gateway's identity stay
+#   ./stack.sh up              azure, foundry, databricks, app-hosting, then the optional gcp and ai-gateway
+#   ./stack.sh down            the same folders in reverse; bootstrap, app-hosting and the gateway's identity stay
 #   ./stack.sh up gcp          one or more named folders only
 #   ./stack.sh settings save      copy your terraform.tfvars files to the state storage
 #   ./stack.sh settings restore   get back the ones missing on this computer
@@ -16,10 +16,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-FOLDERS="azure foundry databricks databricks-gateway ai-gateway-foundation gcp ai-gateway"
+FOLDERS="azure foundry databricks databricks-gateway app-hosting ai-gateway-foundation gcp ai-gateway"
 
-# Built once and kept: the model providers trust the identity in it. 'down' removes it only by name.
-KEPT="ai-gateway-foundation"
+# Built once and kept: the model providers trust the identity in one, and the apps' addresses come from the other.
+# 'down' removes them only by name.
+KEPT="ai-gateway-foundation app-hosting"
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -184,10 +185,10 @@ down() {
   local folder reversed="" later
   for folder in "$@"; do reversed="$folder $reversed"; done
   for folder in $reversed; do
-    if [ "$folder" = "$KEPT" ] && [ -z "$named" ]; then say "$folder: kept. To remove it: make destroy WHAT=$folder"; continue; fi
+    case " $KEPT " in *" $folder "*) if [ -z "$named" ]; then say "$folder: kept. To remove it: make destroy WHAT=$folder"; continue; fi ;; esac
     say "$folder"
     # gcp/ looks the kept identity up by name, and could not even be destroyed without it.
-    for later in $(built_on "$folder") $([ "$folder" != "$KEPT" ] || echo gcp); do
+    for later in $(built_on "$folder") $([ "$folder" != ai-gateway-foundation ] || echo gcp); do
       if built "$later"; then fail "$later is built on $folder. Destroy it first: make destroy WHAT=$later"; fi
     done
     if ! built "$folder"; then echo "Nothing to destroy."; continue; fi

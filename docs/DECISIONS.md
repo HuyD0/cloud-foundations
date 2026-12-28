@@ -19,6 +19,8 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | Apps reach Foundry through the Databricks gateway | One place for permissions, limits and usage. The gateway signs in with a managed identity | [Service credential for Foundry](https://learn.microsoft.com/azure/databricks/ai-gateway/create-model-provider-services#authenticate-azure-openai-or-microsoft-foundry-with-a-service-credential) |
 | Apps may call model services, not provider services | A provider service has no limits of its own and offers every model on its list. A model service is one model with a limit | [Model services](https://learn.microsoft.com/azure/databricks/ai-gateway/model-services) |
 | Model services are named after a family, not a version | Upgrading the model then needs no change in any app | |
+| Web apps share one environment, kept in a folder of its own | It costs nothing by itself and gives them one place for logs. The apps' sign-ins name their web addresses, which come from it, so it must stay. Each app's container, sign-in and data stay in the app's repo | [`app-hosting/README.md`](../app-hosting/README.md) |
+| That environment is the standard kind, not express | Express has no built-in sign-in. The price is a slower wake-up | [Express](https://learn.microsoft.com/azure/container-apps/express-overview) |
 | One warehouse per permission list | Terraform replaces a warehouse's whole list of permissions. Two owners of one list would keep undoing each other, so Daily Drill has its own | [`databricks_permissions`](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions) |
 | No provider key is stored | Foundry takes a managed identity, Databricks hosts Claude itself, and the personal AI gateway signs in to the labs with its Entra token | [`databricks-gateway/README.md`](../databricks-gateway/README.md) |
 | Pull requests never sign in to a cloud | The repo is public, and a plan runs whatever code the pull request contains. The price is that the real plan is seen after merging, not before | [GitHub: OIDC](https://docs.github.com/actions/concepts/security/openid-connect) |
@@ -49,13 +51,14 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 
 ## Not proven yet
 
-Every folder has been built once, and the `ai-gateway` workflow has put a build live. These were checked against documentation and provider source only:
+Every folder but `app-hosting/` has been built once, and the `ai-gateway` workflow has put a build live. These were checked against documentation and provider source only:
 
 - Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
 - The `gateway` and `infrastructure` workflows making a change. On 27 December 2026 both signed in and found nothing to
   do. Their rights to create things come from the documentation, so the first real change may show one missing.
+- `app-hosting/`, and an app with its own sign-in running in it.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.
