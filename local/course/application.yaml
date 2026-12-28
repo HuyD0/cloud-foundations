@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: local-course, namespace: argocd}
+spec:
+  sourceRepos: [REPO_URL]
+  destinations:
+    - {namespace: local-course, server: https://kubernetes.default.svc}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: "", kind: Service}
+    - {group: apps, kind: Deployment}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: local-course, namespace: argocd}
+spec:
+  project: local-course
+  source:
+    repoURL: REPO_URL
+    targetRevision: REVISION
+    path: local/course/workload
+    kustomize:
+      images:
+        - local.invalid/course=local.invalid/daily-drill:IMAGE_TAG
+  destination: {namespace: local-course, server: https://kubernetes.default.svc}
+  syncPolicy:
+    automated: {selfHeal: true, prune: true, allowEmpty: false}
+    retry: {limit: 3}

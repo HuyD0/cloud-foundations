@@ -104,7 +104,8 @@ case "$action" in
   up|follow)
     choose_source
     if ! docker container inspect "$node" >/dev/null 2>&1; then create_node; fi ;;
-  start|stop|check|status|open) ;;
+  course-up) choose_source ;;
+  course-init|course-restore|course-prepare|course-build|course-check|course-open|course-backup|start|stop|check|status|open) ;;
   *) fail "Use make help for local commands." ;;
 esac
 check_node
@@ -118,6 +119,7 @@ case "$action" in
 esac
 connect
 case "$action" in
+  course-*) local/course/control.sh "${action#course-}" "${repo:-}" "${revision:-}" ;;
   up|follow) install; check ;;
   start|check) check ;;
   status)

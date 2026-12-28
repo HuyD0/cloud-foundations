@@ -43,7 +43,7 @@ refuse() {
   if local/cluster.sh "$1" > "$tmp/log" 2>&1; then echo "Unexpected success: $1"; exit 1; fi
   grep -Fq "$2" "$tmp/log" || { cat "$tmp/log"; exit 1; }
 }
-for command in up follow start stop open; do
+for command in up follow start stop open course-prepare course-init course-restore course-build course-up course-check course-backup course-open; do
   GITHUB_ACTIONS=true refuse "$command" 'Actions may only check'
 done
 DOCKER_HOST=tcp://remote refuse check 'local desktop-linux'
