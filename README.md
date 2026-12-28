@@ -96,6 +96,8 @@ the cause and run the same command again.
 
 ## Deploying from GitHub
 
+[Disposable runners on a Mac](runners/README.md) handle selected private Linux checks in a fresh Apple container per job. Public pull requests still run on GitHub.
+
 After `bootstrap`, GitHub Actions deploys the Azure and Databricks folders and the personal AI gateway's code. The
 same `make` commands still work from your own machine. No passwords or keys are stored: Azure and Databricks trust
 GitHub's own token, only for this repo, and only after you approve the job.

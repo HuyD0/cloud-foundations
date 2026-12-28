@@ -1,0 +1,105 @@
+"""Runner routing and crash cleanup. No Mac services, GitHub or credentials required."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runners"))
+import runner
+
+REPO = "owner/private"
+TARGET = REPO + ":tests.yml:smoke"
+LABELS = ["self-hosted", "apple-vm", "apple-job-123-2"]
+RUN = {
+    "status": "in_progress", "event": "pull_request", "path": ".github/workflows/tests.yml",
+    "repository": {"private": True, "full_name": REPO}, "head_repository": {"full_name": REPO},
+    "actor": {"login": "owner"}, "triggering_actor": {"login": "owner"}, "id": 123, "run_attempt": 2,
+}
+JOB = {"name": "smoke", "labels": LABELS, "status": "queued"}
+
+
+class Routing(unittest.TestCase):
+    def test_exact_job_and_attempt_only(self):
+        for edits in ({}, {"status": "in_progress"}, {"name": "deploy"},
+                      {"labels": ["self-hosted", "macOS"]}, {"labels": LABELS[:-1] + ["apple-job-123-1"]}):
+            with patch.object(runner, "api", side_effect=[
+                {"workflow_runs": [RUN]}, {"jobs": [dict(JOB, **edits)]}
+            ]):
+                self.assertEqual(runner.waiting(TARGET), None if edits else (REPO, LABELS))
+
+    def test_reject_other_repositories_events_and_actors(self):
+        for edits in ({"repository": dict(RUN["repository"], private=False)},
+                      {"head_repository": {"full_name": "some/fork"}}, {"head_repository": None},
+                      {"actor": {"login": "other"}}, {"triggering_actor": {"login": "other"}},
+                      {"event": "pull_request_target"}, {"path": ".github/workflows/other.yml"},
+                      {"status": "completed"}):
+            with patch.object(runner, "api", return_value={"workflow_runs": [dict(RUN, **edits)]}) as api:
+                self.assertIsNone(runner.waiting(TARGET))
+                self.assertEqual(api.call_count, 1)
+
+    def test_private_checked_again_before_registration(self):
+        for data in ({"private": False}, {"private": True, "full_name": "other/private"}):
+            with patch.object(runner, "api", return_value=data) as api:
+                with self.assertRaises(RuntimeError):
+                    runner.serve(REPO, LABELS)
+                self.assertEqual(api.call_count, 1)
+
+    def test_guest_receives_only_stdin_and_no_host_mounts(self):
+        with patch.dict("os.environ", {"GH_TOKEN": "host-only"}), patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 0
+            runner.guest("example", "single-use")
+            command = run.call_args.args[0]
+            self.assertIn("--rm", command)
+            for option in ("-v", "--volume", "--mount", "--ssh", "-p", "--publish", "--publish-socket",
+                           "--virtualization", "--env", "-e", "single-use"):
+                self.assertNotIn(option, command)
+            self.assertEqual(run.call_args.kwargs["input"], "single-use\n")
+            self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        self.lease = self.state / "active.json"
+        (self.state / "image-id").write_text("approved")
+        for key, value in (("STATE", self.state), ("LEASE", self.lease)):
+            setting = patch.object(runner, key, value)
+            setting.start()
+            self.addCleanup(setting.stop)
+
+    def test_low_disk_refuses_to_register(self):
+        with patch.object(runner, "private"), patch.object(runner.shutil, "disk_usage") as disk:
+            disk.return_value.free = runner.MIN_FREE - 1
+            with self.assertRaisesRegex(RuntimeError, "GiB"):
+                runner.serve(REPO, LABELS)
+            self.assertFalse(self.lease.exists())
+
+    def test_guest_timeout_removes_only_our_vm_and_registration(self):
+        name = "apple-ci-" + "a" * 16
+        other = {"id": 1, "name": "existing-mac"}
+        mine = {"id": 2, "name": name}
+        with (patch.object(runner, "private"), patch.object(runner, "engine"),
+              patch.object(runner, "image_id", return_value="approved"),
+              patch.object(runner.secrets, "token_hex", return_value="a"*16),
+              patch.object(runner, "guest", side_effect=subprocess.TimeoutExpired("guest", 1)),
+              patch.object(runner, "containers", return_value=["existing", name]),
+              patch.object(subprocess, "run") as run,
+              patch.object(runner, "api", side_effect=[
+                  {"runner": mine, "encoded_jit_config": "one-time"},
+                  {"runners": [other, mine]}, None]) as api):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.serve(REPO, LABELS)
+            self.assertEqual(run.call_args.args[0], ["container", "delete", "--force", name])
+            api.assert_called_with("repos/owner/private/actions/runners/2", "DELETE")
+            self.assertFalse(self.lease.exists())
+            self.assertNotIn("one-time", (self.state / "history").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
