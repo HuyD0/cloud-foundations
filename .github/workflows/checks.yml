@@ -10,9 +10,15 @@ on:
 permissions:
   contents: read
 
+# Keep only the latest pull request revision. Main runs have independent groups.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # A merge to main checks every folder, in case picking them ever misses one.
   changes:
+    timeout-minutes: 5
     runs-on: ubuntu-24.04
     outputs:
       folders: ${{ steps.pick.outputs.folders }}
@@ -29,6 +35,7 @@ jobs:
           echo "folders=$folders" | tee -a "$GITHUB_OUTPUT"
 
   check:
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.folders != '[]'
     runs-on: ubuntu-24.04
@@ -54,6 +61,7 @@ jobs:
 
   # Quick, and they guard the commands everything else uses, so they always run.
   scripts:
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,6 +71,7 @@ jobs:
 
   # The one result main waits for (bootstrap/github.tf), so a new folder needs no change there.
   all-checks:
+    timeout-minutes: 5
     if: always()
     needs: [changes, check, scripts]
     runs-on: ubuntu-24.04

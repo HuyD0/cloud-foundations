@@ -22,7 +22,8 @@ LANE, PLAY, DRILL = alpha.APPS
 
 
 def pull(number=1, commit="a" * 40, fork=False):
-    return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN"}
+    return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN",
+            "author": {"login": "o"}, "labels": [{"name": "alpha"}]}
 
 
 def key_file(home, text='# mine\nexport X_ASC_KEY_ID=a\nX_ASC_ISSUER_ID="b-1"\nexport X_ASC_KEY_PATH=k.p8\n'):
@@ -49,22 +50,59 @@ class Base(unittest.TestCase):
 
 
 class Choosing(unittest.TestCase):
+    @staticmethod
+    def choose(pulls, tried, again=False):
+        return alpha.choose(pulls, tried, "o/lane", again)
+
+    def test_no_bot_or_other_author_or_closed_pr(self):
+        for edits in ({"author": {"login": "bot"}}, {"author": {"is_bot": True, "login": "o"}},
+                      {"author": None}, {"state": "CLOSED"}):
+            self.assertIsNone(self.choose([pull() | edits], {})[0])
+
+    def test_recheck_stops_withdrawn_or_changed_approval(self):
+        for edits in ({"labels": []}, {"headRefOid": "b" * 40}, {"number": 4},
+                      {"state": "CLOSED"}, {"author": {"login": "other"}}):
+            with mock.patch.object(alpha, "out", side_effect=[
+                    "a"*40, "b"*40, "", "", "", json.dumps([pull() | edits])]):
+                with self.assertRaises(alpha.Later):
+                    alpha.recheck(LANE, "o/lane", pull(), Path("."))
+
+    def test_current_approval_checks_script_and_worktree(self):
+        with mock.patch.object(alpha, "out", side_effect=[
+                "a"*40, "b"*40, "", "", "", json.dumps([pull()])]) as command:
+            alpha.recheck(LANE, "o/lane", pull(), Path("."))
+            self.assertIn(LANE.script, command.call_args_list[-3].args)
+            self.assertIn("HEAD", command.call_args_list[-2].args)
+            self.assertIn("--label", command.call_args.args)
+
+    def test_low_space_and_another_build_defer_alpha(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(Path, "home", return_value=Path(home)), \
+                mock.patch.object(alpha.shutil, "disk_usage") as disk:
+            disk.return_value.free = 1
+            with self.assertRaises(alpha.Later), alpha.heavy_slot():
+                self.fail("no space")
+            disk.return_value.free = 30 * 1024**3
+            with alpha.heavy_slot(), self.assertRaises(alpha.Later), alpha.heavy_slot():
+                self.fail("busy")
+            with alpha.heavy_slot():
+                pass
+
     def test_the_one_with_the_label(self):
-        self.assertEqual(alpha.choose([pull(7)], {})[0]["number"], 7)
+        self.assertEqual(self.choose([pull(7)], {})[0]["number"], 7)
 
     def test_a_branch_from_another_copy_is_never_built(self):
-        self.assertIsNone(alpha.choose([pull(fork=True)], {}, again=True)[0])
+        self.assertIsNone(self.choose([pull(fork=True)], {}, again=True)[0])
 
     def test_two_labels_build_nothing(self):
-        found, why = alpha.choose([pull(1), pull(2)], {})
+        found, why = self.choose([pull(1), pull(2)], {})
         self.assertIsNone(found)
         self.assertIn("1, 2", why)
 
     def test_a_commit_is_tried_once_unless_asked(self):
         tried = {"a" * 40: "failed."}
-        self.assertIsNone(alpha.choose([pull()], tried)[0])
-        self.assertIsNotNone(alpha.choose([pull()], tried, again=True)[0])
-        self.assertIsNotNone(alpha.choose([pull(commit="b" * 40)], tried)[0])
+        self.assertIsNone(self.choose([pull()], tried)[0])
+        self.assertIsNotNone(self.choose([pull()], tried, again=True)[0])
+        self.assertIsNotNone(self.choose([pull(commit="b" * 40)], tried)[0])
 
 
 class Looking(Base):
@@ -72,6 +110,7 @@ class Looking(Base):
         super().setUp()
         self.pulls = {("o/lane", "alpha"): [pull()], ("o/lane", "alpha-play"): [], ("o/drill", "alpha"): []}
         self.locked = False
+        self.put(heavy_slot=contextlib.nullcontext)
         self.put(out=self.out, locked=lambda: self.locked, check_out=mock.Mock(), comment=mock.Mock(),
                  build=mock.Mock(return_value="build 5"))  # fmt: skip
         apps = {LANE.name: ["o/lane", "/x"], PLAY.name: ["o/lane", "/x"], DRILL.name: ["o/drill", "/y"]}
@@ -175,7 +214,7 @@ class Building(Base):
         (alpha.folder(app)).mkdir()
         (alpha.folder(app) / "build.txt").write_text("Uploaded build 20261227.5 from abc. App Store")
         self.put(step=mock.Mock(side_effect=steps), locked=mock.Mock(side_effect=locked), tidy=mock.Mock())
-        return alpha.build(app, self.home, upload=True, key=key or {})
+        return alpha.build(app, self.home, upload=True, key=key or {}, before_sign=mock.Mock())
 
     def test_every_upload_is_an_alpha(self):
         for app in alpha.APPS:

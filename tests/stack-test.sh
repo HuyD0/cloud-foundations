@@ -128,3 +128,21 @@ if [ "$(grep -c '^::add-mask::' "$work/out")" != 1 ] || ! grep -q '^::add-mask::
 unset SETTINGS
 SIGNED_OUT=yes check "settings stops when the storage cannot be opened" "exit" settings restore
 check "settings needs to know which way" "exit" settings
+
+# Only hashes cross the approval boundary. Existing local deploy behavior is tested above.
+export GITHUB_OUTPUT="$work/review"
+GITHUB_ACTIONS=true check "GitHub records the reviewed plan" "plan azure" plan azure
+approved="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT")"
+[[ "$approved" =~ ^azure=[a-f0-9]{64},$ ]] || { echo "FAIL bad plan receipt"; exit 1; }
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" check "unchanged plan can proceed" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" ACTION=update check "different action needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" OUTPUTS='{"x":{"actions":["create"],"after":"private-value"}}' check "changed output needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="" check "missing plan never applies" "exit" deploy azure
+GITHUB_ACTIONS=true EMPTY=azure check "unplanned dependent is blocked" "exit" plan databricks
+GITHUB_ACTIONS=true ACTION=delete check "review shows removals" "plan azure" plan azure
+removal="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true ACTION=delete APPROVED_PLAN="$removal" check "approval alone never permits removal" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true ACTION=delete ALLOW_DELETE=yes APPROVED_PLAN="$removal" check "explicitly approved removal" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true check "review related folders" "plan azure,plan databricks" plan azure databricks
+related="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true APPROVED_PLAN="$related" check "replan dependent only" "plan azure,plan databricks,apply azure,plan databricks,apply databricks" deploy azure databricks
