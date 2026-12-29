@@ -13,13 +13,14 @@ permissions:
 
 # One at a time, and one that has begun is never cut off halfway. A run that waits for you holds back the next.
 concurrency:
-  group: ai-gateway-${{ github.ref }}
+  group: foundations-deploy
   cancel-in-progress: false
   queue: max # otherwise a new run would drop the one that was waiting
 
 jobs:
   # Before you are asked, and apart from the sign-in: the tests bring packages that need no rights.
   check:
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

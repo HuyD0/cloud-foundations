@@ -113,7 +113,7 @@ GitHub's own token, only for this repo, and only after you approve the job.
 
 1. Open a pull request. `main` accepts only pull requests whose checks passed.
 2. Merge it.
-3. Approve the job that starts. `infrastructure` asks twice: before it may look, and again when its page lists what
+3. Approve the job that starts. Both Terraform workflows ask twice: before it may look, and again when its page lists what
    would change. With nothing to change it does not ask the second time.
 
 This repo is public, so its logs are too: they show the names of things that change, not their IDs or values. An error from Azure or
@@ -123,6 +123,11 @@ Actions tab with **Allow deleting and replacing things** ticked. Removing a whol
 
 **Changed a `terraform.tfvars` file?** Git does not see it. Run `make settings-save`, then start `infrastructure` by
 hand. GitHub always uses the saved copy, so an unsaved change would be undone by the next run.
+
+The two Terraform workflows and the gateway app share one deployment queue. Terraform
+approval records a fingerprint of planned changes. A changed or incomplete plan stops the deployment. Apply a prerequisite
+separately if Terraform cannot plan its dependent folder yet. If a later folder changes
+after a prerequisite is applied, review a fresh plan for the remaining work.
 
 **A run that waits for you holds back the next one.** Reject it if you no longer want it.
 

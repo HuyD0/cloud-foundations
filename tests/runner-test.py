@@ -31,6 +31,12 @@ class Routing(unittest.TestCase):
             ]):
                 self.assertEqual(runner.waiting(REPO, runner.routes([TARGET])[REPO]), None if edits else (REPO, LABELS))
 
+    def test_older_visible_job_has_first_turn_in_a_project(self):
+        with patch.object(runner, "api", side_effect=[
+                {"workflow_runs": [dict(RUN, id=124), RUN]}, {"jobs": [JOB]}]) as api:
+            self.assertEqual(runner.waiting(REPO, runner.routes([TARGET])[REPO]), (REPO, LABELS))
+            self.assertIn("/runs/123/", api.call_args.args[0])
+
     def test_reject_other_repositories_events_and_actors(self):
         for edits in ({"repository": dict(RUN["repository"], private=False)},
                       {"head_repository": {"full_name": "some/fork"}}, {"head_repository": None},
@@ -97,6 +103,31 @@ class Lifecycle(unittest.TestCase):
             setting = patch.object(runner, key, value)
             setting.start()
             self.addCleanup(setting.stop)
+
+    def test_fair_turns_persist_through_restarts_and_failed_launch(self):
+        targets = [f"owner/{i}:tests.yml:smoke" for i in range(8)]
+        def waiting(repo, _workflows):
+            if repo == "owner/2":
+                raise RuntimeError("offline")
+            if repo != "owner/3":
+                return repo, LABELS
+        with patch.object(runner, "waiting", side_effect=waiting), patch.object(runner, "serve") as serve:
+            serve.side_effect = RuntimeError("failed startup")
+            with self.assertRaisesRegex(RuntimeError, "startup"):
+                runner.dispatch(targets)
+            serve.side_effect = None
+            for _ in range(11):
+                runner.dispatch(targets)
+            self.assertEqual([c.args[0] for c in serve.call_args_list],
+                             [f"owner/{i}" for i in (0, 1, 4, 5, 6, 7)] * 2)
+            runner.dispatch(targets[:1])
+            self.assertEqual(serve.call_args.args[0], "owner/0")
+
+    def test_no_waiting_job_does_not_move_cursor(self):
+        with patch.object(runner, "waiting", return_value=None), patch.object(runner, "serve") as serve:
+            runner.dispatch([TARGET])
+            serve.assert_not_called()
+            self.assertFalse((self.state / "last-project").exists())
 
     def test_low_disk_refuses_to_register(self):
         with patch.object(runner, "private"), patch.object(runner.shutil, "disk_usage") as disk:

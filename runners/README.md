@@ -6,7 +6,10 @@ one job. Then the Mac removes it. The runner image stays cached on disk.
 
 This runs while you are logged in and the Mac is awake. It uses local memory, disk,
 internet and electricity. [Self-hosted compute is free](https://docs.github.com/en/billing/concepts/product-billing/github-actions#how-use-of-github-actions-is-measured).
-The controller checks GitHub once a minute while idle. It runs one job at a time.
+The controller checks GitHub once a minute while idle. It runs one job at a time. After selecting a job it remembers the project in
+`last-project` and starts the next search after that project, wrapping around the list.
+An empty queue or unavailable project does not take a turn. A failed startup does.
+No active job is interrupted. The separate native Mac runners can work at the same time.
 The controller itself never deploys. A manual release workflow may publish packages,
 change cloud resources or incur costs. Review its target and cost before starting it.
 

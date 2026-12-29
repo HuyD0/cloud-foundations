@@ -125,9 +125,16 @@ preview() {
   local folder="$1" file="$2"
   tf "$folder" plan -input=false -no-color -out="$file" >/dev/null || return 1
   tf "$folder" show -json "$file" | python3 -c '
-import json, os, sys
+import hashlib, json, os, sys
 signs = {"create": "+", "update": "~", "delete": "-"}
 plan = json.load(sys.stdin)
+# Bind the approval to the actual actions and values. Keep secrets and raw plans off GitHub.
+if plan.get("errored") or plan.get("complete") is False:
+    sys.exit("Incomplete plan. Resolve deferred changes before deployment.")
+review = {k: plan.get(k) for k in ("resource_changes", "resource_drift", "output_changes",
+                                    "variables", "action_invocations", "deferred_changes")}
+with open(sys.argv[1] + ".digest", "w") as receipt:
+    receipt.write(hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest())
 changes = [(c["change"]["actions"], c["address"]) for c in plan.get("resource_changes", [])]
 deletes = any("delete" in actions for actions, _ in changes)
 # What a folder records for the others counts too, even when nothing it built changes.
@@ -161,7 +168,8 @@ plan() {
     done
     say "$folder"
     connect "$folder"
-    if ! ALLOW_DELETE=yes preview "$folder" "$plans/$folder"; then
+    if ! ALLOW_DELETE="${review_delete:-yes}" preview "$folder" "$plans/$folder"; then
+      rm -f "$plans/$folder.digest"
       other="$(waits_for "$folder")"
       [ -n "$other" ] || exit 1
       say "$folder: cannot be planned until the changes to $other are made"
@@ -169,13 +177,40 @@ plan() {
   done
 }
 
+# Dry plans can lack a downstream folder until its parent has been applied.
+# No review is valid for that folder yet. Run the parent separately in that case.
+manifest() {
+  local folder hash=""
+  for folder in "$@"; do
+    if ! wanted "$folder"; then continue; fi
+    [ -s "$plans/$folder.digest" ] || fail "$folder has no complete plan. Deploy its prerequisite separately."
+    hash="$hash$folder=$(cat "$plans/$folder.digest"),"
+  done
+  printf '%s' "$hash"
+}
+
 deploy() {
-  local folder
+  local folder actual expected review_delete
+  if on_github; then
+    expected="${APPROVED_PLAN:?Missing approved changes. Start a fresh plan.}"
+    # Compare all folders before the first write. Recheck each one after earlier
+    # stacks change their outputs. Apply the exact binary plan we compared.
+    review_delete="${ALLOW_DELETE:-no}"
+    plan "$@"
+    actual="$(manifest "$@")"
+    [ "$actual" = "$expected" ] || fail "Plan changed since approval. Review a new plan."
+  fi
   for folder in "$@"; do
     if ! wanted "$folder"; then say "$folder: skipped, no $folder/terraform.tfvars"; continue; fi
-    say "$folder"
-    connect "$folder"
-    preview "$folder" "$plans/$folder"
+    if ! on_github || [ -n "$(waits_for "$folder")" ]; then
+      say "$folder"
+      connect "$folder"
+      preview "$folder" "$plans/$folder"
+    fi
+    if on_github; then
+      actual="$(manifest "$@")"
+      [ "$actual" = "$expected" ] || fail "Dependent changes differ from approval. Stop and review again."
+    fi
     # Leave out IDs and outputs, for the same reason.
     tf "$folder" apply -input=false -no-color "$plans/$folder" | sed -e 's/ \[id=.*//' -e '/^Outputs:/,$d'
   done
@@ -266,7 +301,13 @@ done
 # shellcheck disable=SC2086 # split into folder names on purpose
 case "$command" in
   bootstrap) check_sign_in; bootstrap ;;
-  plan)      check_sign_in; plan $chosen ;;
+  plan)
+    check_sign_in
+    plan $chosen
+    if on_github; then
+      approved="$(manifest $chosen)"
+      echo "approved=$approved" >> "$GITHUB_OUTPUT"
+    fi ;;
   up)        check_sign_in; up $chosen ;;
   deploy)    check_sign_in; deploy $chosen ;;
   down)      check_sign_in; down $chosen ;;

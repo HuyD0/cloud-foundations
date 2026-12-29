@@ -85,8 +85,10 @@ def routes(targets):
 def waiting(repo, workflows):
     """Fetch active runs per repository, independent of its number of workflows."""
     path = f"repos/{repo}/actions"
+    # Prefer the oldest visible run in each page. Distinct commits can belong to different PRs.
     runs = (run for status in ("queued", "in_progress")
-            for run in api(f"{path}/runs?status={status}&per_page=50")["workflow_runs"])
+            for run in sorted(api(f"{path}/runs?status={status}&per_page=50")["workflow_runs"],
+                              key=lambda item: int(item["id"])))
     for run in runs:
         workflow = (run.get("path") or "").split("/")[-1]
         if workflow not in workflows or not eligible(run, repo, workflow):
@@ -117,6 +119,33 @@ def waiting(repo, workflows):
                         continue
                 return repo, labels
     return None
+
+
+def dispatch(targets):
+    """Called under the controller lock. Advance before startup, even if the VM fails."""
+    projects = routes(targets)
+    order = list(projects)
+    cursor = STATE / "last-project"
+    try:
+        start = order.index(cursor.read_text().strip()) + 1
+    except (FileNotFoundError, ValueError):
+        start = 0
+    problems = []
+    for repo in order[start:] + order[:start]:
+        try:
+            pending = waiting(repo, projects[repo])
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            log(f"Could not read the queue for {repo}. Retrying next poll.")
+            problems.append(str(error))
+            continue
+        if pending:
+            temp = cursor.with_suffix(".new")
+            temp.write_text(repo + "\n")
+            temp.replace(cursor)
+            serve(*pending)
+            return
+    if problems:
+        raise RuntimeError(problems[0])
 
 
 def engine():
@@ -244,18 +273,7 @@ def main():
             return guest("apple-test-" + secrets.token_hex(8), "")
         if not args.targets:
             parser.error("Provide at least one private repository target")
-        problems = []
-        for repo, workflows in routes(args.targets).items():
-            try:
-                pending = waiting(repo, workflows)
-            except (RuntimeError, subprocess.TimeoutExpired) as error:
-                problems.append(str(error))
-                continue
-            if pending:
-                serve(*pending)
-                return
-        if problems:
-            raise RuntimeError(problems[0])
+        dispatch(args.targets)
 
 
 if __name__ == "__main__":
