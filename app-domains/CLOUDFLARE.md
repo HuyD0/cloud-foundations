@@ -64,6 +64,25 @@ For a web app you want to open in a browser, use a separate hostname. Keep the s
 
 For an existing native app, first check how it proves identity. Tailscale Serve can pass the signed-in user's identity to a service. Cloudflare Access uses a different sign-in mechanism. A DNS change cannot translate those credentials. Verify every client before retiring the old connection. Never embed a shared service secret in a distributed app.
 
+## Receive mail at a domain and sign in to a personal Microsoft account
+
+Suppose you want to sign in as `person@example.com` and keep an existing inbox. [Cloudflare Email Routing](https://developers.cloudflare.com/email-service/get-started/route-emails/) delivers incoming mail to that inbox. [Microsoft account aliases](https://support.microsoft.com/en-us/accounts-billing/manage/change-the-email-address-or-phone-number-for-your-microsoft-account) let you use another address to sign in to the same personal account. You keep its password, passkeys and permissions. The address shown in some apps may still be your primary username.
+
+These steps are optional. Basic forwarding and the personal alias have no extra monthly fee. Renew the domain as usual. Forwarding alone gives you no new mailbox or outbound mail service. Your website, tunnel and Entra tenant can stay as they are. Keep these account settings in their dashboards and personal addresses, verification links and recovery details out of Git and Terraform state.
+
+1. **Check for existing mail.** Look up the domain's MX records and any TXT record starting with `v=spf1`. If mail already goes to another provider, plan the migration first. Replacing MX records can interrupt mail for everyone at the domain.
+2. **Verify the inbox.** In Cloudflare, open **Email Service → Email Routing → Destination addresses**. Add the inbox you already control and follow the verification link there.
+3. **Enable routing.** Select **Onboard Domain** and review the proposed mail records. MX tells senders where to deliver messages. SPF and DKIM help the receiving mail system check forwarded mail. Let Cloudflare manage those records. Keep the website CNAME and Azure ownership TXT records in place.
+4. **Forward one address.** Create an exact rule for `person@example.com` with **Send to an email** and the verified destination. Leave catch-all disabled. Check that the domain shows **Enabled** and the rule shows **Active**.
+5. **Add a username.** Sign in to [Manage how you sign in](https://account.live.com/names/manage) with the existing personal account. Choose **Add email** and the option to use an existing address. Enter the new address and verify it in the original inbox. Keep the original username primary. In **Sign-in preferences**, check that both usernames are enabled.
+6. **Test end to end.** Match the verification message to a **Forwarded** entry in Cloudflare's activity log and confirm receipt. Sign in from a private window with the new address. Check the expected account and subscription before closing your existing session. If prompted, choose **Personal account**.
+
+**Account security.** [Two-step verification](https://support.microsoft.com/en-gb/accounts-billing/security/how-to-use-two-step-verification-with-your-microsoft-account) applies to the account across its usernames. Keep a passkey or authenticator available. An address that forwards to the same inbox gives you no independent way back in if you lose access to that inbox.
+
+For troubleshooting, check the public records with `dig +short MX example.com` and `dig +short TXT example.com`. Use your own domain. Then check Cloudflare's activity log and the destination's junk folder. Send any additional test from a different inbox to avoid loop filtering.
+
+**Before disabling forwarding or letting the domain expire**, test a separate sign-in and recovery method. Remove the custom address from every account that uses it for sign-in or recovery while you still control it. Keep the original Microsoft address. Only then retire the forwarding rule. A future domain owner could receive mail sent to the old address.
+
 ## Further reading
 
 [Cloudflare Registrar and DNSSEC](https://developers.cloudflare.com/registrar/get-started/enable-dnssec/) · [Proxy status](https://developers.cloudflare.com/dns/proxy-status/) · [Certificate alerts](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/certificate-transparency-monitoring/) · [Minimum TLS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/minimum-tls/) · [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) · [Protect a web application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
