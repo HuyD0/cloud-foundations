@@ -264,3 +264,6 @@ The [migration and recovery guide](local/gateway/README.md) covers private insta
 PostgreSQL tracing, credit-aware model selection and rollback. The separate
 [identity root](gateway-identity/README.md) is never run by bulk lifecycle commands. No hostname or
 trust is enabled by merging the code alone.
+
+To check Gemini or OpenAI from a signed-in computer while keeping the phone models unchanged,
+start with the [offline tester check](local/gateway/README.md#check-one-provider-from-a-computer).

@@ -181,6 +181,10 @@ def ready(folder, wait=60):
 def activate(which):
     target = release(which)
     old = release() if (ROOT / "current").exists() else None
+    config = ROOT / "tester-models.json"
+    if config.exists() or config.is_symlink():
+        # A typo or an incompatible release must not take down a working host.
+        run(*command(target, "check-tester"), env=clean())
     # Stop ingress while changing releases. Reconnecting is always explicit.
     stop("connector")
     stop("serve")
@@ -255,6 +259,11 @@ def connector(action):
 
 def main(action):
     os.umask(0o077)
+    if action == "tester-send":
+        # Use the installed client. Never hold the maintenance lock at a prompt.
+        private(ROOT, True)
+        subprocess.run(command(release(), "tester-send"), env=clean(), check=True)
+        return
     ROOT.mkdir(mode=0o700, exist_ok=True)
     private(ROOT, True)
     for name in ("certificates", "releases", "backups"):
@@ -264,6 +273,9 @@ def main(action):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if action == "stage":
             stage(REPO, ROOT)
+        elif action == "tester-check":
+            reply = run(*command(release("staged"), "check-tester"), env=clean())
+            print(reply.decode().strip())
         elif action == "prepare":
             provision.prepare(ROOT, REPO, os.environ["GATEWAY_HOST"])
         elif action == "renew":

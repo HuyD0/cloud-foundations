@@ -8,7 +8,8 @@ which gets a token addressed to an app registration made only for this
 The token is accepted when Microsoft signed it for our tenant and for that
 registration, it has not run out, the Azure CLI asked for it on behalf of a
 signed-in person (the scope), and that person was given the role. Whoever
-passes may use one app's models, and has a daily limit of their own.
+passes may use one app's models and any explicitly enabled provider checks.
+They share a separate tester daily limit.
 
 With GATEWAY_TESTER unset none of this is reachable.
 

@@ -9,10 +9,14 @@ import hmac
 import json
 import logging
 import time
+from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import jwt
 import pytest
+import test_gemini as gemini
+import test_responses as responses
 from conftest import CLIENT_ID, OBJECT_ID, TENANT_ID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -21,6 +25,7 @@ from test_gateway import (  # noqa: F401 - apple and make are fixtures
     COST,
     SETTINGS,
     apple,
+    lab_error,
     lines,
     make,
     problem,
@@ -28,7 +33,7 @@ from test_gateway import (  # noqa: F401 - apple and make are fixtures
     WHOLE,
 )
 
-from service import tester
+from service import credits, tester
 from service.providers import ConfigError
 from service.settings import Settings
 from service.signin import NotSignedIn
@@ -87,6 +92,149 @@ async def test_the_owner_can_ask_one_apps_models(w):
     # In the app's own experiment, but never mixed up with its phones.
     assert (experiment, record["app"], record["feature"]) == ("4242", "tester", "test")
     problem(await w.ask(token(), model="other-ask"), 404, "not_found_error")
+
+
+EXAMPLE = Path(__file__).resolve().parents[3] / "local/gateway/tester-models.example.json"
+CHECKS = {**ON, "GATEWAY_TESTER_MODELS": EXAMPLE.read_text()}
+SMALL = dict(system=..., output_config=..., cache_control=..., max_tokens=64)
+GEMINI_ANSWER = gemini.piece(
+    {"text": "ok"}, reason="STOP",
+    usage={"promptTokenCount": 20, "candidatesTokenCount": 4, "totalTokenCount": 24},
+) | {"modelVersion": gemini.LITE.split("/")[1]}
+
+
+@pytest.fixture
+def enabled(make):  # noqa: F811
+    made = make(settings=CHECKS)
+    made.fakes.reply("entra_keys", keys(*GOOD_KEYS))
+    return made
+
+
+@pytest.mark.parametrize("alias,provider,model,answer,cost", [
+    ("test-gemini", "google", gemini.LITE, gemini.sse(GEMINI_ANSWER), 16),
+    ("test-openai", "openai", responses.LUNA, responses.sse(
+        responses.CREATED, responses.text("ok"), responses.TEXT_DONE,
+        responses.ended(usage={"input_tokens": 20, "output_tokens": 4})), 4),
+])
+async def test_one_paid_path_with_fake_providers(enabled, alias, provider, model, answer, cost):
+    w = enabled
+    w.fakes.reply(provider + "_call", stream(answer))
+    reply = await w.ask(token(), model=alias, **SMALL)
+    await w.quiet()
+    assert reply.status_code == 200
+    assert responses.events(reply)[-1]["type"] == "message_stop"
+    [sent] = [r for r in w.fakes.seen if w.fakes._key(r).endswith("_call")]
+    assert w.fakes._key(sent) == provider + "_call"
+    if provider == "openai":
+        assert json.loads(sent.content)["model"] == model.split("/")[1]
+    else:
+        assert sent.url.path.endswith("/" + model.split("/")[1] + ":streamGenerateContent")
+    [(experiment, trace)] = w.traces.written
+    assert (experiment, trace["app"], trace["feature"]) == ("4242", "tester", "test")
+    assert (trace["provider"], trace["logical_model"], trace["model"]) == (provider, alias, model)
+    assert (trace["outcome"], trace["route"], trace["cost_basis"]) == ("ok", "standard", "real")
+    assert (trace["input_tokens"], trace["output_tokens"]) == (20, 4)
+    assert trace["cost_micros"] == w.spent() == cost
+    assert [v["spent"] for (_, k), (v, _) in w.store.rows.items()
+            if k.startswith(f"provider_{provider}_")] == [cost]
+    assert len(w.held) == 1 and w.held[0] >= cost
+    assert "MARKER" not in json.dumps(trace)
+
+
+async def test_tester_choices_are_private_and_optional(enabled):
+    w = enabled
+    assert w.gateway.settings.labs == {"anthropic"}
+    _, phone = await w.signed_in()
+    for name in ("test-gemini", "test-openai"):
+        problem(await w.ask(phone, model=name, headers={"X-Gateway-Feature": "test"}, **SMALL),
+                404, "not_found_error")
+        problem(await w.ask(token(roles=[]), model=name, **SMALL), 401, "authentication_error")
+    for name in (gemini.LITE, responses.LUNA, "other-ask", "test-other"):
+        problem(await w.ask(token(), model=name, **SMALL), 404, "not_found_error")
+    assert not w.held
+    assert (await w.ask(phone)).content == WHOLE
+    assert not w.fakes.requests_to("google_call") and not w.fakes.requests_to("openai_call")
+
+
+async def test_no_tester_aliases_by_default(w):
+    problem(await w.ask(token(), model="test-gemini", **SMALL), 404, "not_found_error")
+    assert not w.held
+
+
+async def test_one_enabled_choice_cannot_use_the_other_or_a_changed_price(make):  # noqa: F811
+    w = make(settings=ON | {"GATEWAY_TESTER_MODELS": json.dumps({"test-gemini": gemini.LITE})})
+    w.fakes.reply("entra_keys", keys(*GOOD_KEYS))
+    problem(await w.ask(token(), model="test-openai", **SMALL), 404, "not_found_error")
+    request = await w.ask(token(), model="test-gemini", headers={"X-Gateway-Test-Model": gemini.FLASH}, **SMALL)
+    problem(request, 400, "invalid_request_error")
+    assert not w.held and not w.fakes.requests_to("identity")
+
+
+@pytest.mark.parametrize("change", [
+    {"max_tokens": 129}, {"max_tokens": 15}, {"tools": []}, {"system": "extra"},
+    {"messages": [{"role": "user", "content": "x" * 257}]},
+    {"messages": [{"role": "assistant", "content": "extra"}]},
+    {"messages": [{"role": "user", "content": "hello"}] * 2},
+    {"messages": [{"role": "user", "content": [{"type": "text", "text": "extra"}]}]},
+])
+async def test_checks_only_allow_one_small_text(enabled, change):
+    problem(await enabled.ask(token(), model="test-openai", **(SMALL | change)), 400, "invalid_request_error")
+    assert not enabled.held and not enabled.fakes.requests_to("openai_call")
+
+
+@pytest.mark.parametrize("limit", ["INSTALL_DAY_USD", "INSTALL_MONTH_USD", "PROVIDER_MONTH_USD", "tester"])
+async def test_checks_cannot_overrun_any_budget(make, limit):  # noqa: F811
+    cap = ({"GATEWAY_TESTER": json.dumps(dict(TESTER, day_usd=0.000001))}
+           if limit == "tester" else {limit: "0.000001"})
+    w = make(settings=CHECKS | cap)
+    w.fakes.reply("entra_keys", keys(*GOOD_KEYS))
+    problem(await w.ask(token(), model="test-gemini", **SMALL), 429, "rate_limit_error", "gateway_cap_reached")
+    await w.quiet()
+    assert w.spent() == 0 and not w.fakes.requests_to("identity")
+    [(_, trace)] = w.traces.written
+    assert trace["outcome"] == "cap_reached" and trace["feature"] == "test"
+
+
+async def test_busy_tester_call_never_falls_back_or_pauses_phone_routes(apple, make, monkeypatch):  # noqa: F811
+    policy = {
+        "balances": {"openai": {
+            "checked": apple.now.isoformat(), "expires": (apple.now + timedelta(hours=1)).isoformat(),
+            "remaining_micros": 1_000_000, "enabled_models": [responses.LUNA],
+        }},
+        "routes": {"play-planner": {"order": [responses.LUNA], "allow_standard": True}},
+    }
+    monkeypatch.setenv("GATEWAY_CREDITS", json.dumps(policy))
+    w = make(settings=CHECKS)
+    w.fakes.reply("entra_keys", keys(*GOOD_KEYS))
+    w.fakes.reply("openai_call", lab_error(429, "rate_limit_error"))
+    problem(await w.ask(token(), model="test-openai", **SMALL), 429, "rate_limit_error")
+    await w.quiet()
+    assert [w.fakes._key(r) for r in w.fakes.seen if w.fakes._key(r).endswith("_call")] == ["openai_call"]
+    assert not w.gateway.paused_until and w.spent() == 0
+    policy["routes"]["test-openai"] = policy["routes"]["play-planner"]
+    with pytest.raises(ConfigError):
+        credits.read(json.dumps(policy), w.gateway.settings.models)
+
+
+@pytest.mark.parametrize("value", [
+    "[]", "{}", "", "null", "{", '{"test-openai": "openai/gpt-6-luna", "test-openai": "openai/gpt-6-luna"}',
+    '{"test-gemini": []}', '{"test-openai": "openai/unknown"}',
+    json.dumps({"test-openai": gemini.LITE}), json.dumps({"test-gemini": responses.LUNA}),
+    json.dumps({"test-openai": responses.MINI}), json.dumps({"custom": gemini.LITE}),
+])
+def test_invalid_tester_choices_fail_closed(value):
+    with pytest.raises(ConfigError) as caught:
+        Settings.from_env(SETTINGS | ON | {"GATEWAY_TESTER_MODELS": value})
+    assert caught.value.invalid == ["GATEWAY_TESTER_MODELS"]
+
+
+def test_tester_models_require_a_tester_trace_and_disjoint_phone_names():
+    apps = json.loads(SETTINGS["GATEWAY_APPS"])
+    apps["other"]["models"].append("test-gemini")
+    for change in ({"GATEWAY_TESTER": ""}, {"GATEWAY_TESTER": json.dumps(dict(TESTER, app="other"))},
+                   {"GATEWAY_APPS": json.dumps(apps)}, {"GOOGLE_SERVICE_ACCOUNT": ""}, {"OPENAI_MODEL": ""}):
+        with pytest.raises(ConfigError):
+            Settings.from_env(SETTINGS | CHECKS | change)
 
 
 async def test_the_tester_spends_from_a_counter_of_its_own(w):

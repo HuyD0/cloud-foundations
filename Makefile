@@ -29,6 +29,8 @@ help:
 	@echo "make gateway-billing-mcp             on-demand read-only billing tools over stdio"
 	@echo "make gateway-retention TRACE_RETENTION_DAYS=90   preview local trace expiry"
 	@echo "make gateway-stage / gateway-check   see local/gateway/README.md for the separate approval steps"
+	@echo "make gateway-tester-check            validate staged tester settings offline"
+	@echo "make gateway-tester-send             confirm one paid provider check on the installed release"
 	@echo "make check    [WHAT=folder]            offline checks; without WHAT, all of them"
 	@echo "make plan     [WHAT=folder]            what a deploy would change"
 	@echo "make deploy    WHAT=folder             make it live; asks first"
@@ -161,7 +163,7 @@ settings-save settings-restore:
 
 # Independent steps. Installing the worker never creates a DNS record.
 GATEWAY_ACTIONS := stage prepare renew bind revert-cert database recover backup install rollback
-GATEWAY_ACTIONS += check logs stop uninstall create connect dns retention expire
+GATEWAY_ACTIONS += check tester-check tester-send logs stop uninstall create connect dns retention expire
 .PHONY: $(addprefix gateway-,$(GATEWAY_ACTIONS)) gateway-db-test
 $(addprefix gateway-,$(GATEWAY_ACTIONS)):
 	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/control.py $(@:gateway-%=%)

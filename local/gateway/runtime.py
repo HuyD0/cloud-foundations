@@ -26,6 +26,37 @@ def read(name):
     return json.loads(authority.private(ROOT / name).read_bytes())
 
 
+def worker_settings():
+    """Use the same private inputs at startup and in the offline check."""
+    env = {"GATEWAY_APPS": json.dumps(read("apps.json"))}
+    if (ROOT / "credits.json").exists():
+        env["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
+    path = ROOT / "tester-models.json"
+    if path.exists() or path.is_symlink():
+        # Preserve duplicate keys so the service can reject ambiguous choices.
+        env["GATEWAY_TESTER_MODELS"] = authority.private(path).read_text()
+    return env
+
+
+def check_tester():
+    from service import credits
+    from service.settings import Settings
+
+    profile = read("profile.json")["env"]
+    env = profile | worker_settings()
+    # Installation regenerates the app records. Never validate stale permissions.
+    apps = json.loads(env["GATEWAY_APPS"])
+    for app in apps.values():
+        app.pop("trace_experiment", None)
+    if apps != json.loads(profile["GATEWAY_APPS"]):
+        raise ValueError("Install the app settings before enabling provider checks")
+    settings = Settings.from_env(env)
+    if not settings or not settings.tester or not settings.tester.test_models:
+        raise ValueError("No provider checks configured")
+    credits.read(env.get("GATEWAY_CREDITS", ""), settings.models)
+    return settings
+
+
 def allowed(env):
     from service import providers, tokens
 
@@ -111,9 +142,7 @@ def serve(profile):
             env, GATEWAY_CLIENT_ADDRESS="cloudflare", GATEWAY_TRACE_STORE="postgresql",
             GATEWAY_DEPLOYMENT="local",
         )
-        os.environ["GATEWAY_APPS"] = json.dumps(read("apps.json"))
-        if (ROOT / "credits.json").exists():
-            os.environ["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
+        os.environ.update(worker_settings())
         if gateway._get(app) is None:
             raise ValueError("Gateway settings missing")
         sock.bind(str(path))
@@ -140,7 +169,14 @@ def run(action):
     if action in ("bridge", "database", "recover", "backup", "retention", "expire"):
         # Only cluster utilities need the operator's local Docker context.
         os.environ["HOME"] = str(home)
-    if action == "bridge":
+    if action == "check-tester":
+        settings = check_tester()
+        print("Valid tester choices:", ", ".join(sorted(settings.tester.test_models)))
+    elif action == "tester-send":
+        import try_provider
+
+        try_provider.confirm(check_tester(), origin.hostname(read("profile.json")["host"]), home)
+    elif action == "bridge":
         with bridge.listen(ROOT) as server:
             server.serve_forever()
     elif action in ("retention", "expire"):

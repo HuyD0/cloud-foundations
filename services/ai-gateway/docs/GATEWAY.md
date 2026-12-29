@@ -64,11 +64,11 @@ The combined path has offline coverage. A live test needs separate cost approval
 
 ## Calling it from a computer
 
-You can call one app's models yourself, to test what they answer. A computer cannot give Apple's proof, so Microsoft Entra ID says who you are. This way in is closed until `tester` is set in `ai-gateway/terraform.tfvars`.
+You can call one app's models yourself. A computer cannot give Apple's proof, so Microsoft Entra ID says who you are. The optional [provider checks](#test-one-provider) use the same sign-in. On a Mac with tester access already configured, follow the [local guide](../../../local/gateway/README.md#check-one-provider-from-a-computer) and skip the Azure setup below.
 
 Two things must both be true of the token. The Azure CLI asked for it on your behalf, which is the scope `Gateway.Test`. And you were given the role `Gateway.Tester`. Only whoever first deployed `ai-gateway-foundation/` with it is given it.
 
-To switch it on, in this order. Each step needs the one before:
+To set up the original computer sign-in on Azure, get approval for each deployment in order.
 
 1. `make deploy WHAT=ai-gateway-foundation` makes the registration and gives you the role.
 2. `make deploy WHAT=services/ai-gateway`, if the live version does not have `tester.py` yet.
@@ -91,6 +91,50 @@ What a tester spends:
 Its traces are in the app's experiment, with `app` = `tester`.
 
 **Closing it.** Remove `tester` from the settings and run `make deploy WHAT=ai-gateway`. Taking the role away in Entra also works, but a token that was already given out lasts until it runs out.
+
+### Test one provider
+
+The optional `GATEWAY_TESTER_MODELS` setting takes a [JSON map](../../../local/gateway/tester-models.example.json).
+Choose either or both names. `test-gemini` selects a priced `google/` model and `test-openai`
+selects a priced `openai/` model from [the price list](../service/prices.py). The Mac reads
+the private file at startup. Another host can supply the same JSON as an environment variable.
+Leave the setting absent to keep the existing behavior. An empty map, duplicate name, overlap
+with any phone model name, unknown price, missing provider configuration or missing tester
+experiment blocks validation. Keep these names out of phone and credit routes.
+
+On the Mac, `make gateway-tester-send` uses the installed release. The command checks the model
+against its preview using `X-Gateway-Test-Model`. This optional header can only reject a
+mismatch. The server always selects the model from its own settings.
+With approval for **one paid call**, the signed-in tester sends this JSON to the existing
+`POST /ai-gateway/anthropic/v1/messages` address. Keep the authorization header in memory.
+
+```json
+{
+  "model": "test-gemini",
+  "stream": true,
+  "max_tokens": 64,
+  "messages": [{"role": "user", "content": "Reply with the word Ready."}]
+}
+```
+
+For a separately approved OpenAI check, change only the model name to `test-openai`.
+These names accept one user message with 1–256 plain text characters and 16–128 output
+tokens, subject to the gateway's lower limits. Extra fields, tools and images are refused.
+The same spending checks run before dispatch. This is a standard request to one provider.
+It cannot fall back to another, and it can use paid funds even if another provider has credit.
+The provider's monthly counter is shared with phone traffic.
+
+Look for streamed answer text and a final `message_stop`. After the reply check the saved
+record from the top folder. Use UTC so that local and archived times agree.
+
+```shell
+TZ=UTC make query OFFLINE=1 SQL="select time, provider, model, outcome, usd from calls where origin='local' and app='tester' and feature='test' order by time desc limit 5"
+```
+
+Expect the chosen provider and `ok`. If the trace is missing, check `make gateway-logs`
+for `trace_failed`. A missing trace or interrupted reply may still have cost money.
+Never resend automatically. A 401 means check the sign-in, a 404 means check which names
+are enabled for that caller, and `gateway_cap_reached` means stop at the spending limit.
 
 ## Answers the phone gave itself
 
@@ -163,6 +207,7 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 |---|---|---|
 | `GATEWAY_APPS` | off | JSON, one entry per app: `{"play": {"app_id": "TEAMID1234.com.example.play", "models": ["play-planner"]}}`. Optional per app: `day_usd`, `trace_experiment` |
 | `GATEWAY_TESTER` | off | JSON, written by Terraform: what a token from Entra must say, whose models it opens (`app`) and its daily limit (`day_usd`). See [above](#calling-it-from-a-computer) |
+| `GATEWAY_TESTER_MODELS` | off | Optional [tester-only model choices](#test-one-provider) for short provider checks |
 | `ANTHROPIC_MODEL` | required | The model behind every logical name, from any lab. It must have a price in `service/prices.py` |
 | `GATEWAY_MODELS` | none | JSON, to give one logical name another model: `{"play-planner": "openai/gpt-6-luna"}` |
 | `FOUNDRY_ENDPOINT` | none | `https://<account>.openai.azure.com`. Required when a chosen model is in Foundry |
@@ -209,7 +254,7 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 
 ## Not proven yet
 
-- The way in from a computer, against the real Entra ID. Its tests use made-up tokens and keys.
+- Live replies through the optional tester names. The original computer sign-in was verified with a streamed Claude call on the local host.
 - That express mode waits 30 seconds between asking the container to stop and stopping it. That is the documented default for Container Apps.
 - That a token is always at least one byte of text, which the worst-case price assumes. The labs do not state it.
 - Which error Anthropic sends when the workspace's own monthly limit is used up. Its page says a plain 400, which the app sees as a refused request.
