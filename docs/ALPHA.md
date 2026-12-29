@@ -15,7 +15,8 @@ It costs nothing: the Mac does the work, and no hosted runner or model is used.
 1. Every 5 minutes the Mac asks GitHub which pull requests have a label.
 2. For a commit it has not tried yet, it checks out that commit in a folder of its own, `~/.alpha`. Your own folders are not touched.
 3. Only an open pull request authored by the owner in this repository qualifies.
-   A busy Mac or less than 20 GiB free defers the build. It runs the app's tests. If they fail, nothing is uploaded.
+   A busy [Mac slot](../runners/README.md#check-the-shared-slot), high memory pressure or less than 20 GiB free defers the build. It runs the app's tests. If they fail, nothing is uploaded.
+   The same slot covers tests and the immediate archive for this app. The controller monitors Python tests on older branches too.
 4. After tests it checks the label, author, exact revision, tracked files and upload script again.
    A changed upload script must reach main first. Keep the label only on branches you trust.
    It uploads with the app's own script and `--alpha`, which refuses any other app's record.

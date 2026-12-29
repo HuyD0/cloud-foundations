@@ -102,6 +102,9 @@ the cause and run the same command again.
 
 ## Deploying from GitHub
 
+On the Mac, `make check` reserves one turn across all selected folders. See
+[how to check the shared slot](runners/README.md#check-the-shared-slot) for an offline rehearsal and help with waits.
+
 [Disposable runners on a Mac](runners/README.md) handle selected private Linux checks in a fresh Apple container per job. Public pull requests still run on GitHub.
 
 After `bootstrap`, GitHub Actions deploys the Azure and Databricks folders and the personal AI gateway's code. The

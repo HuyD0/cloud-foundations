@@ -4,10 +4,12 @@
 import argparse
 import datetime
 import fcntl
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -18,7 +20,13 @@ IMAGE = "foundations-runner:2.339.1-tools1"
 STATE = Path.home() / "Library/Application Support/foundations-runners"
 LEASE = STATE / "active.json"
 LABEL = "foundations.disposable=true"
-MIN_FREE = 12 * 1024**3
+# Installed controllers carry a reviewed sibling copy. Never load code from a job checkout.
+GUARD_FILE = STATE / "mac_job.py" if Path(__file__).resolve().parent == STATE else (
+    Path(__file__).resolve().parents[1] / "tools/mac_job.py"
+)
+_guard = runpy.run_path(str(GUARD_FILE))
+MIN_FREE = _guard["MIN_FREE"]
+SLOT_DIR = _guard["directory"]
 TIMEOUT = 100 * 60
 TARGET = re.compile(r"([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+):([A-Za-z0-9_-]+\.ya?ml):((?:docker[+])?[A-Za-z0-9_-]+(?:=[^:\r\n]+)?)")
 VM_NAME = re.compile(r"apple-ci-[0-9a-f]{16}")
@@ -144,10 +152,18 @@ def dispatch(targets):
             problems.append(str(error))
             continue
         if pending:
-            temp = cursor.with_suffix(".new")
-            temp.write_text(repo + "\n")
-            temp.replace(cursor)
-            serve(*pending)
+            # Advance only on admission. A busy machine costs no project its turn.
+            kind = "docker" if "apple-docker" in pending[1] else "vm"
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(_guard["controller_job"](SLOT_DIR(), kind, repo))
+                except SystemExit as exc:
+                    log(f"{exc} Job left queued.")
+                    return
+                temp = cursor.with_suffix(".new")
+                temp.write_text(repo + "\n")
+                temp.replace(cursor)
+                serve(*pending)
             return
     if problems:
         raise RuntimeError(problems[0])
@@ -200,7 +216,7 @@ def docker_job(name, config):
                           start_new_session=True, stdin=subprocess.DEVNULL,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
-            if proc.wait(timeout=TIMEOUT):
+            if _guard["wait_for_tests"](proc, timeout=TIMEOUT):
                 raise RuntimeError("Local Docker listener failed. Check Actions.")
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -237,7 +253,7 @@ def cleanup():
 def serve(repo, labels):
     private(repo)
     if shutil.disk_usage(STATE).free < MIN_FREE:
-        raise RuntimeError("Less than 12 GiB free. Leave the job queued.")
+        raise RuntimeError("Less than 20 GiB free. Leave the job queued.")
     engine()
     if image_id() != (STATE / "image-id").read_text().strip():
         raise RuntimeError("Runner image changed. Check and reinstall the service.")
@@ -277,8 +293,9 @@ def main():
         if args.action == "cleanup":
             return
         if args.action == "test":
-            engine()
-            return guest("apple-test-" + secrets.token_hex(8), "")
+            with _guard["slot"](SLOT_DIR(), seconds=0, nested=True):
+                engine()
+                return guest("apple-test-" + secrets.token_hex(8), "")
         if not args.targets:
             parser.error("Provide at least one private repository target")
         dispatch(args.targets)

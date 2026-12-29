@@ -77,7 +77,8 @@ class Choosing(unittest.TestCase):
             self.assertIn("--label", command.call_args.args)
 
     def test_low_space_and_another_build_defer_alpha(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.object(Path, "home", return_value=Path(home)), \
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(alpha, "SLOT_DIR", return_value=Path(home)), \
+                mock.patch.dict(alpha._guard["reserve"].__globals__, memory_busy=lambda: False), \
                 mock.patch.object(alpha.shutil, "disk_usage") as disk:
             disk.return_value.free = 1
             with self.assertRaises(alpha.Later), alpha.heavy_slot():
@@ -87,6 +88,15 @@ class Choosing(unittest.TestCase):
                 self.fail("busy")
             with alpha.heavy_slot():
                 pass
+
+    def test_pressure_leaves_alpha_eligible(self):
+        with (tempfile.TemporaryDirectory() as home,
+              mock.patch.object(alpha, "SLOT_DIR", return_value=Path(home)),
+              mock.patch.object(alpha.shutil, "disk_usage") as disk,
+              mock.patch.dict(alpha._guard["reserve"].__globals__, memory_busy=lambda: True)):
+            disk.return_value.free = 20 * 1024**3
+            with self.assertRaisesRegex(alpha.Later, "pressure"), alpha.heavy_slot():
+                self.fail("should defer")
 
     def test_the_one_with_the_label(self):
         self.assertEqual(self.choose([pull(7)], {})[0]["number"], 7)
@@ -301,10 +311,31 @@ class Building(Base):
                 alpha.build(app, checkout, True, {"KEY_ID": "example"}, mock.Mock(),
                             b"ios/Feature.swift\0", "a"*40)
             tests, archive = alpha.step.call_args_list
+            self.assertTrue(tests.kwargs["tests"])
+            self.assertNotIn("tests", archive.kwargs)
             self.assertEqual(tests.kwargs["paths"], b"ios/Feature.swift\0")
             self.assertNotIn("paths", archive.kwargs)
             self.assertEqual(archive.args[3]["ALPHA_TESTED_SHA"], "a"*40)
             self.assertFalse(any("ASC_" in key for key in tests.args[3]))
+
+    def test_controller_enforces_failure_even_without_checkout_hook(self):
+        log = self.home / "step.txt"
+        wait = mock.Mock(return_value=1)
+        with (mock.patch.dict(alpha._guard, wait_for_tests=wait),
+              mock.patch.object(alpha.subprocess, "Popen") as launch,
+              mock.patch.object(alpha.subprocess, "run") as plain):
+            plain.return_value.returncode = 0
+            child = launch.return_value.__enter__.return_value
+            wait.side_effect = lambda *a, **kw: int(launch.call_args.kwargs["stdin"].read() == b"x\0")
+            self.assertFalse(alpha.step(("make", "check"), log, 30, {}, self.home, paths=b"x\0", tests=True))
+            wait.assert_called_once_with(child, timeout=1800)
+            plain.assert_not_called()
+            self.assertTrue(alpha.step(("archive",), log, 60, {}, self.home))
+            self.assertEqual(wait.call_count, 1)
+            wait.side_effect = alpha.subprocess.TimeoutExpired("test", 60)
+            self.assertFalse(alpha.step(("make", "check"), log, 1, {}, self.home, tests=True))
+            child.kill.assert_called_once()
+            self.assertIn("Stopped after 1", log.read_text())
 
     def test_every_upload_is_an_alpha(self):
         for app in alpha.APPS:
