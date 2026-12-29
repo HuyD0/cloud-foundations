@@ -6,6 +6,11 @@ The cluster has no public website. An [optional tunnel rehearsal](course/tunnel/
 
 For a private course with local PostgreSQL, see [the optional alpha setup](course/README.md). It has separate Argo CD applications for PostgreSQL, the website and sign-in. The disk stays outside Argo CD.
 
+The optional [Mac AI gateway](gateway/README.md) runs outside Kubernetes. MLflow uses its own
+database and login on the course PostgreSQL instance. Pausing the cluster also pauses local
+trace storage. After resuming, run `make gateway-check`. Give the gateway its own tunnel when
+publishing it. Keep the course connector separate. See [when to share a tunnel](gateway/README.md#when-to-share-a-tunnel).
+
 ## Everyday use
 
 Run these commands in the shared checkout on the Mac. The first install is below.

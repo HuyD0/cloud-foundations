@@ -39,6 +39,8 @@ class Traces(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name) / "it's here"
+        # The local gateway is discovered under the user's home, separately from the archive.
+        self.enterContext(mock.patch.object(Path, "home", return_value=self.home))
         for name, value in {
             "HOME": self.home,
             "COPY": self.home / "traces.duckdb",
@@ -238,6 +240,16 @@ class Traces(unittest.TestCase):
             self.assertEqual([t for _, t in traces.tables("", "")], ["first", "second"] * 2)
         with mock.patch.object(traces, "ask", lambda *a, **k: {}), self.assertRaisesRegex(traces.Stop, "External"):
             traces.tables("", "")
+
+    def test_local_gateway_without_an_archive(self):
+        apps = self.home / "Library/Application Support/Gateway/apps.json"
+        apps.parent.mkdir(parents=True)
+        apps.write_text("{}")
+        rows = [(1, "gateway.call", '{"gw.cost_micros":3000}')]
+        with mock.patch.object(traces, "gateway_rows", return_value=rows):
+            result = self.query("select origin || ':' || count(*) as total from calls group by origin")
+        self.assertIn("local:1", result)
+        self.assertFalse(traces.COPY.exists())
 
     def test_no_copy_and_no_sign_in_are_said_plainly(self):
         with self.assertRaisesRegex(traces.Stop, "make sync"):
