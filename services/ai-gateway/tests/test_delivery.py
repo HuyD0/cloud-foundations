@@ -112,6 +112,15 @@ def installed(tmp_path, monkeypatch):
     return record, events
 
 
+def test_adding_removing_or_changing_alpha_access_needs_fresh_approval(installed, tmp_path):
+    record, _ = installed
+    path = tmp_path / "alpha-apps.json"
+    path.unlink()
+    without = delivery.fingerprint()
+    save(path, b"{}")
+    assert len({without, delivery.fingerprint(), record["settings"]}) == 3
+
+
 def test_success_after_all_checks_with_one_worker(installed, tmp_path):
     record, events = installed
 

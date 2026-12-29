@@ -23,7 +23,7 @@ from authority import pair, private, save
 
 SHA = r"[a-f0-9]{40}"
 PENDING = "delivery-pending.json"
-SETTINGS = ("apps.json", "profile.json", "credits.json", "tester-models.json",
+SETTINGS = ("apps.json", "profile.json", "credits.json", "tester-models.json", "alpha-apps.json",
             "tunnel-id", "tunnel.json", "ingress.json")
 LIMIT = 900
 
@@ -128,7 +128,7 @@ def fingerprint():
     h = hashlib.sha256()
     for name in SETTINGS:
         path = host.ROOT / name
-        if name == "credits.json" and not os.path.lexists(path):
+        if name in ("credits.json", "alpha-apps.json") and not os.path.lexists(path):
             continue
         h.update(name.encode() + hashlib.sha256(private(path).read_bytes()).digest())
     return h.hexdigest()

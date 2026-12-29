@@ -264,6 +264,43 @@ duplicate or malformed addresses. Keep the Azure default elsewhere. Responses us
 Test actual first-event timing and long answers through the public route. A long silent upstream can
 still time out.
 
+## Share a phone app's budget with Alpha
+
+Alpha is the owner's separate TestFlight copy. Apple gives it a different identity.
+Registering it as a new spending account would give it another daily allowance. Instead,
+give the existing app a second sign-in. If the daily limit is $5 and the regular app
+has spent $4, both versions together have $1 left until midnight UTC. The gateway
+reserves the most a call could cost before sending it. Install and provider limits
+still apply. Both versions use the same allowed models and new-install limit.
+
+1. Verify the production App Attest entitlement and the exact signed application
+   identifier in the private Alpha archive. Check the team against the existing app.
+   A bundle name alone or a developer session cannot prove identity.
+2. With separate permission for access, put `alpha-apps.json` beside the private
+   `apps.json` on the Mac. Use owner-only permissions (file 600, folder 700).
+   The following example uses a fictional team and app. Keep actual values out of Git.
+
+   ```json
+   {"play": "TEAMID1234.com.example.play.dev"}
+   ```
+
+3. Use the [reviewed delivery process](DELIVERY.md). The staged check reads this file
+   as `GATEWAY_ALPHA_APPS`. Each key must already exist in `GATEWAY_APPS`. A wrong
+   team, duplicate, wildcard, unknown name or reused identity stops setup. Leave
+   `apps.json`, the normal sign-in, storage rows and MLflow experiments alone.
+   Each provider test and the switch need their own approval.
+4. Test the signed Alpha on a real phone after release. With permission for one paid
+   request, check one answer and the matching local trace. MLflow keeps the existing
+   app and experiment. The gateway adds `app_channel=alpha` from the verified identity
+   for calls and on-device reports. A missing tag alone cannot establish the app version.
+   Read traces through the [local query guide](../../docs/COSTS.md).
+
+Without the file, the Mac accepts only its ordinary phone list. To withdraw one Alpha,
+remove its mapping through a reviewed configuration change and restart with approval.
+Stored Alpha sessions then stop working. The normal app keeps its sessions and spending.
+A previous release without this option also refuses Alpha. Reverting the gateway
+does not reroute the phone. Use a previous working phone build if needed.
+
 ## D–G. Proof, clients, overlap and retirement
 
 - Compare issuer, subject and audience against approved identities privately. Report claim names,

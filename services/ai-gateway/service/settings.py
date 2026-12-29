@@ -13,6 +13,9 @@ GATEWAY_APPS is JSON, one entry per app:
     day_usd           optional: this app's daily limit in dollars
     trace_experiment  optional: its MLflow experiment ID
 
+GATEWAY_ALPHA_APPS optionally maps a registered name to one other signed
+identity on the same team. It grants no additional daily budget or models.
+
 GATEWAY_TESTER is JSON too, and optional: it lets the owner call one app's
 models from a computer (tester.py). Terraform writes it. app is one of
 GATEWAY_APPS, and day_usd is a daily limit apart from that app's own:
@@ -62,6 +65,7 @@ class App:
     models: frozenset[str]
     day_cap: int  # micro-dollars
     experiment: str | None
+    is_alpha: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,7 @@ class Settings:
     max_output_tokens: int
     max_body_bytes: int
     tester: Tester | None = None
+    alpha_ids: dict[str, str] = field(default_factory=dict)
 
     @property
     def labs(self) -> set[str]:
@@ -126,6 +131,9 @@ class Settings:
         apps = _apps(env["GATEWAY_APPS"], app_day, env.get("DATABRICKS_TRACE_EXPERIMENT_ID"))
         if not apps:
             invalid.append("GATEWAY_APPS")
+        alpha_ids = _alpha_ids(env.get("GATEWAY_ALPHA_APPS", "{}"), apps)
+        if alpha_ids is None:
+            invalid.append("GATEWAY_ALPHA_APPS")
         logical = {name for app in apps.values() for name in app.models}
         models = dict.fromkeys(logical, env["ANTHROPIC_MODEL"])
         overrides = _json_object(env.get("GATEWAY_MODELS") or "{}")
@@ -176,6 +184,7 @@ class Settings:
             max_output_tokens=whole("MAX_OUTPUT_TOKENS", 16_000, 128_000),
             max_body_bytes=whole("MAX_BODY_BYTES", 8_000_000, 32_000_000),
             tester=tester,
+            alpha_ids=alpha_ids or {},
         )
         if invalid:
             raise ConfigError([], sorted(set(invalid)))
@@ -230,18 +239,37 @@ def _apps(text: str, default_day_cap: int, default_experiment: str | None) -> di
     return apps
 
 
-def _test_models(text: str, phone_names: set[str]) -> dict[str, str]:
-    """Accept only explicit, unambiguous choices with a known price."""
+def _unique_object(text: str) -> dict | None:
     def unique(pairs):
         if len(dict(pairs)) != len(pairs):
             raise ValueError
         return dict(pairs)
 
     try:
-        models = json.loads(text, object_pairs_hook=unique)
+        value = json.loads(text, object_pairs_hook=unique)
     except (ValueError, RecursionError):
-        return {}
-    if not isinstance(models, dict) or phone_names.intersection(models):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _alpha_ids(text: str, apps: dict[str, App]) -> dict[str, str] | None:
+    ids = _unique_object(text)
+    if ids is None:
+        return None
+    taken = {app.app_id for app in apps.values()}
+    for name, identity in ids.items():
+        app = apps.get(name)
+        if (not app or not isinstance(identity, str) or not _APP_ID.fullmatch(identity)
+                or identity in taken or identity.partition(".")[0] != app.app_id.partition(".")[0]):
+            return None
+        taken.add(identity)
+    return ids
+
+
+def _test_models(text: str, phone_names: set[str]) -> dict[str, str]:
+    """Accept only explicit, unambiguous choices with a known price."""
+    models = _unique_object(text)
+    if not models or phone_names.intersection(models):
         return {}
     for name, model in models.items():
         if not isinstance(model, str) or model not in PRICES or split_model(model)[0] != _TEST_LABS.get(name):

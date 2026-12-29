@@ -20,7 +20,7 @@ import pytest
 from conftest import ANTHROPIC_ACCESS, FULL_ENV, sse
 from fake_apple import DEVELOPMENT, FakeApple, Phone
 
-from service import attest, gateway, messages, prices, traces
+from service import attest, gateway, messages, prices, signin, traces
 from service.app import app
 from service.settings import Settings
 from service.storage import MemoryStore, StoreError
@@ -447,6 +447,52 @@ async def test_registering_twice_changes_nothing(w):
     assert (await w.register(phone)).status_code == 204
     assert w.row(phone) == before
     assert (await w.ask(token)).status_code == 200
+
+
+@pytest.mark.parametrize("alpha_first", [True, False])
+async def test_alpha_shares_the_existing_daily_budget_in_both_directions(make, alpha_first):
+    alpha = PLAY + ".dev"
+    # Leave room for exactly one reservation. After settlement a second one must fail.
+    w = make(settings={"GATEWAY_ALPHA_APPS": json.dumps({"play": alpha}),
+                       "APP_DAY_USD": str(reserved() / 1e6)})
+    _, first = await w.signed_in(alpha if alpha_first else PLAY)
+    _, second = await w.signed_in(PLAY if alpha_first else alpha)
+    assert (await w.ask(first, headers={"X-App-Channel": "alpha"})).status_code == 200
+    await w.quiet()
+    problem(await w.ask(second), 429, "rate_limit_error", "gateway_cap_reached")
+    await w.quiet()
+    assert w.spent() == COST
+    assert len(w.fakes.requests_to("anthropic_call")) == 1
+    assert len(w.traces.written) == 2
+    assert w.traces.written[1][1]["cap"] == "app_day"
+    for (experiment, record), internal in zip(w.traces.written, (alpha_first, not alpha_first)):
+        assert experiment == "4242" and record["app"] == "play"
+        tags = traces.tags(traces.only_listed(record))
+        assert tags.get("app_channel") == ("alpha" if internal else None)
+        assert alpha not in str(tags)
+
+
+async def test_signed_alpha_needs_exact_production_identity_and_shares_install_limit(make):
+    alpha = PLAY + ".dev"
+    w = make(settings={"GATEWAY_ALPHA_APPS": json.dumps({"play": alpha}),
+                       "NEW_INSTALLS_PER_DAY": "2"})
+    problem(await w.register(Phone(w.apple, alpha), environment=DEVELOPMENT), 400, "invalid_request_error")
+    problem(await w.register(Phone(w.apple, alpha + ".other")), 400, "invalid_request_error")
+    phone, token = await w.signed_in(alpha)
+    main, regular = await w.signed_in()
+    problem(await w.session(phone, app_id=PLAY), 401, "authentication_error")
+    problem(await w.session(main, app_id=alpha), 401, "authentication_error")
+    problem(await w.register(Phone(w.apple, PLAY)), 429, "rate_limit_error")
+    assert (await w.register(Phone(w.apple, OTHER))).status_code == 204
+    # The old host and a rollback have the same store but no Alpha permission.
+    for new_ids in ({}, {"play": PLAY + ".changed"}):
+        settings = Settings.from_env(SETTINGS | {"GATEWAY_ALPHA_APPS": json.dumps(new_ids)})
+        w.gateway.signin = signin.SignIn(w.store, settings, lambda: w.clock)
+        problem(await w.session(phone), 401, "authentication_error", "gateway_unknown_key")
+        problem(await w.ask(token), 401, "authentication_error")
+        problem(await w.register(Phone(w.apple, alpha)), 400, "invalid_request_error")
+        assert (await w.http.get("/status", headers={"Authorization": f"Bearer {regular}"})).status_code == 200
+    assert not w.fakes.requests_to("anthropic_call")
 
 
 async def test_new_phones_are_limited_each_day(make):

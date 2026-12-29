@@ -86,7 +86,10 @@ The file sets three values, whose names end in `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 - **One pull request for each app.** There is one of each app on your phone. With the same label on two, it builds neither and says so in the log.
 - **Only your own branches.** Building runs the branch's code on your Mac, so a pull request from somebody else's copy is never built, whatever its labels.
 - **Comments can be public**, so they never hold build output. That stays in `~/.alpha/<app>/tests.txt` and `build.txt`. What the job did is in `~/.alpha/log.txt`.
-- **BotLane Alpha and Play Alpha need the gateway on the Mac** to answer: `make -C services/ai-gateway dev-phone`. The job does not start it.
+- **BotLane and Play previews** use the private developer gateway. Start it with
+  `make -C services/ai-gateway dev-phone`. The job does not start it. A protected
+  candidate uses [Apple verification and the app's shared budget](../local/gateway/README.md#share-a-phone-apps-budget-with-alpha).
+  Keep the developer sign-in off the tunnel.
 - **The game in Play Alpha** comes from the version the BotLane branch points to.
 
 ## Try it without uploading

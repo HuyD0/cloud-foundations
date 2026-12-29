@@ -15,9 +15,9 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections import OrderedDict
+from collections import ChainMap, OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -88,6 +88,15 @@ class SignIn:
     def __init__(self, store: Store, settings: Settings, now: Callable[[], datetime]) -> None:
         self._store = store
         self._settings = settings
+        # The install row binds the exact signed identity. A colon cannot occur in
+        # a normal app name, so an older host cannot mistake Alpha for the main app.
+        # Keep App.name unchanged for the ledger, registration limit and experiment.
+        # The separate local developer service adds its test identities at runtime.
+        # Keep that registry live without ever writing Alpha entries into it.
+        self._identities: ChainMap[str, App] = ChainMap({}, settings.apps)
+        for name, identity in settings.alpha_ids.items():
+            key = f"{name}:alpha:{hashlib.sha256(identity.encode()).hexdigest()}"
+            self._identities[key] = replace(settings.apps[name], app_id=identity, is_alpha=True)
         self._now = now
         self.challenges = Challenges(now)
 
@@ -102,12 +111,12 @@ class SignIn:
             attest.decode_base64(attestation),
             attest.registration_hash(self.challenges.take(challenge, key_id)),
             key_id,
-            {name: app.app_id for name, app in self._settings.apps.items()},
+            {key: app.app_id for key, app in self._identities.items()},
             self._now(),
             root=attest.ROOT,
         )
         day = self._now().astimezone(UTC).strftime("%Y-%m-%d")
-        count_key = f"new_{proof.app}_{day}"
+        count_key = f"new_{self._identities[proof.app].name}_{day}"
         for _ in range(5):
             known = await self._store.get(PARTITION, install)
             if known is not None:
@@ -149,7 +158,7 @@ class SignIn:
         signed = attest.decode_base64(assertion)
         for _ in range(3):
             found = await self._store.get(PARTITION, install)
-            app = None if found is None else self._settings.apps.get(found.row["app"])
+            app = None if found is None else self._identities.get(found.row["app"])
             if found is None or app is None:
                 raise UnknownKey
             if found.row.get("revoked"):
@@ -193,7 +202,7 @@ class SignIn:
         # Only the holder of a real token learns that the device is revoked.
         if found.row.get("revoked"):
             raise Revoked
-        app = self._settings.apps.get(found.row["app"])
+        app = self._identities.get(found.row["app"])
         if app is None:
             raise NotSignedIn("app_removed")
         if int(found.row["token_expires"]) <= self._now().timestamp():
