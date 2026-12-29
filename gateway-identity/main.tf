@@ -50,7 +50,8 @@ resource "azuread_application_certificate" "gateway" {
   type           = "AsymmetricX509Cert"
   encoding       = "pem"
   value          = each.value.pem
-  end_date       = each.value.expires
+  # Entra returns UTC as Z. Preserve the exact instant for older +00:00 inputs.
+  end_date = replace(each.value.expires, "/[+]00:00$/", "Z")
 }
 
 resource "azurerm_role_definition" "rows" {

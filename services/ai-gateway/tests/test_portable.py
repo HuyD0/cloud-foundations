@@ -148,6 +148,10 @@ def test_overlap_and_signature(tmp_path, monkeypatch):
     for name in (first, second):
         folder = tmp_path / "certificates" / name
         cert, _ = authority.pair(folder, margin=30)
+        inputs = json.loads((tmp_path / "identity.tfvars.json").read_bytes())
+        expiry = inputs["certificates"][name]["expires"]
+        assert expiry.endswith("Z")
+        assert datetime.fromisoformat(expiry) == cert.not_valid_after_utc
         with pytest.raises(ValueError):
             authority.pair(folder, margin=181)
 
