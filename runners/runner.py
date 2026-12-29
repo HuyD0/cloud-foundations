@@ -84,6 +84,9 @@ def routes(targets):
 
 def waiting(repo, workflows):
     """Fetch active runs per repository, independent of its number of workflows."""
+    paused = (STATE / "vm-paused").exists()
+    if paused and not any(job.startswith("docker+") for jobs in workflows.values() for job in jobs):
+        return None
     path = f"repos/{repo}/actions"
     # Prefer the oldest visible run in each page. Distinct commits can belong to different PRs.
     runs = (run for status in ("queued", "in_progress")
@@ -100,6 +103,8 @@ def waiting(repo, workflows):
                 continue
             for spec in workflows[workflow]:
                 native = spec.startswith("docker+")
+                if not native and (paused or (STATE / "vm-paused").exists()):
+                    continue
                 key, _, display = spec.removeprefix("docker+").partition("=")
                 if job["name"] != (display or key):
                     continue
@@ -236,6 +241,9 @@ def serve(repo, labels):
     engine()
     if image_id() != (STATE / "image-id").read_text().strip():
         raise RuntimeError("Runner image changed. Check and reinstall the service.")
+    # A pause may have arrived during the checks above. Do not register a new VM.
+    if "apple-vm" in labels and (STATE / "vm-paused").exists():
+        return
     name = "apple-ci-" + secrets.token_hex(8)
     with LEASE.open("x") as record:
         json.dump({"repo": repo, "name": name}, record)

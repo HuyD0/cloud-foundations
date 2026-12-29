@@ -184,7 +184,13 @@ reruns retain their workflow definitions. Update them from the default branch fi
   privileges, connectivity and runner version without registering. If a registration was
   interrupted, the controller will retry cleanup automatically. For manual recovery run
   `python3 -I runners/runner.py cleanup`. It respects the same single-job lock.
-- **Pause or roll back.** For the two example apps, set `APPLE_VM` to `false` first. Other VM-only jobs will wait while paused. Let the
+- **Pause new VM jobs only.** With the current controller installed, run
+  `touch "$HOME/Library/Application Support/foundations-runners/vm-paused"`.
+  A job already starting or running can finish. New VM jobs wait on GitHub. Native
+  Mac checks and approved manual Docker jobs remain available. The flag survives
+  restarts and controller upgrades. Remove just that file to resume on the next
+  poll. The installer still tests its image, so avoid reinstalling while the Mac is busy.
+- **Stop the whole controller or roll back.** For the two example apps, set `APPLE_VM` to `false` first. Other VM-only jobs will wait while paused. Let the
   running VM finish, then run `python3 -B runners/manage.py stop`. Cancel and rerun any
   queued jobs after restoring the reviewed image, full target list and controller.
   Keep `CHECKS_ON_MAC` enabled in Daily Drill.
