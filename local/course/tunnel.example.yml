@@ -1,0 +1,8 @@
+# Design for a separate beta origin. No connector credential, tunnel ID or DNS route.
+# Keep the alpha listener on its own port. Never forward a raw app or database.
+ingress:
+  - hostname: course.example.invalid
+    service: http://127.0.0.1:19443
+    originRequest:
+      httpHostHeader: course.example.invalid
+  - service: http_status:404

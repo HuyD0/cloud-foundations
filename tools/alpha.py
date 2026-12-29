@@ -66,7 +66,7 @@ HOME = Path(os.environ.get("ALPHA_HOME") or Path.home() / ".alpha")
 MINUTES = 5
 KEEP = 3  # builds of each app; one is a few hundred MB
 XCODE = "/Applications/Xcode.app/Contents/Developer"
-FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
+FIELDS = "number,headRefName,headRefOid,isCrossRepository,state,author,labels"
 
 
 class Stop(Exception):
@@ -129,10 +129,16 @@ def folder(app: App) -> Path:
 # --- What to build ---
 
 
-def choose(pulls: list[dict], tried: dict[str, str], again: bool = False) -> tuple[dict | None, str]:
+def owned(pull: dict, repo: str) -> bool:
+    author = pull.get("author") or {}
+    return (pull.get("state") == "OPEN" and pull.get("isCrossRepository") is False
+            and not author.get("is_bot") and author.get("login", "").lower() == repo.split("/")[0].lower())
+
+
+def choose(pulls: list[dict], tried: dict[str, str], repo: str, again: bool = False) -> tuple[dict | None, str]:
     """The pull request to build, or None and why not."""
     # Building runs the branch's code on this Mac, so a branch in somebody else's copy is never built.
-    ours = [p for p in pulls if not p["isCrossRepository"]]
+    ours = [p for p in pulls if owned(p, repo)]
     if not ours:
         return None, "no pull request has its label"
     if len(ours) > 1:
@@ -168,18 +174,53 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     out("git", "fetch", "--quiet", "origin", f"refs/pull/{pull['number']}/head", cwd=checkout)
     # Exactly the commit that was looked at. A newer one gets its turn at the next look.
     out("git", "checkout", "--quiet", "--force", "--detach", pull["headRefOid"], cwd=checkout)
+    # Twice "force", or a whole repository the last branch had inside it (BotLane's play/) stays and is tested too.
+    out("git", "clean", "-ffdq", cwd=checkout)
     out("git", "submodule", "update", "--init", "--force", cwd=checkout)
-    out("git", "clean", "-fdq", cwd=checkout)
+    out("git", "submodule", "foreach", "--quiet", "git clean -ffdq", cwd=checkout)
     shutil.copyfile(folder(app) / "settings", checkout / app.settings)
     return checkout
 
 
-def build(app: App, checkout: Path, upload: bool, key: dict[str, str]) -> str:
+def recheck(app: App, repo: str, pull: dict, checkout: Path) -> None:
+    """Re-read after the tests. Do not sign a substituted upload script."""
+    if out("git", "rev-parse", "HEAD", cwd=checkout) != pull["headRefOid"]:
+        raise Stop("Alpha checkout moved during tests.")
+    main = out("gh", "api", f"repos/{repo}/branches/main", "--jq", ".commit.sha")
+    out("git", "fetch", "--quiet", "origin", main, cwd=checkout)
+    out("git", "diff", "--quiet", main, "--", app.script, cwd=checkout)
+    out("git", "diff", "--quiet", "HEAD", "--", cwd=checkout)
+    current = json.loads(out("gh", "pr", "list", "-R", repo, "--label", app.label,
+                             "--state", "open", "--json", FIELDS))
+    selected, _ = choose(current, {}, repo)
+    if (not selected or selected["number"] != pull["number"]
+            or selected["headRefOid"] != pull["headRefOid"]
+            or app.label not in {label["name"] for label in selected["labels"]}):
+        raise Later("approval changed while testing")
+
+
+@contextlib.contextmanager
+def heavy_slot():
+    """Defer to the next poll if another native build needs the Mac."""
+    directory = Path.home() / "Library/Caches/local-ci"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory / "heavy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Later("another large build is running") from None
+        if shutil.disk_usage(directory).free < 20 * 1024**3:
+            raise Later("less than 20 GiB free")
+        yield
+
+
+def build(app: App, checkout: Path, upload: bool, key: dict[str, str], before_sign) -> str:
     """Tests, builds and uploads what is checked out. Returns words for the build."""
     mine = folder(app)
     # Only the key that was chosen here, whatever the shell has set.
     clean = {name: value for name, value in os.environ.items() if "ASC_" not in name}
-    env = {**clean, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
+    env = {**clean, "LOCAL_CI_GUARDED": "1", "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
     if Path(XCODE).is_dir():
         env.setdefault("DEVELOPER_DIR", XCODE)
     named = {f"{app.prefix}_ASC_{name}": value for name, value in key.items()}  # the script drops only its own names
@@ -190,6 +231,8 @@ def build(app: App, checkout: Path, upload: bool, key: dict[str, str]) -> str:
         raise Failed("The tests failed, so nothing was uploaded.")
     if upload and not key and locked():
         raise Later("the Mac was locked before the build could be signed")
+    if upload:
+        before_sign()
     done = step((str(script), *(app.upload if upload else app.trial)), mine / "build.txt", 60, env | named, checkout)
     tidy(checkout / app.archives if app.archives else mine / "builds")  # one that stopped halfway leaves files too
     if not done:
@@ -253,11 +296,11 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     tried = state["tried"].setdefault(app.name, {})
     if trial:
         pull = json.loads(out("gh", "pr", "view", str(trial), "-R", repo, "--json", FIELDS))
-        if pull["isCrossRepository"]:
-            raise Stop("That branch is in somebody else's copy.")
+        if not owned(pull, repo):
+            raise Stop("Use an open pull request from the owner in this repository.")
     else:
         search = ("--label", app.label, "--state", "open", "--json", FIELDS)
-        pull, why = choose(json.loads(out("gh", "pr", "list", "-R", repo, *search)), tried, again)
+        pull, why = choose(json.loads(out("gh", "pr", "list", "-R", repo, *search)), tried, repo, again)
         if pull is None:
             say(f"{app.name}: {why}.")
             return
@@ -269,7 +312,10 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     commit = pull["headRefOid"][:7]
     say(f"{app.name}: building {pull['number']} ({pull['headRefName']}) at {commit}")
     try:
-        result = build(app, check_out(app, repo, source, pull), upload=not trial, key=key)
+        with heavy_slot():
+            checkout = check_out(app, repo, source, pull)
+            result = build(app, checkout, upload=not trial, key=key,
+                           before_sign=lambda: recheck(app, repo, pull, checkout))
         text = f"**{app.name} has this change:** {result}, from {commit}. TestFlight offers it in 5 to 15 minutes."
     except Later as reason:
         say(f"{app.name}: {pull['number']} at {commit} will be tried again, because {reason}.")

@@ -4,8 +4,8 @@
 #
 #   ./stack.sh bootstrap       once: state storage, the pipelines' identities, GitHub's settings
 #   ./stack.sh plan            what 'up' would change, without changing it
-#   ./stack.sh up              azure, foundry, databricks, then the optional gcp and ai-gateway
-#   ./stack.sh down            the same folders in reverse; bootstrap and the gateway's identity stay
+#   ./stack.sh up              azure, foundry, databricks, app-hosting, then the optional gcp and ai-gateway
+#   ./stack.sh down            the same folders in reverse; bootstrap, app-hosting and the gateway's identity stay
 #   ./stack.sh up gcp          one or more named folders only
 #   ./stack.sh settings save      copy your terraform.tfvars files to the state storage
 #   ./stack.sh settings restore   get back the ones missing on this computer
@@ -16,10 +16,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-FOLDERS="azure foundry databricks databricks-gateway ai-gateway-foundation gcp ai-gateway"
+FOLDERS="azure foundry databricks databricks-gateway app-hosting ai-gateway-foundation gcp ai-gateway"
 
-# Built once and kept: the model providers trust the identity in it. 'down' removes it only by name.
-KEPT="ai-gateway-foundation"
+# Built once and kept: the model providers trust the identity in one, and the apps' addresses come from the other.
+# 'down' removes them only by name.
+KEPT="ai-gateway-foundation app-hosting"
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -124,9 +125,16 @@ preview() {
   local folder="$1" file="$2"
   tf "$folder" plan -input=false -no-color -out="$file" >/dev/null || return 1
   tf "$folder" show -json "$file" | python3 -c '
-import json, os, sys
+import hashlib, json, os, sys
 signs = {"create": "+", "update": "~", "delete": "-"}
 plan = json.load(sys.stdin)
+# Bind the approval to the actual actions and values. Keep secrets and raw plans off GitHub.
+if plan.get("errored") or plan.get("complete") is False:
+    sys.exit("Incomplete plan. Resolve deferred changes before deployment.")
+review = {k: plan.get(k) for k in ("resource_changes", "resource_drift", "output_changes",
+                                    "variables", "action_invocations", "deferred_changes")}
+with open(sys.argv[1] + ".digest", "w") as receipt:
+    receipt.write(hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest())
 changes = [(c["change"]["actions"], c["address"]) for c in plan.get("resource_changes", [])]
 deletes = any("delete" in actions for actions, _ in changes)
 # What a folder records for the others counts too, even when nothing it built changes.
@@ -160,7 +168,8 @@ plan() {
     done
     say "$folder"
     connect "$folder"
-    if ! ALLOW_DELETE=yes preview "$folder" "$plans/$folder"; then
+    if ! ALLOW_DELETE="${review_delete:-yes}" preview "$folder" "$plans/$folder"; then
+      rm -f "$plans/$folder.digest"
       other="$(waits_for "$folder")"
       [ -n "$other" ] || exit 1
       say "$folder: cannot be planned until the changes to $other are made"
@@ -168,13 +177,40 @@ plan() {
   done
 }
 
+# Dry plans can lack a downstream folder until its parent has been applied.
+# No review is valid for that folder yet. Run the parent separately in that case.
+manifest() {
+  local folder hash=""
+  for folder in "$@"; do
+    if ! wanted "$folder"; then continue; fi
+    [ -s "$plans/$folder.digest" ] || fail "$folder has no complete plan. Deploy its prerequisite separately."
+    hash="$hash$folder=$(cat "$plans/$folder.digest"),"
+  done
+  printf '%s' "$hash"
+}
+
 deploy() {
-  local folder
+  local folder actual expected review_delete
+  if on_github; then
+    expected="${APPROVED_PLAN:?Missing approved changes. Start a fresh plan.}"
+    # Compare all folders before the first write. Recheck each one after earlier
+    # stacks change their outputs. Apply the exact binary plan we compared.
+    review_delete="${ALLOW_DELETE:-no}"
+    plan "$@"
+    actual="$(manifest "$@")"
+    [ "$actual" = "$expected" ] || fail "Plan changed since approval. Review a new plan."
+  fi
   for folder in "$@"; do
     if ! wanted "$folder"; then say "$folder: skipped, no $folder/terraform.tfvars"; continue; fi
-    say "$folder"
-    connect "$folder"
-    preview "$folder" "$plans/$folder"
+    if ! on_github || [ -n "$(waits_for "$folder")" ]; then
+      say "$folder"
+      connect "$folder"
+      preview "$folder" "$plans/$folder"
+    fi
+    if on_github; then
+      actual="$(manifest "$@")"
+      [ "$actual" = "$expected" ] || fail "Dependent changes differ from approval. Stop and review again."
+    fi
     # Leave out IDs and outputs, for the same reason.
     tf "$folder" apply -input=false -no-color "$plans/$folder" | sed -e 's/ \[id=.*//' -e '/^Outputs:/,$d'
   done
@@ -184,10 +220,10 @@ down() {
   local folder reversed="" later
   for folder in "$@"; do reversed="$folder $reversed"; done
   for folder in $reversed; do
-    if [ "$folder" = "$KEPT" ] && [ -z "$named" ]; then say "$folder: kept. To remove it: make destroy WHAT=$folder"; continue; fi
+    case " $KEPT " in *" $folder "*) if [ -z "$named" ]; then say "$folder: kept. To remove it: make destroy WHAT=$folder"; continue; fi ;; esac
     say "$folder"
     # gcp/ looks the kept identity up by name, and could not even be destroyed without it.
-    for later in $(built_on "$folder") $([ "$folder" != "$KEPT" ] || echo gcp); do
+    for later in $(built_on "$folder") $([ "$folder" != ai-gateway-foundation ] || echo gcp); do
       if built "$later"; then fail "$later is built on $folder. Destroy it first: make destroy WHAT=$later"; fi
     done
     if ! built "$folder"; then echo "Nothing to destroy."; continue; fi
@@ -240,6 +276,18 @@ fi
 
 named="$*"
 
+# Domain names and proof values stay with the owner. Keep them out of bulk
+# deploys, tear-downs, settings backups and public workflow logs.
+if [ "$named" = app-domains ]; then
+  if on_github; then fail "Manage app-domains from your machine."; fi
+  case "$command" in plan|up) ;; *) fail "See app-domains/README.md before removing an address." ;; esac
+  [ -f app-domains/terraform.tfvars ] || fail "Set the addresses in app-domains/terraform.tfvars first."
+  check_sign_in
+  connect app-domains
+  if [ "$command" = plan ]; then tf app-domains plan; else tf app-domains apply; fi
+  exit
+fi
+
 # Named folders are always handled in build order, whatever order they were typed in.
 chosen=""
 for name in "$@"; do
@@ -253,7 +301,13 @@ done
 # shellcheck disable=SC2086 # split into folder names on purpose
 case "$command" in
   bootstrap) check_sign_in; bootstrap ;;
-  plan)      check_sign_in; plan $chosen ;;
+  plan)
+    check_sign_in
+    plan $chosen
+    if on_github; then
+      approved="$(manifest $chosen)"
+      echo "approved=$approved" >> "$GITHUB_OUTPUT"
+    fi ;;
   up)        check_sign_in; up $chosen ;;
   deploy)    check_sign_in; deploy $chosen ;;
   down)      check_sign_in; down $chosen ;;

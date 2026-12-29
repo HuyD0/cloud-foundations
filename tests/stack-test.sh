@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/bin" "$work/repo"
 cp "$repo/stack.sh" "$repo/settings.json" "$repo/backend.json" "$work/repo/"
-for folder in bootstrap azure foundry databricks databricks-gateway ai-gateway-foundation ai-gateway gcp; do mkdir -p "$work/repo/$folder"; done
+for folder in bootstrap azure foundry databricks databricks-gateway app-hosting ai-gateway-foundation ai-gateway gcp; do mkdir -p "$work/repo/$folder"; done
 unset GITHUB_ACTIONS ARM_USE_OIDC
 export LOG="$work/log" ACCOUNT_EXISTS="" EMPTY="" FAIL_ON="" SIGNED_OUT="" NO_GITHUB="" SAVED="" ACTION=create OUTPUTS="{}"
 SUBSCRIPTION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["subscription_id"])' "$repo/settings.json")"
@@ -56,16 +56,24 @@ check() { # name, expected log, then the stack.sh arguments
   echo "ok   $name"
 }
 
+mkdir -p "$work/repo/app-domains"
+check "domains require local settings" "exit" plan app-domains
+touch "$work/repo/app-domains/terraform.tfvars"
+check "domain plan uses its own state" "plan app-domains" plan app-domains
+check "apply domains by name only" "apply app-domains" up app-domains
+check "domains cannot be destroyed by accident" "exit" down app-domains
+GITHUB_ACTIONS=true check "no domain details in GitHub logs" "exit" plan app-domains
 check "up runs in order and skips what has no settings" \
-  "apply azure,apply foundry,apply databricks,apply databricks-gateway" up
+  "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply app-hosting" up
 touch "$work/repo/ai-gateway-foundation/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" "$work/repo/gcp/terraform.tfvars"
 check "up includes the optional folders once they have settings" \
-  "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply ai-gateway-foundation,apply gcp,apply ai-gateway" up
-check "down is the reverse and leaves bootstrap and the gateway's identity" \
+  "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply app-hosting,apply ai-gateway-foundation,apply gcp,apply ai-gateway" up
+check "down is the reverse and leaves bootstrap, the apps' environment and the gateway's identity" \
   "destroy ai-gateway,destroy gcp,destroy databricks-gateway,destroy databricks,destroy foundry,destroy azure" down
 check "the gateway's identity is not removed while the gateway exists" "exit" down ai-gateway-foundation
 EMPTY=ai-gateway check "the gateway's identity is not removed while gcp trusts it" "exit" down ai-gateway-foundation
 EMPTY="ai-gateway gcp" check "the gateway's identity is removed only by name" "destroy ai-gateway-foundation" down ai-gateway-foundation
+check "the apps' environment is removed only by name" "destroy app-hosting" down app-hosting
 check "named folders keep the build order" "apply azure,apply databricks" up databricks azure
 check "an unknown folder is refused" "exit" down bootstrap
 check "a folder others are built on is not destroyed first" "exit" down databricks
@@ -90,8 +98,8 @@ NO_GITHUB=yes check "bootstrap needs a GitHub sign-in" "exit" bootstrap
 FAIL_ON=bootstrap check "a failed first run can be repeated" "apply bootstrap,exit" bootstrap
 check "bootstrap starts locally, then moves its state" "apply bootstrap,migrate bootstrap" bootstrap
 ACCOUNT_EXISTS=yes check "later bootstrap runs use the stored state" "apply bootstrap" bootstrap
-check "plan changes nothing" "plan azure,plan foundry,plan databricks,plan databricks-gateway" plan
-EMPTY=azure check "plan skips what cannot be planned yet" "plan azure,plan foundry" plan
+check "plan changes nothing" "plan azure,plan foundry,plan databricks,plan databricks-gateway,plan app-hosting" plan
+EMPTY=azure check "plan skips what cannot be planned yet" "plan azure,plan foundry,plan app-hosting" plan
 SUBSCRIPTION="" ARM_USE_OIDC=true check "deploy plans, then applies, without asking" "plan azure,apply azure,plan foundry,apply foundry" deploy azure foundry
 if grep -q private "$work/out"; then echo "FAIL deploy printed IDs or outputs"; exit 1; fi
 FAIL_ON=azure check "deploy stops at a failure" "plan azure,exit" deploy
@@ -120,3 +128,21 @@ if [ "$(grep -c '^::add-mask::' "$work/out")" != 1 ] || ! grep -q '^::add-mask::
 unset SETTINGS
 SIGNED_OUT=yes check "settings stops when the storage cannot be opened" "exit" settings restore
 check "settings needs to know which way" "exit" settings
+
+# Only hashes cross the approval boundary. Existing local deploy behavior is tested above.
+export GITHUB_OUTPUT="$work/review"
+GITHUB_ACTIONS=true check "GitHub records the reviewed plan" "plan azure" plan azure
+approved="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT")"
+[[ "$approved" =~ ^azure=[a-f0-9]{64},$ ]] || { echo "FAIL bad plan receipt"; exit 1; }
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" check "unchanged plan can proceed" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" ACTION=update check "different action needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" OUTPUTS='{"x":{"actions":["create"],"after":"private-value"}}' check "changed output needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="" check "missing plan never applies" "exit" deploy azure
+GITHUB_ACTIONS=true EMPTY=azure check "unplanned dependent is blocked" "exit" plan databricks
+GITHUB_ACTIONS=true ACTION=delete check "review shows removals" "plan azure" plan azure
+removal="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true ACTION=delete APPROVED_PLAN="$removal" check "approval alone never permits removal" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true ACTION=delete ALLOW_DELETE=yes APPROVED_PLAN="$removal" check "explicitly approved removal" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true check "review related folders" "plan azure,plan databricks" plan azure databricks
+related="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true APPROVED_PLAN="$related" check "replan dependent only" "plan azure,plan databricks,apply azure,plan databricks,apply databricks" deploy azure databricks

@@ -4,7 +4,7 @@ A guided tour for someone new to Terraform or to cloud sign-in. Each stop explai
 where this repo uses it, and gives you something to try. Nothing under "Try" changes the cloud; stop 7
 has you edit one local file and undo it. Read [how it fits together](ARCHITECTURE.md) first, and keep the [glossary](GLOSSARY.md) open.
 
-Run commands from the repo's top folder, with Terraform 1.9 or newer installed. The real plans work only for
+Run commands from the repo's top folder, with Terraform 1.17 or newer installed. The real plans work only for
 someone with access to this repo's own Azure subscription: sign in with `az login`, then get the ignored
 settings files with `make settings-restore`. Everyone else can read the code and run the tests in
 stop 7, which need no account.

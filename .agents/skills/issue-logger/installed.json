@@ -1,0 +1,10 @@
+{
+  "version": "1.0.0",
+  "files": {
+    ".agents/skills/issue-logger/SKILL.md": "b6c447914b33fc41436f2b29fd07badb00a0f8ceceef1a7267ba07ef5ea1e4ee",
+    "scripts/issues.py": "32147964d91378ca122a7e3274642a8646c9b35edbcb4d8bce7d180aebb9ddec",
+    "scripts/issues.mk": "da51a200de2583297a8da476873153dd331e65ae3524086ff57a4128bb5521df",
+    "scripts/test_issues.py": "226dc6dfdc4f4f8923c1ced77694efe15c89bd2669ce0d691a7a594e59968e91",
+    ".claude/skills/issue-logger/SKILL.md": "b6c447914b33fc41436f2b29fd07badb00a0f8ceceef1a7267ba07ef5ea1e4ee"
+  }
+}

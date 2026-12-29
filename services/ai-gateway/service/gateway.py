@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
 import os
@@ -26,7 +27,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -34,7 +35,21 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from . import attest, gemini, identity, messages, prices, providers, realtime_voice, responses, signin, speech, tester, usage
+from . import (
+    attest,
+    credits,
+    gemini,
+    identity,
+    messages,
+    prices,
+    providers,
+    realtime_voice,
+    responses,
+    signin,
+    speech,
+    tester,
+    usage,
+)
 from .ledger import CapReached, Ledger, Reservation, Unsure
 from .settings import Settings
 from .storage import Store, StoreError, TableStore
@@ -127,6 +142,9 @@ class Gateway:
         call_seconds: float = CALL_SECONDS,
     ) -> None:
         self.settings = settings
+        self.clock = now
+        self.paused_until: dict[str, datetime] = {}
+        self.routes = credits.read(os.environ.get("GATEWAY_CREDITS", ""), settings.models)
         self.client = client
         self.tokens = Tokens(client)
         self.store = store or TableStore.for_account(
@@ -253,6 +271,48 @@ class Gateway:
         }
         _log("refused", **{name: value for name, value in line.items() if value is not None})
 
+    async def _reserve_route(self, checked, caller, record):
+        # Only try a different lab *before* dispatch. An uncertain write or response
+        # must never lead to a second charge or a second delivery of the prompt.
+        default = self.settings.models[checked.logical]
+        offers, fallback = self.routes.get(checked.logical, ([], True))
+        for offer in [*offers, *([None] if fallback else [])]:
+            model = offer.model if offer else default
+            lab, _ = providers.split_model(model)
+            if checked.logical in self.routes:
+                now = self.clock()
+                if self.paused_until.get(lab, now) > now or (offer and not offer.current(now)):
+                    continue
+            if offer:
+                try:
+                    config = {
+                        "anthropic": providers.AnthropicConfig,
+                        "openai": providers.OpenAIConfig,
+                        "foundry": providers.FoundryConfig,
+                        "google": providers.GoogleConfig,
+                    }
+                    config[lab].from_env(os.environ)
+                except providers.ConfigError:
+                    continue
+            try:
+                body, tokens = self._ready(checked, model)
+            except messages.BadRequest:
+                if offer:
+                    continue
+                raise
+            amount = prices.worst_case(model, tokens, checked.max_tokens)
+            record.update(provider=lab, model=model)
+            if checked.logical in self.routes:
+                record["route"] = "credit_estimate" if offer else "standard"
+            try:
+                args = (uuid.uuid4().hex, caller.app, caller.install, lab, amount)
+                held = await self.ledger.reserve(*args, **({"offer": offer} if offer else {}))
+                return model, lab, body, held
+            except CapReached as exc:
+                if not offer or exc.which not in ("credit", "provider_month"):
+                    raise
+        raise CapReached("credit")
+
     async def model_call(self, request: Request, request_id: str) -> Response:
         began, began_ns = time.perf_counter(), time.time_ns()
         deadline = asyncio.get_running_loop().time() + self.call_seconds
@@ -269,11 +329,9 @@ class Gateway:
                 )
             model = self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
-            body, prompt_tokens = self._ready(checked, model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
-        amount = prices.worst_case(model, prompt_tokens, checked.max_tokens)
 
         feature = request.headers.get("x-gateway-feature", "")
         record: dict[str, Any] = {
@@ -289,10 +347,9 @@ class Gateway:
         }
 
         try:
-            held = await self.ledger.reserve(
-                # A name of its own, so that its row cannot be matched with a trace.
-                uuid.uuid4().hex, caller.app, caller.install, lab, amount
-            )
+            model, lab, body, held = await self._reserve_route(checked, caller, record)
+        except messages.BadRequest as exc:
+            raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
         except CapReached as exc:
             record |= {
                 "outcome": "cap_reached",
@@ -497,6 +554,11 @@ class Gateway:
             busy = False
         if busy:
             retry = exc.retry_after or ""
+            if self.routes:
+                # Future requests only. Bound the wait and never retry the failed prompt.
+                seconds = int(retry) if re.fullmatch(r"[0-9]{1,5}", retry) else 60
+                until = self.clock() + timedelta(seconds=max(1, min(3600, seconds)))
+                self.paused_until[lab] = max(until, self.paused_until.get(lab, until))
             headers = {"Retry-After": retry} if retry.isascii() and retry.isdigit() else {}
             if exc.status == 429 or exc.kind == "rate_limit_error":
                 return Problem(429, "rate_limit_error", "the model provider is busy", headers)
@@ -579,6 +641,18 @@ def _too_many(who: str) -> Problem:
 def _address(request: Request) -> str:
     """Who is asking, for the request limit only; never logged. The platform's
     front door adds the caller's address last, after anything the caller made up."""
+    mode = os.environ.get("GATEWAY_CLIENT_ADDRESS", "azure")
+    if mode == "cloudflare":
+        values = request.headers.getlist("cf-connecting-ip")
+        if len(values) == 1 and "%" not in values[0]:
+            try:
+                ip = ipaddress.ip_address(values[0])
+                return str(getattr(ip, "ipv4_mapped", None) or ip)
+            except ValueError:
+                pass
+        raise Problem(400, "invalid_request_error", "invalid client address")
+    if mode != "azure":
+        raise _unavailable("the gateway is not set up")
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
     return forwarded[:64] or (request.client.host if request.client else "")
 

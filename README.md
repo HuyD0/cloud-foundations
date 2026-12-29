@@ -13,7 +13,12 @@ before it recorded, so nothing needs editing after a rebuild.
 | 4 | [`databricks-gateway/`](databricks-gateway/README.md) | The AI gateway's provider and model services | `gateway` workflow on every merge, or you |
 | 5 | [`ai-gateway-foundation/`](ai-gateway-foundation/README.md) | Optional, and kept: the personal AI gateway's identity, which the model providers trust, and its address | You, once |
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | `infrastructure` workflow, or you. The first time after the console steps |
-| 7 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
+| 7 | [`app-hosting/`](app-hosting/README.md) | Kept: the environment where web apps run behind Azure's built-in sign-in. The apps are not here | You, once |
+| 8 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
+
+**Running locally on a Mac?** [Set up k3d and Argo CD](local/README.md) with Docker Desktop. The [optional course alpha](local/course/README.md) uses local PostgreSQL and a separate Microsoft login. Its setup is independent of the hosted stacks.
+
+After deploying a web app, you can [give it a custom address](app-domains/README.md). The optional `app-domains/` folder checks Cloudflare DNS and connects HTTPS in Azure. Run it by name from your Mac. It stays out of bulk commands and GitHub deployments.
 
 These folders are infrastructure only. Code that runs on it is kept apart:
 
@@ -29,7 +34,7 @@ Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? Se
 
 Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
 
-Every folder has been built once. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
+The shared hosting environment is running with a signed-in web app. Remaining checks are listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## One set of commands
 
@@ -46,6 +51,7 @@ The same verbs work for every folder. `WHAT` says which one, and `make help` lis
 
 `make sync` and `make query` copy the AI traces to your Mac and [query them for nothing](docs/TRACES.md).
 [What costs money](docs/COSTS.md) says what to ask about before running it.
+`make issues` shows the [open problems](docs/ISSUES.md). Security findings are never in it: they stay on the owner's computer.
 
 GitHub runs these same commands, so a workflow says when and for which folder, and the `Makefile` says what
 happens. [`stack.sh`](stack.sh) does the work for infrastructure.
@@ -62,7 +68,7 @@ would rebuild everything. So treat what is called `dev` with care: the TestFligh
 
 ## Build, destroy, rebuild
 
-You need Terraform 1.9 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
+You need Terraform 1.17 or newer, the Azure, Databricks and GitHub CLIs, and Python 3. You must be Owner of
 the Azure subscription, Global Administrator in Entra ID, a Databricks account admin, and admin of the
 GitHub repo, which must already have the name in `settings.json`.
 
@@ -84,13 +90,15 @@ the cause and run the same command again.
   See [after a rebuild](databricks/README.md#daily-drill-after-a-rebuild).
 - `ai-gateway-foundation/`, `ai-gateway/` and `gcp/` are skipped until their `terraform.tfvars` exists.
 - `make settings-save` copies those files to the state storage, and `make settings-restore` gets them back.
-- `make destroy WHAT=all` leaves `ai-gateway-foundation/` alone. Rebuilding it would break the gateway's sign-in to Anthropic and OpenAI.
+- `make destroy WHAT=all` leaves `ai-gateway-foundation/` and `app-hosting/` alone. Rebuilding the first would break the gateway's sign-in to Anthropic and OpenAI. Rebuilding the second would change the apps' web addresses.
 - **The workspace gets a new address on every rebuild.** Daily Drill must be given the new one, and `make deploy WHAT=ai-gateway` gives it to the gateway:
   `terraform -chdir=databricks output -raw workspace_host`
 - While things are down, the `gateway` and `ai-gateway` workflows fail. That is expected. `infrastructure` builds everything again,
   so do not approve it if you want things to stay down.
 
 ## Deploying from GitHub
+
+[Disposable runners on a Mac](runners/README.md) handle selected private Linux checks in a fresh Apple container per job. Public pull requests still run on GitHub.
 
 After `bootstrap`, GitHub Actions deploys the Azure and Databricks folders and the personal AI gateway's code. The
 same `make` commands still work from your own machine. No passwords or keys are stored: Azure and Databricks trust
@@ -105,7 +113,7 @@ GitHub's own token, only for this repo, and only after you approve the job.
 
 1. Open a pull request. `main` accepts only pull requests whose checks passed.
 2. Merge it.
-3. Approve the job that starts. `infrastructure` asks twice: before it may look, and again when its page lists what
+3. Approve the job that starts. Both Terraform workflows ask twice: before it may look, and again when its page lists what
    would change. With nothing to change it does not ask the second time.
 
 This repo is public, so its logs are too: they show the names of things that change, not their IDs or values. An error from Azure or
@@ -116,14 +124,20 @@ Actions tab with **Allow deleting and replacing things** ticked. Removing a whol
 **Changed a `terraform.tfvars` file?** Git does not see it. Run `make settings-save`, then start `infrastructure` by
 hand. GitHub always uses the saved copy, so an unsaved change would be undone by the next run.
 
+The two Terraform workflows and the gateway app share one deployment queue. Terraform
+approval records a fingerprint of planned changes. A changed or incomplete plan stops the deployment. Apply a prerequisite
+separately if Terraform cannot plan its dependent folder yet. If a later folder changes
+after a prerequisite is applied, review a fresh plan for the remaining work.
+
 **A run that waits for you holds back the next one.** Reject it if you no longer want it.
 
-Three folders stay on your machine, and are rarely touched:
+Four folders stay on your machine, and are rarely touched:
 
 | Folder | Why |
 |---|---|
 | `bootstrap/` | It decides what the workflows may do. A workflow that could change it could give itself anything |
 | `ai-gateway-foundation/` | Built once and kept. It would need the right to hand out permissions in Entra ID, which is as good as being its administrator |
+| `app-hosting/` | Built once and kept. The apps' web addresses depend on it |
 | `gcp/` | It signs in to Google as you, to reach your billing account |
 
 ## Who uses this
@@ -153,6 +167,7 @@ Inside it, a resource group holds things that are built and destroyed together:
 | `rg-platform-dev-eastus2-<random>` | Databricks workspace and its storage | Rebuilt |
 | `rg-ai-platform-dev-eastus2-<random>` | Microsoft Foundry and the gateway's identity for it | Rebuilt |
 | `rg-ai-gateway-dev-eastus2` | The personal AI gateway: its identity and hosting environment (kept), and its container, storage and tables (rebuilt) | Permanent |
+| `rg-apps-dev-eastus2` | The environment web apps run in, and its logs | Permanent |
 | each app's own | The app | The app's repo decides |
 
 Entra ID is the one place that says who is in a group. Azure roles and Databricks both follow it.
@@ -242,3 +257,10 @@ make check WHAT=scripts     # shellcheck, and the tests of stack.sh and the Make
 
 They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
 a pull request changes. A change to something shared, such as `settings.json`, checks every folder.
+
+### Optional local gateway
+
+The [migration and recovery guide](local/gateway/README.md) covers private installation, isolated
+PostgreSQL tracing, credit-aware model selection and rollback. The separate
+[identity root](gateway-identity/README.md) is never run by bulk lifecycle commands. No hostname or
+trust is enabled by merging the code alone.

@@ -42,3 +42,20 @@ Once for each metastore, by its owner. Both are free.
 ## What still starts a warehouse
 
 The trace pages in Databricks, dashboards, Genie, and SQL run through the Databricks command line. Use `make query` for questions about the past, and the trace pages for a call from today.
+
+## When the optional gateway is installed
+
+The archive remains read-only during a query. The [local release](../local/gateway/README.md)
+reads its own PostgreSQL-backed MLflow experiments through a private socket. A temporary view
+combines those records and the historical archive, deduplicating phone reports across both.
+`origin` distinguishes the two gateways. `route` records a credit estimate or a standard choice
+when a policy is enabled. Neither field identifies a person.
+
+```sh
+make query OFFLINE=1 SQL="select origin, app, build, count(*) from calls group by all"
+make gateway-credits
+```
+
+A failed local export stops a combined query to prevent showing an incomplete total. Restore the
+bridge and check the gateway. The historical copy remains untouched. The report includes only
+recorded traces, so corroborate any retirement decision with independent access logs.

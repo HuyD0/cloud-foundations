@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: connector}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: connector}}
+  template:
+    metadata: {labels: {app: connector}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: cloudflared
+          image: docker.io/cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+          args:
+            - tunnel
+            - --config
+            - /etc/cloudflared/config.yaml
+            - --no-autoupdate
+            - --metrics
+            - 0.0.0.0:2000
+            - --edge-ip-version
+            - "4"
+            - run
+            - --credentials-file
+            - /etc/identity/credentials.json
+            - $(TUNNEL_ID)
+          env:
+            - name: TUNNEL_ID
+              valueFrom:
+                secretKeyRef: {name: connector-identity, key: id}
+          readinessProbe:
+            httpGet: {path: /ready, port: 2000}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 300m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: rules, mountPath: /etc/cloudflared, readOnly: true}
+            - {name: identity, mountPath: /etc/identity, readOnly: true}
+      volumes:
+        - name: rules
+          configMap: {name: tunnel-rules}
+        - name: identity
+          secret:
+            secretName: connector-identity
+            defaultMode: 0440
+            items: [{key: credentials.json, path: credentials.json}]

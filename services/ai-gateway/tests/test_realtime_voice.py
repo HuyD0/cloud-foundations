@@ -7,16 +7,18 @@ import json
 import logging
 import wave
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
 
-from service import gateway as gw
+from service import credits, gateway as gw
 from service import realtime_voice as rt
-from service.ledger import CapReached, Unsure
+from service.allowance import Balance
+from service.ledger import CapReached, Ledger, Unsure
 from service.speech import Unavailable
-from service.storage import StoreError
+from service.storage import MemoryStore, StoreError
 from service.traces import only_listed
 from test_gateway import lines
 from test_speech import URL, apple, auth, make, voice  # noqa: F401
@@ -478,3 +480,28 @@ async def test_a_refused_connection_is_named_and_free(monkeypatch, status, outco
         assert (reading.outcome, reading.cost) == (outcome, 0)
     finally:
         await runner.cleanup()
+
+
+async def test_a_paid_reading_uses_up_the_same_openai_credit():
+    """Credit routing must see what the voice spent, or it would promise it twice."""
+    now, model = datetime(2030, 1, 4, tzinfo=UTC), "openai/gpt-5.4-mini"
+    expires = now + timedelta(hours=1)
+    credit = credits.Offer(model, expires, Balance.parse({
+        "checked": now.isoformat(), "expires": expires.isoformat(),
+        "remaining_micros": 80_000, "enabled_models": [model],
+    }))
+    limits = SimpleNamespace(
+        install_day_cap=500_000, install_month_cap=500_000, provider_month_cap=500_000
+    )
+    ledger = Ledger(MemoryStore(), limits, lambda: now)
+    app = SimpleNamespace(name="example", day_cap=500_000)
+    await ledger.reserve("voice", app, "phone", "openai", 70_000, voice_month_cap=70_000)
+    with pytest.raises(CapReached) as over:
+        await ledger.reserve("text", app, "phone", "openai", 10_001, offer=credit)
+    assert over.value.which == "credit"
+    # A text call that fits the credit does not touch the separate voice limit.
+    held = await ledger.reserve("fits", app, "phone", "openai", 10_000, offer=credit)
+    assert not any(key.startswith("voice_") for key in held.counters)
+    with pytest.raises(CapReached) as full:
+        await ledger.reserve("again", app, "phone", "openai", 1, voice_month_cap=70_000)
+    assert full.value.which == "voice_month"
