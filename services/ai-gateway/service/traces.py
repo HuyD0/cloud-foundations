@@ -24,7 +24,7 @@ os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
 os.environ["MLFLOW_MODEL_CATALOG_URI"] = ""
 
 FIELDS = (
-    "request_id", "lab_request_id", "app", "install", "feature", "logical_model",
+    "request_id", "lab_request_id", "app", "app_channel", "install", "feature", "logical_model",
     "provider", "model", "outcome", "status", "stop_reason", "input_tokens", "cache_read_tokens",
     "cache_write_tokens", "output_tokens", "cost_micros", "cost_basis", "first_event_ms",
     "first_text_ms", "first_chunk_us", "provider_offset_us", "provider_us", "requested_model",
@@ -46,7 +46,7 @@ def only_listed(record: dict[str, Any]) -> dict[str, Any]:
 
 
 # What traces can be filtered by in MLflow. Every copy of the gateway uses the same names.
-TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap",
+TAGS = ("app", "app_channel", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap",
         "source", "verdict", "os_version", "provider", "route", "prompt_cache",
         "input_kind", "output_format")  # fmt: skip
 

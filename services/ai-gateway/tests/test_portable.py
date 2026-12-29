@@ -354,6 +354,19 @@ def test_tester_preview_uses_private_files_and_the_staged_settings(monkeypatch, 
     authority.save(path, EXAMPLE.read_bytes())
     assert runtime.worker_settings()["GATEWAY_TESTER_MODELS"] == EXAMPLE.read_text()
     assert runtime.check_tester().tester.test_models == json.loads(EXAMPLE.read_text())
+    alpha = tmp_path / "alpha-apps.json"
+    assert not runtime.check_tester().alpha_ids
+    ids = {"play": apps["play"]["app_id"] + ".dev"}
+    authority.save(alpha, json.dumps(ids).encode())
+    assert runtime.check_tester().alpha_ids == ids
+    alpha.chmod(0o644)
+    with pytest.raises(ValueError):
+        runtime.worker_settings()
+    alpha.unlink()
+    alpha.symlink_to(EXAMPLE)
+    with pytest.raises(ValueError):
+        runtime.worker_settings()
+    alpha.unlink()
     path.chmod(0o644)
     with pytest.raises(ValueError):
         runtime.worker_settings()

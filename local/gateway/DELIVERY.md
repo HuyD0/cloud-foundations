@@ -44,6 +44,9 @@ reporting dependencies available on the Mac. No cloud management certificate is 
    Every enabled choice is required. For example, enabling only `test-gemini` requires
    one Gemini test. Enabling both adds a separate OpenAI approval. With no choices,
    delivery stops. A tester file change needs a separate approved installation first.
+   An optional [signed Alpha identity](README.md#share-a-phone-apps-budget-with-alpha)
+   needs separate owner approval before staging. The settings check covers the presence
+   and contents of `alpha-apps.json`. Any change during review invalidates approval.
 3. Leave the working configuration in place. Handle changes to credentials, tunnel routes,
    app lists, trace experiments and database versions separately. Back up PostgreSQL before
    data changes using [the recovery guide](README.md#backup-rebuild-and-removal).

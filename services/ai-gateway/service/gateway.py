@@ -349,6 +349,8 @@ class Gateway:
             "build": _build(request.headers.get("x-gateway-build", "")),
             "app_version": _app_version(request.headers.get("user-agent", "")),
         }
+        if caller.app.is_alpha:
+            record["app_channel"] = "alpha"
 
         try:
             model, lab, body, held = await self._reserve_route(
@@ -895,6 +897,8 @@ async def _usage(gateway: Gateway, request: Request, request_id: str) -> Respons
     build = _build(request.headers.get("x-gateway-build", ""))
     for record, _, _ in reports:
         record |= {"app": caller.app.name, "install": caller.install[:12], "build": build}
+        if caller.app.is_alpha:
+            record["app_channel"] = "alpha"
     if reports and caller.app.experiment is not None:
         gateway.spawn(gateway.reports(caller.app.experiment, reports))
     _log("usage", request_id=request_id, app=caller.app.name, taken=len(reports),

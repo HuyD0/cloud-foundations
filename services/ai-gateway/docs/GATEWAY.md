@@ -206,6 +206,7 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | Name | Default | What it is |
 |---|---|---|
 | `GATEWAY_APPS` | off | JSON, one entry per app: `{"play": {"app_id": "TEAMID1234.com.example.play", "models": ["play-planner"]}}`. Optional per app: `day_usd`, `trace_experiment` |
+| `GATEWAY_ALPHA_APPS` | off | Optional map from an existing app name to its exact signed Alpha identity on the same Apple team. See [sharing a budget](../../../local/gateway/README.md#share-a-phone-apps-budget-with-alpha). |
 | `GATEWAY_TESTER` | off | JSON, written by Terraform: what a token from Entra must say, whose models it opens (`app`) and its daily limit (`day_usd`). See [above](#calling-it-from-a-computer) |
 | `GATEWAY_TESTER_MODELS` | off | Optional [tester-only model choices](#test-one-provider) for short provider checks |
 | `ANTHROPIC_MODEL` | required | The model behind every logical name, from any lab. It must have a price in `service/prices.py` |

@@ -31,10 +31,14 @@ def worker_settings():
     env = {"GATEWAY_APPS": json.dumps(read("apps.json"))}
     if (ROOT / "credits.json").exists():
         env["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
-    path = ROOT / "tester-models.json"
-    if path.exists() or path.is_symlink():
-        # Preserve duplicate keys so the service can reject ambiguous choices.
-        env["GATEWAY_TESTER_MODELS"] = authority.private(path).read_text()
+    for filename, key in (("tester-models.json", "GATEWAY_TESTER_MODELS"),
+                          ("alpha-apps.json", "GATEWAY_ALPHA_APPS")):
+        path = ROOT / filename
+        if path.exists() or path.is_symlink():
+            # Preserve duplicate keys so the service can reject ambiguous choices.
+            env[key] = authority.private(path).read_text()
+    # A launch environment alone must never grant an extra phone access.
+    env.setdefault("GATEWAY_ALPHA_APPS", "{}")
     return env
 
 
