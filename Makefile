@@ -91,6 +91,7 @@ check/scripts:
 	$(UV) run -q --script tests/course-test.py
 	$(UV) run -q --script tests/course-tunnel-test.py
 	$(UV) run -q --script tests/course-beta-test.py
+	python3 -IB tests/course-release-test.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(MAKE) --no-print-directory gateway-billing-test

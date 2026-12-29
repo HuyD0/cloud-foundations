@@ -1,0 +1,441 @@
+"""Local Daily Drill web releases. Only the image override on one Argo Application can change."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+from datetime import datetime, timezone
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+BASE = HOME / "Library/Application Support/foundations-web"
+HERE = Path(__file__).resolve().parent
+ALPHA, BETA = "local-course", "local-course-beta"
+NODE = "k3d-foundations-server-0"
+IMAGE = "local.invalid/daily-drill:"
+OVERRIDE = "local.invalid/course="
+SHA = r"[a-f0-9]{40}"
+ID = r"sha256:[a-f0-9]{64}"
+GH = "/opt/homebrew/bin/gh"
+INPUTS = ("deploy/app/Dockerfile", "deploy/app/Dockerfile.dockerignore", "src", "content-packs",
+          ".claude/skills/vet-ai-use-case", "pyproject.toml", "uv.lock")
+
+
+class Hold(Exception):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Hold(reason)
+
+
+def run(*args, timeout=35, data=None):
+    return subprocess.check_output(args, input=data, text=True, stderr=subprocess.DEVNULL,
+                                   timeout=timeout, errors="replace").strip()
+
+
+def save(name, value):
+    with tempfile.NamedTemporaryFile(dir=BASE, mode="w", delete=False) as tmp:
+        json.dump(value, tmp, sort_keys=True)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, BASE / name)
+
+
+def read(name):
+    path = BASE / name
+    if not path.exists():
+        return {}
+    require(not path.is_symlink() and path.stat().st_uid == os.getuid()
+            and path.stat().st_mode & 0o077 == 0, "Check private release records.")
+    return json.loads(path.read_text())
+
+
+def gh(repo, path):
+    return json.loads(run(GH, "api", "--hostname", "github.com", "--method", "GET", f"repos/{repo}/{path}"))
+
+
+def head(repo):
+    sha = gh(repo, "branches/main")["commit"]["sha"]
+    require(re.fullmatch(SHA, sha), "Invalid main revision.")
+    return sha
+
+
+def files(repo, sha):
+    commit = gh(repo, "commits/" + sha)
+    require(commit["sha"] == sha and 0 < len(commit["files"]) < 300, "Missing or excessive push diff.")
+    return {p for f in commit["files"] for p in (f["filename"], f.get("previous_filename")) if p}
+
+
+def evidence(repo, sha, verify):
+    """Always require the app image check in addition to the app's current conditional gates."""
+    requests = {}
+
+    def api(path):
+        if path not in requests:
+            requests[path] = gh(repo, path)
+            if "jobs" in requests[path]:
+                require(all("self-hosted" in job["labels"] for job in requests[path]["jobs"]
+                            if job.get("conclusion") == "success"), "Unexpected hosted job.")
+        return requests[path]
+
+    # Require an image check even if the latest merge alone would not select it.
+    changed = files(repo, sha) | {"deploy/app/Dockerfile"}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify(api, sha, None, sha, changed)
+    except SystemExit as exc:
+        raise Hold(str(exc).removeprefix("HOLD. ")) from None
+    runs = next(value["workflow_runs"] for value in requests.values() if "workflow_runs" in value)
+    matches = [r for r in runs if r["path"] == ".github/workflows/app-image.yml"
+               and r["head_sha"] == sha and r["event"] == "push" and r["head_branch"] == "main"]
+    require(matches, "Missing main image check.")
+    latest = max(matches, key=lambda row: row["id"])
+    project = latest["repository"]
+    require(project["private"] and project["full_name"] == repo
+            and latest["actor"]["id"] == latest["triggering_actor"]["id"] == project["owner"]["id"]
+            and latest["status"] == "completed" and latest["conclusion"] == "success",
+            "Expected the owner's successful private main image job.")
+    run_id, attempt = int(latest["id"]), int(latest["run_attempt"])
+    jobs = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+    job, = [job for job in jobs if job["name"] == "check"]
+    require({"self-hosted", "macOS"} <= set(job["labels"]) and job["conclusion"] == "success"
+            and job["head_sha"] == sha, "Wrong image runner or revision.")
+    return {"commit": sha, "run": run_id, "attempt": attempt, "job": int(job["id"])}
+
+
+def image_proof(repo, job):
+    # Read privately. Never display, store or execute the log.
+    raw = run(GH, "api", "--hostname", "github.com", "--method", "GET", "--allow-escape-sequences",
+              f"repos/{repo}/actions/jobs/{job['job']}/logs")
+    records = re.findall(r"(?m)^(?:[\dT:.-]+Z )?Verified web image (" + SHA + ") (" + ID + r")\r?$", raw)
+    require(len(records) == 1 and records[0][0] == job["commit"], "No unique tested image receipt for this run.")
+    return dict(job, digest=records[0][1])
+
+
+def docker(*args, timeout=35):
+    return run("/usr/local/bin/docker", "--context", "desktop-linux", *args, timeout=timeout)
+
+
+def cluster(*args, timeout=35):
+    return docker("exec", NODE, *args, timeout=timeout)
+
+
+def kube(ns, *args):
+    return cluster("kubectl", "--request-timeout=15s", "-n", ns, *args)
+
+
+def node_image(commit):
+    return cluster("crictl", "inspecti", "-o", "go-template", "--template", "{{.status.id}}", IMAGE + commit)
+
+
+def check_node():
+    require(docker("context", "inspect", "desktop-linux", "--format", "{{.Endpoints.docker.Host}}").startswith("unix://")
+            and docker("inspect", "--type", "container", "--format",
+                       '{{index .Config.Labels "foundation.local/managed"}} {{.State.Running}}', NODE) == "mac true",
+            "Start the existing local cluster or inspect its identity.")
+
+
+def selected(ns, config):
+    require(ns in (ALPHA, BETA), "Unknown environment.")
+    app = json.loads(kube("argocd", "get", "applications.argoproj.io", ns, "-o", "json"))
+    spec = app["spec"]
+    source = spec["source"]
+    repo = config["foundation"]
+    directory = "local/course/" + ("beta/" if ns == BETA else "") + "workload"
+    require(spec["project"] == ns and spec["destination"] == {
+                "server": "https://kubernetes.default.svc", "namespace": ns}
+            and source["repoURL"] == repo and source["path"] == directory
+            and re.fullmatch(SHA, source["targetRevision"]) and not spec.get("sources")
+            and spec["syncPolicy"]["automated"].get("selfHeal") is True
+            and spec["syncPolicy"]["automated"].get("enabled", True)
+            and not app["metadata"].get("deletionTimestamp"), "Unexpected Argo target or sync settings.")
+    image, = source["kustomize"]["images"]
+    sha = image.removeprefix(OVERRIDE + IMAGE)
+    require(re.fullmatch(SHA, sha) and image == OVERRIDE + IMAGE + sha, "Unrecognized Argo image override.")
+    return app, sha
+
+
+def live(ns, config):
+    app, sha = selected(ns, config)
+    sync = app["status"]["sync"]
+    require(sync["status"] == "Synced" and app["status"]["health"]["status"] == "Healthy"
+            and sync["revision"] == app["spec"]["source"]["targetRevision"]
+            and sync["comparedTo"]["source"] == app["spec"]["source"], "Argo has not verified this selection.")
+    pods = json.loads(kube(ns, "get", "pods", "-l", "app=course", "-o", "json"))["items"]
+    require(len(pods) == 1, "Expected one live course pod.")
+    pod = pods[0]
+    status, = [c for c in pod["status"]["containerStatuses"] if c["name"] == "course"]
+    digest = status["imageID"]
+    require(not pod["metadata"].get("deletionTimestamp") and pod["status"]["phase"] == "Running"
+            and status["ready"] and status["image"] == IMAGE + sha and re.fullmatch(ID, digest)
+            and node_image(sha) == digest and kube(ns, "exec", pod["metadata"]["name"], "-c", "course",
+                                                "--", "cat", ".drill-version") == sha,
+            "Course readiness, embedded version or image ID does not match.")
+    return {"commit": sha, "digest": digest, "config": app["spec"]["source"]["targetRevision"],
+            "uid": app["metadata"]["uid"]}
+
+
+def changed(repo, old, sha):
+    if old == sha:
+        return False
+    data = gh(repo, f"compare/{old}...{sha}?per_page=1")
+    require(data["status"] == "ahead" and data["behind_by"] == 0 and len(data["files"]) < 300,
+            "Inspect the web change range before rolling out.")
+    return any(p == root or p.startswith(root + "/") for file in data["files"]
+               for p in (file["filename"], file.get("previous_filename", "")) for root in INPUTS)
+
+
+def stage(candidate):
+    """Local Docker to k3d, with no build, pull or registry write."""
+    digest, sha = candidate["digest"], candidate["commit"]
+    checked = "local.invalid/daily-drill-tested:{}-{}-{}".format(
+        candidate["run"], candidate["attempt"], digest.split(":")[1])
+    target = IMAGE + sha
+    require(docker("image", "inspect", "-f", "{{.Id}}", checked) == digest, "Tested image ID changed.")
+    existing = docker("image", "ls", "--no-trunc", "--format", "{{.ID}}", "--filter", "reference=" + target)
+    require(existing in ("", digest), "Local release tag already refers to different content.")
+    refs = json.loads(cluster("crictl", "images", "-o", "json"))["images"]
+    imported = [row["id"] for row in refs if target in (row.get("repoTags") or [])]
+    require(imported in ([], [digest]), "The cluster already knows a different image for this revision.")
+    if not existing:
+        docker("tag", digest, target)
+    if not imported:
+        run("/opt/homebrew/bin/k3d", "image", "import", target, "--cluster", "foundations", timeout=240)
+    require(node_image(sha) == digest, "Imported image differs from the CI receipt.")
+
+
+def health(ns):
+    command = "course-check" if ns == ALPHA else "course-beta-verify"
+    run(str(BASE / "local/cluster.sh"), command, timeout=540)
+
+
+def backup(ns):
+    path = BASE / "backups" / ns
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not path.is_symlink() and not path.stat().st_mode & 0o077, "Check backup permissions.")
+    archives = list(path.iterdir())
+    require(len(archives) < 12 and sum(x.stat().st_size for x in archives) < 2 * 1024**3,
+            "Review local database backups before another rollout.")
+    output = run("/usr/bin/env", "BACKUP=" + str(path), str(BASE / "local/cluster.sh"),
+                 "course-backup" if ns == ALPHA else "course-beta-backup", timeout=240)
+    target = Path(output.split("Backup written to ")[-1].strip())
+    require(target.parent == path and target.stat().st_size > 0 and not target.stat().st_mode & 0o077,
+            "Check the database backup.")
+    return target.name
+
+
+def replace(ns, config, old, new):
+    """Compare the current Argo resource and change a single array element atomically."""
+    app, sha = selected(ns, config)
+    meta = app["metadata"]
+    require(sha == old["commit"] and meta["uid"] == old["uid"]
+            and app["spec"]["source"]["targetRevision"] == old["config"]
+            and node_image(new["commit"]) == new["digest"], "Deployment changed. Inspect before continuing.")
+    path = "/spec/source/kustomize/images/0"
+    ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
+           {"op": "test", "path": "/metadata/uid", "value": old["uid"]},
+           {"op": "test", "path": path, "value": OVERRIDE + IMAGE + sha},
+           {"op": "replace", "path": path, "value": OVERRIDE + IMAGE + new["commit"]}]
+    kube("argocd", "patch", "applications.argoproj.io", ns, "--type=json", "-p", json.dumps(ops))
+
+
+def wait_for(ns, config, expected):
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        try:
+            ready = live(ns, config) == expected
+        except (Hold, KeyError, ValueError, subprocess.SubprocessError):
+            ready = False
+        if ready:
+            health(ns)
+            require(live(ns, config) == expected, "Pod changed during verification.")
+            return
+        time.sleep(5)
+    raise Hold("Rollout failed verification.")
+
+
+def transition(ns, config, before, candidate, recheck):
+    health(ns)
+    name = backup(ns)
+    require(live(ns, config) == before, "Previous selection moved.")
+    after = dict(before, commit=candidate["commit"], digest=candidate["digest"])
+    recheck()
+    journal = dict(environment=ns, before=before, after=after, backup=name, candidate=candidate)
+    save("pending.json", journal)
+    try:
+        replace(ns, config, before, after)
+        wait_for(ns, config, after)
+    except Exception as exc:
+        # Restore only our own selection. Never touch storage or undo another operator's edit.
+        try:
+            _, current = selected(ns, config)
+            if current == after["commit"]:
+                replace(ns, config, after, before)
+            wait_for(ns, config, before)
+        except Exception:
+            raise Hold("Rollout uncertain. Inspect pending.json and Argo before recovery.") from exc
+        save("failed.json", journal)
+        save("pending.json", {})
+        raise Hold("Rollout failed. Previous image verified. Inspect before retrying.") from exc
+    save(ns + ".json", journal)
+    save("pending.json", {})
+    return after
+
+
+def check_source(config, job):
+    repo = config["repo"]
+    require(head(repo) == job["commit"], "Main advanced. Wait for its checks.")
+    verify = runpy.run_path(str(BASE / "premerge.py"))["verify"]
+    require(evidence(repo, job["commit"], verify) == {k: job[k] for k in ("commit", "run", "attempt", "job")},
+            "CI was rerun. Recheck the image.")
+    require(head(repo) == job["commit"], "Main advanced during verification.")
+
+
+@contextlib.contextmanager
+def slot():
+    guard = runpy.run_path(str(BASE / "mac_job.py"))
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(guard["controller_job"](guard["directory"](), "docker", "course"))
+        except SystemExit as exc:
+            raise Hold("Mac busy or short of resources. Waiting for a later check.") from exc
+        yield
+
+
+def process(config, action, approval=None):
+    require(not read("pending.json"), "Unfinished deployment. Inspect the recorded target and restore it first.")
+    check_node()
+    repo = config["repo"]
+    sha = head(repo)
+    current = live(ALPHA, config)
+    record = read(ALPHA + ".json")
+    if action != "promote" and current["commit"] == sha:
+        if record.get("after") == current:
+            if read(BETA + ".json").get("candidate") == record.get("candidate"):
+                return "Alpha and Beta confirmed at " + sha + "." if live(BETA, config)["digest"] == current["digest"] else "HOLD. Beta changed."
+            return "Alpha verified. Awaiting owner approval. " + sha + " " + current["digest"]
+        return "Existing Alpha matches main without a promotion receipt. No change."
+    if action != "promote" and not changed(repo, current["commit"], sha):
+        return "No web build inputs changed since " + current["commit"] + "."
+    verify = runpy.run_path(str(BASE / "premerge.py"))["verify"]
+    job = evidence(repo, sha, verify)
+    candidate = image_proof(repo, job)
+    require(head(repo) == sha, "Main advanced. Waiting for a new image.")
+    require(read("failed.json").get("candidate") != candidate, "This rollout failed. Inspect and rerun CI.")
+    if action == "plan":
+        return "Eligible for Alpha. " + sha + " " + candidate["digest"]
+    if action == "promote":
+        require(approval == (sha, candidate["digest"]) and current == record.get("after")
+                and record.get("candidate") == candidate and current["commit"] == sha
+                and current["digest"] == candidate["digest"], "Approval does not match the verified Alpha.")
+        target = live(BETA, config)
+        if (target["commit"], target["digest"]) == approval:
+            return "Beta already runs the approved image."
+        with slot():
+            health(ALPHA)
+            def final_check():
+                check_source(config, candidate)
+                require(live(ALPHA, config) == current, "Alpha changed during promotion.")
+            transition(BETA, config, target, candidate, final_check)
+        return "Beta verified. " + sha + " " + candidate["digest"]
+    require(action == "poll", "Unexpected release mode.")
+    with slot():
+        stage(candidate)
+        transition(ALPHA, config, current, candidate, lambda: check_source(config, candidate))
+    return "Alpha verified. Awaiting owner approval. " + sha + " " + candidate["digest"]
+
+
+def restore(config):
+    """Operator recovery after an interrupted patch. Never finish a promotion implicitly."""
+    pending = read("pending.json")
+    require(pending, "No interrupted rollout.")
+    ns, before, after = pending["environment"], pending["before"], pending["after"]
+    require(ns in (ALPHA, BETA), "Unknown environment.")
+    with slot():
+        check_node()
+        app, sha = selected(ns, config)
+        require(app["metadata"]["uid"] == before["uid"] and sha in (before["commit"], after["commit"]),
+                "Selection moved. Inspect Argo manually.")
+        if sha == after["commit"]:
+            replace(ns, config, after, before)
+        wait_for(ns, config, before)
+        save("failed.json", pending)
+        save("pending.json", {})
+    return "Previous web image verified. No data restored."
+
+
+def message(result):
+    prior = read("status.json")
+    save("status.json", {"checked": datetime.now(timezone.utc).isoformat(), "result": result})
+    if prior.get("result") != result:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            run("/usr/bin/osascript", "-e",
+                'display notification "Check the local web release status." with title "Daily Drill web status changed"',
+                timeout=8)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for command in ("plan", "poll", "status"):
+        sub.add_parser(command)
+    promote = sub.add_parser("promote")
+    promote.add_argument("commit")
+    promote.add_argument("digest")
+    promote.add_argument("--owner-approved", action="store_true", required=True)
+    sub.add_parser("restore").add_argument("--owner-approved", action="store_true", required=True)
+    args = parser.parse_args()
+    require(sys.platform == "darwin" and not os.getenv("GITHUB_ACTIONS") and not os.getenv("CI")
+            and not os.getenv("DOCKER_HOST") and not os.getenv("DOCKER_CONTEXT")
+            and HERE == BASE and BASE.stat().st_uid == os.getuid() and not BASE.stat().st_mode & 0o077,
+            "Run the installed controller locally on this Mac.")
+    if args.action == "status":
+        for name in ("status", ALPHA, BETA, "pending", "failed"):
+            row = read(name + ".json")
+            if row:
+                print(name, row.get("checked", ""), row.get("result", row.get("candidate")))
+        return
+    if args.action in ("promote", "restore"):
+        require(sys.stdin.isatty() and args.owner_approved, "Explicit owner approval and a local terminal required.")
+    with (BASE / "controller.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        config = read("config.json")
+        require(re.fullmatch(r"[\w.-]+/[\w.-]+", config["repo"]), "Invalid repository mapping.")
+        try:
+            if args.action == "restore":
+                result = restore(config)
+            else:
+                approval = (args.commit, args.digest) if args.action == "promote" else None
+                result = process(config, args.action, approval)
+        except (Hold, OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+            result = "HOLD. " + (str(exc) if isinstance(exc, Hold) else
+                                 "Cannot verify GitHub, the local cluster or the deployment. Check local state.")
+            if args.action == "poll":
+                message(result)
+                print(result)
+                return
+            raise Hold(result) from None
+        if args.action != "plan":
+            message(result)
+        print(result)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except Hold as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        sys.exit("Controller unavailable or busy. Inspect local status.")
