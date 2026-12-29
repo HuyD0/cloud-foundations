@@ -46,6 +46,8 @@ Use a reviewed staged release with the local database configured.
    both. If a batch fails, recheck the remaining count with a fresh preview. No automatic retry.
    Follow the install and reconnect steps for the reviewed release. Check the gateway and preview again.
 
+Computer tests carry the tag `app=tester` in the linked app's experiment. The expiry preview
+skips them, so they can remain past the app's retention window.
 Only the configured apps' own `gateway.call` and `device.call` traces in the private local MLflow
 store qualify. [MLflow deletion](https://mlflow.org/docs/latest/genai/tracing/observe-with-traces/delete-traces/)
 is permanent in that store. Backups, separate artifact files, Azure logs, the historical archive,
@@ -152,6 +154,44 @@ After separate approval, apply and bind, restart the installed release and test 
 both certificates are valid. To revert, run `make gateway-revert-cert` and restart. A check warns by
 failing within 30 days of expiry. Check monthly. Remove an old public certificate only under a separate
 review after the overlap. The migration guard intentionally refuses deletion.
+
+## Check one provider from a computer
+
+**Off by default.** Use this when a phone normally asks one provider and you need to check
+another. No phone setting, DNS record, tunnel, provider grant or Azure deployment needs to
+change. A computer check still leaves App Attest to verify on a signed phone build.
+
+1. From the repository root run `make check WHAT=services/ai-gateway` for a free rehearsal
+   with simulated sign-in, providers and spending. Look for `check: all passed`.
+2. Start with a working installation with [computer sign-in](../../services/ai-gateway/docs/GATEWAY.md#calling-it-from-a-computer)
+   and local tracing. Stage a reviewed commit with `make gateway-stage`. Review the
+   [example](tester-models.example.json). Keep only the approved names and priced models.
+   Save the selection as `tester-models.json` in the private gateway folder with mode 600
+   (only the owner can read or write it). Leave credentials and phone settings alone.
+3. Run `make gateway-tester-check`. It reads the staged settings offline. With both examples
+   selected it prints `Valid tester choices: test-gemini, test-openai`. This checks configuration
+   only. It cannot prove provider access, an available credit balance or a live reply.
+4. **With installation approval**, run `make gateway-install`, then `make gateway-check`.
+   The installer repeats the settings check before stopping the worker. Installation interrupts
+   requests and stops the connector. If it was connected, restore that same connector with
+   `make gateway-connect` and check again. Keep the existing DNS record.
+5. **A real message may cost money.** Run `make gateway-tester-send` in a terminal to see
+   each installed choice and the amount the gateway would set aside. Press Return to cancel
+   for free. Obtain separate approval for each paid call. Enter just one displayed name,
+   for example `test-gemini`, to send one fixed request through the public gateway.
+   The command uses your existing [Azure CLI sign-in](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token).
+   Never copy a token. The helper prints whether the answer streamed to completion and
+   withholds the text. Check the [local trace](../../services/ai-gateway/docs/GATEWAY.md#test-one-provider)
+   for the chosen provider, result and cost. A failure after sending can still cost money.
+   Do not repeat the call until you have checked the record and obtained fresh approval.
+
+If validation fails, check file permissions, model spelling, provider settings and the linked
+app's trace experiment. A changed app list needs a normal installation with the test file set
+aside first. Changes to the file take effect when the worker starts. If the command and
+worker disagree on the selected model the worker rejects the request before spending.
+To disable these choices, move the file out of the gateway folder to a private
+location and repeat the approved install and reconnect steps. Do this before rolling back to
+a release without the check. The original tester access to one app stays as configured.
 
 ## C. Independent tunnel, after approval
 

@@ -26,6 +26,7 @@ import control
 import origin
 import provision
 import runtime
+import try_provider
 
 NOW = datetime(2030, 1, 4, tzinfo=UTC)
 MODEL = "claude-haiku-5-5"
@@ -337,6 +338,108 @@ def test_plan_gate_is_additive():
     for addr in ("databricks_permissions.traces", "terraform_data.gemini_spend_cap"):
         with pytest.raises(ValueError):
             guard.check(dict(plan, resource_changes=[dict(item, address=addr)]), "gcp")
+
+
+def test_tester_preview_uses_private_files_and_the_staged_settings(monkeypatch, tmp_path):
+    from test_tester import EXAMPLE, ON, SETTINGS
+
+    monkeypatch.setattr(runtime, "ROOT", tmp_path)
+    apps = json.loads(SETTINGS["GATEWAY_APPS"])
+    authority.save(tmp_path / "apps.json", json.dumps(apps).encode())
+    apps["play"].pop("trace_experiment")
+    profile = SETTINGS | ON | {"GATEWAY_APPS": json.dumps(apps)}
+    authority.save(tmp_path / "profile.json", json.dumps({"env": profile}).encode())
+    assert "GATEWAY_TESTER_MODELS" not in runtime.worker_settings()
+    path = tmp_path / "tester-models.json"
+    authority.save(path, EXAMPLE.read_bytes())
+    assert runtime.worker_settings()["GATEWAY_TESTER_MODELS"] == EXAMPLE.read_text()
+    assert runtime.check_tester().tester.test_models == json.loads(EXAMPLE.read_text())
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        runtime.worker_settings()
+    path.unlink()
+    path.symlink_to(EXAMPLE)
+    with pytest.raises(ValueError):
+        runtime.worker_settings()
+    path.unlink()
+    authority.save(path, EXAMPLE.read_bytes())
+    apps["play"]["models"].append("test-openai")
+    profile["GATEWAY_APPS"] = json.dumps(apps)
+    authority.save(tmp_path / "profile.json", json.dumps({"env": profile}).encode(), replace=True)
+    with pytest.raises(ValueError, match="app settings"):
+        runtime.check_tester()
+
+
+def test_installed_check_needs_one_choice_before_any_sign_in(monkeypatch, tmp_path, capsys):
+    from test_tester import CHECKS, SETTINGS
+
+    settings = Settings.from_env(SETTINGS | CHECKS)
+    monkeypatch.setattr(try_provider, "sign_in", lambda *_: pytest.fail("no sign-in expected"))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(ValueError):
+        try_provider.confirm(settings, HOST, tmp_path)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    for answer in ("", "all", "test-openai test-gemini"):
+        monkeypatch.setattr("builtins.input", lambda _: answer)
+        try_provider.confirm(settings, HOST, tmp_path)
+        text = capsys.readouterr().out
+        assert text.count("gateway reservation US$") == 2 and "Cancelled" in text
+    with pytest.raises(ValueError):
+        try_provider.confirm(settings, "other.example.test", tmp_path)
+
+
+@pytest.mark.parametrize("status", [200, 307, 429, 502])
+def test_installed_check_sends_once_without_disclosing_content(monkeypatch, tmp_path, capsys, status):
+    from test_gateway import MARKER, WHOLE
+    from test_tester import CHECKS, SETTINGS
+
+    settings = Settings.from_env(SETTINGS | CHECKS)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda _: "test-openai")
+    seen = []
+
+    def cli(args, **kw):
+        assert args[:3] == ["az", "account", "get-access-token"]
+        assert args[args.index("--scope") + 1] == f"api://{settings.tester.audience}/.default"
+        assert kw["capture_output"] and kw["check"] and kw["env"]["HOME"] == str(tmp_path)
+        return SimpleNamespace(stdout=b"FAKE-TEST-VALUE\n")
+
+    def send(request):
+        seen.append(request)
+        assert request.method == "POST" and request.url.host == HOST
+        assert request.headers["authorization"] == "Bearer FAKE-TEST-VALUE"
+        assert request.headers["X-Gateway-Test-Model"] == settings.tester.test_models["test-openai"]
+        body = json.loads(request.content)
+        assert body["model"] == "test-openai" and body["max_tokens"] == 64
+        return httpx.Response(status, content=WHOLE,
+                              headers={"Content-Type": "text/event-stream", "Location": "https://other.test"})
+
+    client = httpx.Client
+    monkeypatch.setattr(try_provider, "subprocess", SimpleNamespace(run=cli))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(send), **kw))
+    if status == 200:
+        try_provider.confirm(settings, HOST, tmp_path)
+    else:
+        with pytest.raises(ValueError):
+            try_provider.confirm(settings, HOST, tmp_path)
+    text = capsys.readouterr().out
+    assert len(seen) == 1 and (status == 200) == ("stream complete" in text)
+    assert MARKER not in text and "FAKE-TEST-VALUE" not in text and "Ready" not in text
+
+
+def test_invalid_tester_file_stops_install_before_disconnecting(monkeypatch, tmp_path):
+    monkeypatch.setattr(control, "ROOT", tmp_path)
+    authority.save(tmp_path / "tester-models.json", b"{}")
+    monkeypatch.setattr(control, "stop", lambda job: pytest.fail("stopped a running service"))
+
+    def invalid(*args, **options):
+        assert args[-1] == "check-tester"
+        raise ValueError("invalid settings")
+
+    monkeypatch.setattr(control, "run", invalid)
+    monkeypatch.setattr(control, "release", lambda which="current": tmp_path)
+    with pytest.raises(ValueError, match="invalid settings"):
+        control.activate("staged")
 
 
 def test_release_selection_and_safe_dns(monkeypatch, tmp_path):

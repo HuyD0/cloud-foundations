@@ -264,10 +264,11 @@ class Gateway:
         }
         _log("refused", **{name: value for name, value in line.items() if value is not None})
 
-    async def _reserve_route(self, checked, caller, record):
+    async def _reserve_route(self, checked, caller, record, *, test_model=None):
         # Only try a different lab *before* dispatch. An uncertain write or response
         # must never lead to a second charge or a second delivery of the prompt.
-        default = self.settings.models[checked.logical]
+        # A provider check has one destination. Credit routes accept only phone names.
+        default = test_model or self.settings.models[checked.logical]
         offers, fallback = self.routes.get(checked.logical, ([], True))
         for offer in [*offers, *([None] if fallback else [])]:
             model = offer.model if offer else default
@@ -311,20 +312,29 @@ class Gateway:
         raw = await _body(request, self.settings.max_body_bytes)
         try:
             checked = messages.check(raw, self.settings.max_output_tokens)
-            if checked.logical not in caller.app.models:
+            signed_tester = self.settings.tester
+            test_model = None
+            if signed_tester and caller.app is signed_tester.app:
+                test_model = signed_tester.test_models.get(checked.logical)
+            if test_model:
+                _check_test_message(checked)
+                # The installed client may have previewed a different configuration.
+                if request.headers.get("x-gateway-test-model", test_model) != test_model:
+                    raise messages.BadRequest("the test choice changed, check the installed settings")
+            elif checked.logical not in caller.app.models:
                 raise Problem(
                     404,
                     "not_found_error",
                     "this app has no model of that name",
                     reason="model_not_allowed",
                 )
-            model = self.settings.models[checked.logical]
+            model = test_model or self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
 
-        feature = request.headers.get("x-gateway-feature", "")
+        feature = "test" if test_model else request.headers.get("x-gateway-feature", "")
         record: dict[str, Any] = {
             "request_id": request_id,
             "app": caller.app.name,
@@ -341,7 +351,9 @@ class Gateway:
         }
 
         try:
-            model, lab, body, held = await self._reserve_route(checked, caller, record)
+            model, lab, body, held = await self._reserve_route(
+                checked, caller, record, test_model=test_model
+            )
         except messages.BadRequest as exc:
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
         except CapReached as exc:
@@ -394,7 +406,7 @@ class Gateway:
                 await call.close()
             if not isinstance(exc, Exception):
                 raise  # the request was cancelled
-            problem = self._refusal(exc, lab)
+            problem = self._refusal(exc, lab, pause_routes=test_model is None)
             record |= {
                 "outcome": _reason(exc),
                 "status": problem.status,
@@ -558,7 +570,7 @@ class Gateway:
         except Exception as exc:  # noqa: BLE001
             _log("trace_failed", error=type(exc).__name__)
 
-    def _refusal(self, exc: Exception, lab: str) -> Problem:
+    def _refusal(self, exc: Exception, lab: str, *, pause_routes: bool) -> Problem:
         if isinstance(exc, TimeoutError):
             return _unavailable("the model did not answer in time", 504)
         if not isinstance(exc, messages.Refused):
@@ -570,7 +582,7 @@ class Gateway:
             busy = False
         if busy:
             retry = exc.retry_after or ""
-            if self.routes:
+            if self.routes and pause_routes:
                 # Future requests only. Bound the wait and never retry the failed prompt.
                 seconds = int(retry) if re.fullmatch(r"[0-9]{1,5}", retry) else 60
                 until = self.clock() + timedelta(seconds=max(1, min(3600, seconds)))
@@ -674,6 +686,22 @@ def _address(request: Request) -> str:
         raise _unavailable("the gateway is not set up")
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
     return forwarded[:64] or (request.client.host if request.client else "")
+
+
+def _check_test_message(checked: messages.Checked) -> None:
+    """Keep a provider check to one small text request on the usual paid path."""
+    body = checked.body
+    turns = body["messages"]
+    text = turns[0].get("content")
+    if (
+        set(body) != {"model", "stream", "messages", "max_tokens"}
+        or not 16 <= checked.max_tokens <= 128
+        or len(turns) != 1
+        or turns[0] != {"role": "user", "content": text}
+        or not isinstance(text, str)
+        or not 1 <= len(text) <= 256
+    ):
+        raise messages.BadRequest("use one short user message and 16 to 128 output tokens")
 
 
 def _app_version(agent: str) -> str | None:

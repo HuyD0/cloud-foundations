@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -50,6 +50,7 @@ _PERMISSION = re.compile(r"[A-Za-z][A-Za-z.]{0,59}")
 
 # What a tester is called in the counters, the log and the traces.
 TESTER = "tester"
+_TEST_LABS = {"test-gemini": "google", "test-openai": "openai"}
 
 MICROS = 1_000_000
 
@@ -73,6 +74,8 @@ class Tester:
     scope: str
     role: str
     app: App
+    # Separate from phone models, credit routing and startup token requests.
+    test_models: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -137,8 +140,19 @@ class Settings:
             invalid.append("ANTHROPIC_MODEL")
         elif any(model not in PRICES for model in models.values()):
             invalid.append("GATEWAY_MODELS")
+        tester = _tester(env["GATEWAY_TESTER"], apps) if env.get("GATEWAY_TESTER") else None
+        if env.get("GATEWAY_TESTER") and tester is None:
+            invalid.append("GATEWAY_TESTER")
+        if "GATEWAY_TESTER_MODELS" in env:
+            extra = _test_models(env["GATEWAY_TESTER_MODELS"], logical)
+            if not tester or not tester.app.experiment or not extra:
+                invalid.append("GATEWAY_TESTER_MODELS")
+            else:
+                tester = replace(tester, test_models=extra)
         # Better found now than by the first person who asks.
         labs = {split_model(model)[0] for model in models.values() if isinstance(model, str)}
+        if tester:
+            labs.update(split_model(model)[0] for model in tester.test_models.values())
         if "openai" in labs:
             OpenAIConfig.from_env(env)
         if "foundry" in labs:
@@ -149,9 +163,6 @@ class Settings:
             invalid.append("SPEND_STORAGE_ACCOUNT")
         if not _TABLE.fullmatch(env["SPEND_TABLE"]):
             invalid.append("SPEND_TABLE")
-        tester = _tester(env["GATEWAY_TESTER"], apps) if env.get("GATEWAY_TESTER") else None
-        if env.get("GATEWAY_TESTER") and tester is None:
-            invalid.append("GATEWAY_TESTER")
         settings = cls(
             apps=apps,
             models=models,
@@ -217,6 +228,25 @@ def _apps(text: str, default_day_cap: int, default_experiment: str | None) -> di
     if len({app.app_id for app in apps.values()}) != len(apps):
         return {}
     return apps
+
+
+def _test_models(text: str, phone_names: set[str]) -> dict[str, str]:
+    """Accept only explicit, unambiguous choices with a known price."""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    try:
+        models = json.loads(text, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(models, dict) or phone_names.intersection(models):
+        return {}
+    for name, model in models.items():
+        if not isinstance(model, str) or model not in PRICES or split_model(model)[0] != _TEST_LABS.get(name):
+            return {}
+    return models
 
 
 def _tester(text: str, apps: dict[str, App]) -> Tester | None:
