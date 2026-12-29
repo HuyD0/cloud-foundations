@@ -59,7 +59,7 @@ help:
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
 
-FAMILY_COMMANDS := family-hub-install family-hub-route family-hub-check family-hub-stop family-hub-backup
+FAMILY_COMMANDS := family-hub-prepare family-hub-migrate family-hub-install family-hub-route family-hub-check family-hub-stop family-hub-backup
 .PHONY: $(FAMILY_COMMANDS)
 $(FAMILY_COMMANDS):
 	@python3 -B local/family-hub/control.py $(@:family-hub-%=%)

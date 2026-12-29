@@ -166,7 +166,17 @@ def stage():
                     )
             else:
                 save(target, content)
-    run("uv", "sync", "--directory", release, "--offline", "--locked", "--no-dev")
+    run(
+        "uv",
+        "sync",
+        "--directory",
+        release,
+        "--python",
+        "3.12",
+        "--offline",
+        "--locked",
+        "--no-dev",
+    )
     return release
 
 
@@ -233,11 +243,37 @@ def preflight(host):
     raise SystemExit("Origin preflight failed. Leave the tunnel stopped.")
 
 
-def install(host, tunnel):
+def postgres():
+    folder = Path(__file__).resolve().parent
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+    import postgres as pg
+
+    return pg
+
+
+def check_database(release, config):
+    subprocess.run(
+        [
+            release / ".venv/bin/python",
+            "-Es",
+            "-m",
+            "family_hub.migrate",
+            "check",
+            config,
+        ],
+        cwd=release,
+        check=True,
+        capture_output=True,
+        timeout=35,
+    )
+
+
+def install(host, tunnel, release=None):
     binary = shutil.which("cloudflared")
     if not binary:
         raise SystemExit("Install cloudflared first.")
-    release = stage()
+    release = release or stage()
     save(CONFIG, json.dumps(config(host, tunnel), indent=2).encode())
     run(binary, "tunnel", "--config", CONFIG, "ingress", "validate")
     stop(TUNNEL)
@@ -245,7 +281,7 @@ def install(host, tunnel):
         job(
             WEB,
             [release / ".venv/bin/python", "-Es", "-m", "family_hub.remote"],
-            {"FAMILY_HUB_DATABASE": str(APP / "data/household.sqlite3")},
+            {"FAMILY_HUB_DATABASE": str(ROOT / "postgres.json")},
             release,
         )
     )
@@ -269,12 +305,12 @@ def install(host, tunnel):
     print("Installed separate login agents. DNS is unchanged.")
 
 
-def backup(source, destination):
+def backup(source, destination, name="household", tables=("items", "offers")):
     """SQLite online copy, with a restore test in a separate in-memory database."""
     private(source)
     destination.mkdir(parents=True, mode=0o700, exist_ok=True)
     private(destination)
-    path = destination / time.strftime("household-%Y%m%d-%H%M%S.sqlite3")
+    path = destination / time.strftime(name + "-%Y%m%d-%H%M%S.sqlite3")
     with path.open("xb"):
         pass
     with (
@@ -286,33 +322,148 @@ def backup(source, destination):
         copy.backup(restored)
         if restored.execute("pragma integrity_check").fetchone() != ("ok",):
             raise ValueError("Backup integrity failure.")
-        for table in ("items", "offers"):
+        for table in tables:
             restored.execute("SELECT 1 FROM " + table + " LIMIT 1")
     return path
+
+
+def migrate(host, tunnel):
+    pg = postgres()
+    private(pg.PENDING)
+    if pg.CONFIG.exists() or not registered(pg.BRIDGE):
+        raise SystemExit("Check the database bridge and pending configuration.")
+    release = stage()
+    check_database(release, pg.PENDING)
+    original = {
+        name: plistlib.loads(private(AGENTS / (name + ".plist")).read_bytes())
+        for name in (WEB, TUNNEL)
+    }
+    previous = private(CONFIG).read_bytes()
+    rollback = ROOT / "backups" / time.strftime("rollback-%Y%m%d-%H%M%S")
+    rollback.mkdir(mode=0o700, parents=True)
+    save(rollback / CONFIG.name, previous)
+    for name, plist in original.items():
+        save(rollback / (name + ".plist"), plistlib.dumps(plist))
+    try:
+        stop(TUNNEL)
+        stop(WEB)
+        household = backup(APP / "data/household.sqlite3", rollback)
+        sessions = backup(
+            ROOT / "sessions.sqlite3", rollback, "sessions", ("clients", "grants")
+        )
+        for action in ("copy", "verify"):
+            result = subprocess.run(
+                [
+                    release / ".venv/bin/python",
+                    "-Es",
+                    "-m",
+                    "family_hub.migrate",
+                    action,
+                    pg.PENDING,
+                    household,
+                    sessions,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                cwd=release,
+            )
+            if result.returncode:
+                raise SystemExit(
+                    "Snapshot comparison failed. Check destination before retrying."
+                )
+            print(result.stdout.strip())
+        pg.activate()
+        check_database(release, pg.CONFIG)
+        install(host, tunnel, release)
+    except (Exception, SystemExit, KeyboardInterrupt):
+        stop(TUNNEL)
+        stop(WEB)
+        if pg.CONFIG.exists() and not pg.PENDING.exists():
+            pg.CONFIG.rename(pg.PENDING)
+        save(CONFIG, previous)
+        start(original[WEB])
+        # Restore the original protected MCP deployment, which can predate the web page.
+        for _ in range(75):
+            try:
+                code = run(
+                    "curl",
+                    "--unix-socket",
+                    SOCKET,
+                    "-H",
+                    "Host: " + host,
+                    "--max-time",
+                    "3",
+                    "-s",
+                    "-o",
+                    os.devnull,
+                    "-w",
+                    "%{http_code}",
+                    "-H",
+                    "Content-Type: application/json",
+                    "-d",
+                    "{}",
+                    "http://localhost/mcp",
+                    quiet=True,
+                )
+                if code == "401":
+                    start(original[TUNNEL])
+                    break
+            except subprocess.SubprocessError:
+                pass
+            time.sleep(2)
+        raise
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "command", choices=["install", "route", "check", "stop", "backup"]
+        "command",
+        choices=["install", "route", "check", "stop", "backup", "migrate", "prepare"],
     )
     action = parser.parse_args().command
+    pg = postgres()
+    if action == "prepare":
+        pg.setup()
+        return
     if action == "stop":
         stop(TUNNEL)
         stop(WEB)
-        for name in (TUNNEL, WEB):
+        stop(pg.BRIDGE)
+        for name in (TUNNEL, WEB, pg.BRIDGE):
             (AGENTS / (name + ".plist")).unlink(missing_ok=True)
         return
     if action == "backup":
         private(ROOT)
+        if pg.CONFIG.exists():
+            with pg.admin() as execute:
+                pg.acl(execute)
+                pg.backup(execute)
+            return
         backup(APP / "data/household.sqlite3", ROOT / "backups")
         print("Local SQLite backup and restore test passed.")
         return
     host, tunnel = settings()
-    if action == "install":
-        install(host, tunnel)
+    if action == "migrate":
+        migrate(host, tunnel)
         return
+    if action == "install":
+        private(pg.CONFIG)
+        release = stage()
+        if not registered(pg.BRIDGE):
+            pg.install_bridge()
+        check_database(release, pg.CONFIG)
+        install(host, tunnel, release)
+        return
+    if not registered(pg.BRIDGE):
+        raise SystemExit("Database bridge unavailable.")
+    release = Path(
+        plistlib.loads(private(AGENTS / (WEB + ".plist")).read_bytes())[
+            "WorkingDirectory"
+        ]
+    )
+    check_database(release, private(pg.CONFIG))
     if not registered(WEB) or not registered(TUNNEL):
         raise SystemExit("Both agents must be running.")
     if json.loads(private(CONFIG).read_text()) != config(host, tunnel):

@@ -57,6 +57,39 @@ class HomeTunnelTests(unittest.TestCase):
         ):
             self.assertIsNone(re.fullmatch(accepted["path"], p))
 
+    def test_bridge_only_uses_private_mac_socket(self):
+        pg = ctl.postgres()
+        with patch.object(pg.shutil, "which", return_value="/example/tool"):
+            bridge = pg.bridge()
+        self.assertEqual(bridge["Umask"], 0o077)
+        self.assertEqual(bridge["ProgramArguments"][-1], str(ctl.ROOT / "bridge.py"))
+        self.assertEqual(set(bridge["EnvironmentVariables"]), {"PATH"})
+        self.assertNotIn("password", json.dumps(bridge).lower())
+
+    def test_grant_failure_blocks_migration(self):
+        pg = ctl.postgres()
+        with patch.object(pg, "sql", return_value="t|f|t|t|t|t|t|t|t|t"):
+            with self.assertRaises(SystemExit):
+                pg.acl(None)
+
+    def test_backup_restores_only_into_new_database(self):
+        pg = ctl.postgres()
+        with tempfile.TemporaryDirectory() as temp:
+            commands = []
+
+            def execute(args, data=b""):
+                commands.append((args, data))
+                return b"PGDMPdemo" if args[0] == "pg_dump" else b"1|2|3"
+
+            with patch.object(pg, "ROOT", Path(temp)):
+                saved = pg.backup(execute)
+                self.assertEqual(saved.read_bytes(), b"PGDMPdemo")
+            restores = [a for a, data in commands if a[0] == "pg_restore"]
+            self.assertEqual(len(restores), 1)
+            scratch = restores[0][-1]
+            self.assertRegex(scratch, r"^family_restore_[a-f0-9]{16}$")
+            self.assertEqual(commands[-1][1], f"DROP DATABASE {scratch};".encode())
+
     def test_private_settings(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "settings"
