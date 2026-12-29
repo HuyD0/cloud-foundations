@@ -26,6 +26,12 @@ class HomeTunnelTests(unittest.TestCase):
         self.assertEqual(accepted["service"], "unix:" + str(ctl.SOCKET))
         self.assertEqual(config["metrics"], "127.0.0.1:0")
         for p in (
+            "/",
+            "/sign-in",
+            "/sign-out",
+            "/shopping",
+            "/shopping.js",
+            "/shopping.css",
             "/mcp",
             "/oauth/consent",
             "/oauth/google/callback",
@@ -38,7 +44,9 @@ class HomeTunnelTests(unittest.TestCase):
         ):
             self.assertTrue(re.fullmatch(accepted["path"], p))
         for p in (
-            "/",
+            "/shopping/other",
+            "/shoppingXjs",
+            "/shopping.css/data",
             "/api/overview",
             "/mcp/other",
             "/data/household.sqlite3",
@@ -48,6 +56,39 @@ class HomeTunnelTests(unittest.TestCase):
             "/metrics",
         ):
             self.assertIsNone(re.fullmatch(accepted["path"], p))
+
+    def test_bridge_only_uses_private_mac_socket(self):
+        pg = ctl.postgres()
+        with patch.object(pg.shutil, "which", return_value="/example/tool"):
+            bridge = pg.bridge()
+        self.assertEqual(bridge["Umask"], 0o077)
+        self.assertEqual(bridge["ProgramArguments"][-1], str(ctl.ROOT / "bridge.py"))
+        self.assertEqual(set(bridge["EnvironmentVariables"]), {"PATH"})
+        self.assertNotIn("password", json.dumps(bridge).lower())
+
+    def test_grant_failure_blocks_migration(self):
+        pg = ctl.postgres()
+        with patch.object(pg, "sql", return_value="t|f|t|t|t|t|t|t|t|t"):
+            with self.assertRaises(SystemExit):
+                pg.acl(None)
+
+    def test_backup_restores_only_into_new_database(self):
+        pg = ctl.postgres()
+        with tempfile.TemporaryDirectory() as temp:
+            commands = []
+
+            def execute(args, data=b""):
+                commands.append((args, data))
+                return b"PGDMPdemo" if args[0] == "pg_dump" else b"1|2|3"
+
+            with patch.object(pg, "ROOT", Path(temp)):
+                saved = pg.backup(execute)
+                self.assertEqual(saved.read_bytes(), b"PGDMPdemo")
+            restores = [a for a, data in commands if a[0] == "pg_restore"]
+            self.assertEqual(len(restores), 1)
+            scratch = restores[0][-1]
+            self.assertRegex(scratch, r"^family_restore_[a-f0-9]{16}$")
+            self.assertEqual(commands[-1][1], f"DROP DATABASE {scratch};".encode())
 
     def test_private_settings(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -93,6 +134,31 @@ class HomeTunnelTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 ctl.probe(HOST)
+
+    def test_anonymous_shopping_must_be_denied(self):
+        answers = [
+            "HTTP/2 401\nWWW-Authenticate: Bearer",
+            json.dumps(
+                {
+                    "issuer": "https://" + HOST,
+                    "registration_endpoint": "https://" + HOST + "/register",
+                }
+            ),
+            json.dumps(
+                {
+                    "resource": "https://" + HOST + "/mcp",
+                    "authorization_servers": ["https://" + HOST],
+                }
+            ),
+            '<form action="/sign-in">Continue with Google</form>',
+        ]
+        with patch.object(ctl, "run", side_effect=answers + ["200"]):
+            with self.assertRaises(ValueError):
+                ctl.probe(HOST)
+        with patch.object(
+            ctl, "run", side_effect=answers + ["401", "404", "200", "200"]
+        ):
+            ctl.probe(HOST)
 
     def test_tunnel_stays_stopped_on_preflight_failure(self):
         with (
