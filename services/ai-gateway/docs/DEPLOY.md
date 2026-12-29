@@ -1,6 +1,8 @@
 # Putting a new version live
 
-Either GitHub does it after a merge, once you approve, or you do it from your Mac. Both use the same script.
+To update the gateway **hosted on a Mac**, follow [Mac gateway delivery](../../../local/gateway/DELIVERY.md).
+The commands below deploy to **Azure**, including when run from a Mac. The GitHub workflow
+and the local Azure deployment command use the same script.
 
 ## Deploying from GitHub
 

@@ -51,16 +51,30 @@ def confirm(settings, host, home):
         print("Cancelled. No request sent.")
         return
 
-    model = choices[selected]
+    send(settings, host, home, selected)
+    print("Text received and stream complete. Verify the provider and cost in the local trace.")
+
+
+def send(settings, host, home, selected, *, socket=None):
+    """Single attempt. During delivery only the private socket reaches the candidate."""
+    host = origin.hostname(host)
+    model = settings.tester.test_models[selected]
     body, _ = preview(selected, model, settings.max_output_tokens)
     headers = {
         "Authorization": "Bearer " + sign_in(settings.tester, home),
         "X-Gateway-Test-Model": model,
         "X-Gateway-Feature": "test",
     }
-    url = f"https://{host}/ai-gateway/anthropic/v1/messages"
+    options = {}
+    scheme = "https"
+    if socket is not None:
+        options["transport"] = httpx.HTTPTransport(uds=str(socket), retries=0)
+        scheme = "http"
+        # Only this local client connects directly. Public callers still go through Cloudflare.
+        headers["CF-Connecting-IP"] = "127.0.0.1"
+    url = f"{scheme}://{host}/ai-gateway/anthropic/v1/messages"
     print("Sending once. If interrupted, check the trace before considering another call.")
-    with httpx.Client(trust_env=False, follow_redirects=False, timeout=90) as client:
+    with httpx.Client(trust_env=False, follow_redirects=False, timeout=90, **options) as client:
         with client.stream("POST", url, headers=headers, json=body) as response:
             if response.status_code != 200 or not response.headers.get("content-type", "").startswith("text/event-stream"):
                 raise ValueError("Stream unavailable")
@@ -73,4 +87,4 @@ def confirm(settings, host, home):
                     result.note(event)
     if not (result.finished and result.counted and result.first_text and result.stop_reason == "end_turn"):
         raise ValueError("Incomplete response")
-    print("Text received and stream complete. Verify the provider and cost in the local trace.")
+    return response.headers.get("X-Request-Id")

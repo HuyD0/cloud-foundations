@@ -84,3 +84,8 @@ jobs:
           test "$ALWAYS" = "success success"
           # Skipped is fine only when there was nothing to check.
           if [ "$FOLDERS" = "[]" ]; then test "$CHECK" = skipped; else test "$CHECK" = success; fi
+      - name: Report the revision eligible for the Mac gateway
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "Gateway integration checks passed for $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+          echo "The trusted Mac can now review this revision. No paid tests or deployment ran here." >> "$GITHUB_STEP_SUMMARY"
