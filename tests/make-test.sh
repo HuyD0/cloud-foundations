@@ -12,7 +12,7 @@ mkdir -p tools tests docs azure ai-gateway services/ai-gateway
 cp "$repo/Makefile" .
 mkdir scripts
 cp "$repo/scripts/issues.mk" scripts/
-cp "$repo/tools/changed-folders.sh" tools/
+cp "$repo/tools/changed-folders.sh" "$repo/tools/mac_job.py" tools/
 # shellcheck disable=SC2016 # expanded later, by the stand-ins
 {
   printf '#!/usr/bin/env bash\necho "stack $*"\n' >stack.sh

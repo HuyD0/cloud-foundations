@@ -126,6 +126,15 @@ class Lifecycle(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name)
+        directory = patch.object(runner, "SLOT_DIR", return_value=self.state / "slot")
+        directory.start()
+        self.addCleanup(directory.stop)
+        space = patch.object(runner.shutil, "disk_usage", return_value=unittest.mock.Mock(free=runner.MIN_FREE))
+        space.start()
+        self.addCleanup(space.stop)
+        quiet = patch.dict(runner._guard["reserve"].__globals__, memory_busy=lambda: False)
+        quiet.start()
+        self.addCleanup(quiet.stop)
         self.lease = self.state / "active.json"
         (self.state / "image-id").write_text("approved")
         for key, value in (("STATE", self.state), ("LEASE", self.lease)):
@@ -160,6 +169,45 @@ class Lifecycle(unittest.TestCase):
                              [f"owner/{i}" for i in (0, 1, 4, 5, 6, 7)] * 2)
             runner.dispatch(targets[:1])
             self.assertEqual(serve.call_args.args[0], "owner/0")
+
+    def test_eight_projects_get_one_admission_each_for_two_nested_steps(self):
+        targets = [f"owner/{i}:tests.yml:smoke" for i in range(8)]
+        policy = runner._guard["reserve"].__globals__
+        admit = unittest.mock.Mock(wraps=policy["admit"])
+        order = []
+
+        def serve(repo, labels):
+            order.append(repo)
+            self.assertTrue(runner._guard["covered"](watched=True))
+            self.assertEqual(runner._guard["batch"]([["first"], ["second"]]), 0)
+
+        with patch.dict(policy, directory=runner.SLOT_DIR, admit=admit, pressure=lambda: 1), \
+                patch.object(sys, "platform", "darwin"), \
+                patch.object(runner, "waiting", side_effect=lambda repo, jobs: (repo, LABELS)), \
+                patch.object(runner, "serve", side_effect=serve), \
+                patch.object(subprocess, "call", return_value=0) as command:
+            for _ in targets:
+                runner.dispatch(targets)
+        self.assertEqual(order, [f"owner/{i}" for i in range(8)])
+        self.assertEqual(admit.call_count, 8)
+        self.assertEqual(command.call_count, 16)
+        self.assertFalse(list(runner.SLOT_DIR().glob("waiting-*.slot")))
+
+    def test_busy_or_unhealthy_mac_keeps_the_job_and_turn(self):
+        cursor = self.state / "last-project"
+        with patch.object(runner, "waiting", return_value=(REPO, LABELS)), patch.object(
+                runner, "serve") as serve:
+            with runner._guard["slot"](runner.SLOT_DIR()):
+                runner.dispatch([TARGET])
+            with patch.object(runner.shutil, "disk_usage") as disk:
+                disk.return_value.free = runner.MIN_FREE - 1
+                runner.dispatch([TARGET])
+            with patch.dict(runner._guard["reserve"].__globals__, memory_busy=lambda: True):
+                runner.dispatch([TARGET])
+            serve.assert_not_called()
+            self.assertFalse(cursor.exists())
+            runner.dispatch([TARGET])
+            serve.assert_called_once_with(REPO, LABELS)
 
     def test_no_waiting_job_does_not_move_cursor(self):
         with patch.object(runner, "waiting", return_value=None), patch.object(runner, "serve") as serve:

@@ -27,9 +27,43 @@ change cloud resources or incur costs. Review its target and cost before startin
 | TestFlight | Build and upload directly from the Mac |
 | Public infrastructure pull requests | GitHub-hosted Linux |
 
-The existing Mac listeners can run alongside the single disposable runner.
-Check free disk space before a large build. Prefer one memory-intensive suite at a time,
-especially when the local k3d cluster is also running.
+The listeners can poll concurrently. One reviewed, isolated small check may run alongside a heavy job. Unknown commands keep the heavy slot. Native checks, alpha builds and the disposable
+runner share one per-account slot for heavy work on the Mac. Before selecting a job
+for execution the controller checks for 20 GiB of disk space, critical memory pressure
+and rapid swap writes under warning pressure. A deferral preserves the queue position.
+Do not remove a lock file to skip the wait. The operating system releases it on exit.
+
+## Check the shared slot
+
+From the repository root, run `python3 -B tests/runner-test.py` to simulate all eight
+queues, low space, a busy Mac, cancellation and the pause switch offline. Expect
+`OK`. The simulation never starts a guest or registers a runner.
+
+Keep consecutive heavy checks for the same job under one reservation. `make check`
+runs selected folders serially under [the same guard](../tools/mac_job.py), including
+the recursive gateway checks. Use `python3 -IB tools/mac_job.py --batch /bin/echo first ::: /bin/echo second`
+to rehearse two stages. The first failure stops the job. A live parent can cover
+nested checks. Separate jobs still wait their own turn. A second queue message within
+one job warrants checking the entry point and the installed helper. Never reserve
+across projects or while waiting for approval.
+
+Before changing the admission policy, update the shared testing skill's runner
+and compare [the project copy](../tools/mac_job.py) with both app runners. The
+installer places that helper beside the controller. Update the helper first when
+upgrading a reviewed installation. A waiting job gets another chance on the next
+poll. A pressure warning with at least 64 MiB of swap writes per second during
+the half-second sample defers a start. Old allocated swap alone does not.
+Waiting Mac jobs take turns in arrival order. The oldest live ticket has priority.
+The controllers leave a busy job for the next poll, preserving VM project rotation.
+The same protections apply to direct `make gateway-db-test` and `make gateway-billing-test`.
+Guarded Mac Python tests that stay above a 4 GiB memory footprint for 15 seconds
+fail. The limit applies to the test process, never to Xcode or the VM as a whole.
+Inspect the last message in `~/Library/Caches/local-ci/last-test-limit.txt` and check fixture
+cleanup. Keep the VM pause in place until the owner asks to resume it.
+
+## Local timing records
+
+The Mac saves one private JSON line per measured attempt in the local CI cache. The shared testing skill provides the offline report. Controller timing starts at the local poll. Busy, disk and pressure deferrals have no runtime. A controller finishing does not certify that the remote test passed. Check the actual result before merging.
 
 ## See it work
 
@@ -56,7 +90,7 @@ GitHub Actions. A listener can exit normally even when the tests fail.
    checkout credentials. An owner rerun of somebody else's change is insufficient.
 2. The login agent checks up to 50 queued and 50 in-progress runs per repo. It matches
    workflow, job display name, event, actor, rerun actor, repository, run ID, attempt
-   and labels against a private local list. It refuses to start a job below 12 GiB free.
+   and labels against a private local list. It refuses to start a job below 20 GiB free.
 3. The Mac requests a [one-job registration](https://docs.github.com/en/rest/actions/self-hosted-runners#create-configuration-for-a-just-in-time-runner-for-a-repository)
    using the signed-in GitHub CLI. It passes the temporary configuration through standard
    input. The host's GitHub token stays on the Mac. The controller stores the VM name

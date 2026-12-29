@@ -26,10 +26,12 @@ import json
 import os
 import plistlib
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -154,12 +156,24 @@ def choose(pulls: list[dict], tried: dict[str, str], repo: str, again: bool = Fa
 
 
 def step(command: tuple[str, ...], log: Path, minutes: int, env: dict[str, str], cwd: Path,
-         *, paths: bytes | None = None) -> bool:
+         *, paths: bytes | None = None, tests: bool = False) -> bool:
     """One long step. Its output stays in a file on this Mac: it can name people and hosts."""
     with log.open("w") as file:
         # A Mac that dims its screen locks it, and then nothing can be signed.
         whole = ("caffeinate", "-di", *command)
         try:
+            if tests:
+                # Older checkouts can lack their own guard. Watch only the test step.
+                with tempfile.TemporaryFile() as inputs:
+                    inputs.write(paths or b"")
+                    inputs.seek(0)
+                    with subprocess.Popen(whole, cwd=cwd, env=env, stdin=inputs, stdout=file,
+                                          stderr=subprocess.STDOUT) as child:
+                        try:
+                            return _guard["wait_for_tests"](child, timeout=minutes * 60) == 0
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            raise
             return subprocess.run(whole, cwd=cwd, env=env, input=paths or b"", stdout=file,
                                   stderr=subprocess.STDOUT, timeout=minutes * 60).returncode == 0  # fmt: skip
         except subprocess.TimeoutExpired:
@@ -250,19 +264,18 @@ def recheck(app: App, repo: str, pull: dict, checkout: Path) -> None:
         raise Later("approval changed while testing")
 
 
+_guard = runpy.run_path(str(Path(__file__).with_name("mac_job.py")))
+SLOT_DIR = _guard["directory"]
+
+
 @contextlib.contextmanager
-def heavy_slot():
-    """Defer to the next poll if another native build needs the Mac."""
-    directory = Path.home() / "Library/Caches/local-ci"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(directory / "heavy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as lock:
+def heavy_slot(project="alpha"):
+    """Leave deferred commits eligible for the next poll."""
+    with contextlib.ExitStack() as stack:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Later("another large build is running") from None
-        if shutil.disk_usage(directory).free < 20 * 1024**3:
-            raise Later("less than 20 GiB free")
+            stack.enter_context(_guard["controller_job"](SLOT_DIR(), "alpha", project))
+        except SystemExit as exc:
+            raise Later(str(exc)) from None
         yield
 
 
@@ -282,7 +295,7 @@ def build(app: App, checkout: Path, upload: bool, key: dict[str, str], before_si
     command = test_command(app, checkout, paths)
     start = time.monotonic()
     if not step(command, mine / "tests.txt", 30, env, checkout,
-                paths=paths if command != app.tests else None):
+                paths=paths if command != app.tests else None, tests=True):
         raise Failed("The tests failed, so nothing was uploaded.")
     say(f"{app.name}: tests passed in {time.monotonic() - start:.1f}s "
         f"({'full' if command == app.tests else 'see tests.txt for selection'})")
@@ -371,7 +384,7 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     commit = pull["headRefOid"][:7]
     say(f"{app.name}: building {pull['number']} ({pull['headRefName']}) at {commit}")
     try:
-        with heavy_slot():
+        with heavy_slot(app.name):
             checkout = check_out(app, repo, source, pull)
             paths = None if again or trial else changed_paths(checkout, pull)
             if docs_only(paths):
@@ -466,6 +479,7 @@ def prepare(checkouts: list[Path], key: str) -> None:
     print("Signs with the App Store Connect key." if state.get("key") else "Signs with Xcode's account, while the Mac is unlocked.")
     save(state)
     # A copy, so that switching branches here does not change the job.
+    shutil.copyfile(Path(__file__).with_name("mac_job.py"), HOME / "mac_job.py")
     shutil.copyfile(__file__, HOME / "alpha.py")
 
 

@@ -59,6 +59,7 @@ def install(targets, mac_tools):
     if mac_tools:
         (STATE / "mac-tools").write_text(str(mac_tools.resolve()))
     (STATE / "targets.json").write_text(json.dumps(targets, indent=2) + "\n")
+    shutil.copyfile(source.resolve().parents[1] / "tools/mac_job.py", STATE / "mac_job.py")
     shutil.copyfile(source, SCRIPT)
     (STATE / "image-id").write_text(digest)
     PLIST.write_bytes(plistlib.dumps({

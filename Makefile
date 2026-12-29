@@ -84,7 +84,11 @@ folders:
 
 # --- Checks: no sign-in, and nothing is changed ---
 
-check: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
+# Keep one Mac reservation across all selected folders, including recursive makes.
+.PHONY: check-all
+check:
+	@python3 -IB tools/mac_job.py $(MAKE) --no-print-directory -j1 check-all
+check-all: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
 
 .PHONY: check/scripts $(addprefix check/,$(TERRAFORM) $(SERVICES))
 
@@ -175,7 +179,7 @@ GATEWAY_ACTIONS += check tester-check tester-send logs stop uninstall create con
 $(addprefix gateway-,$(GATEWAY_ACTIONS)):
 	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/control.py $(@:gateway-%=%)
 gateway-db-test:
-	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB tests/gateway-database.py
+	@python3 -IB tools/mac_job.py $(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB tests/gateway-database.py
 
 .PHONY: gateway-credits
 gateway-credits:
@@ -188,6 +192,6 @@ BILLING_PY := $(UV) run -q --no-project --python 3.12 --with-requirements $(BILL
 gateway-billing-mcp:
 	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/server.py
 gateway-billing-test:
-	@$(BILLING_PY) tests/gateway-billing.py
+	@python3 -IB tools/mac_job.py $(BILLING_PY) tests/gateway-billing.py
 gateway-billing-pin gateway-billing-observe:
 	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/prepare.py $(@:gateway-billing-%=%)
