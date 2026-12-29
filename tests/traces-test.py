@@ -48,6 +48,9 @@ class Traces(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+        fake = mock.patch.object(traces, "gateway_rows", return_value=())
+        fake.start()
+        self.addCleanup(fake.stop)
         self.home.mkdir(mode=0o700)
         traces.CHECKED.touch()  # so that a query does not look for news, unless a test wants it
 
@@ -78,6 +81,35 @@ class Traces(unittest.TestCase):
         found = self.query("select 'n' || count(*) as n, source, any_value(verdict) as v from calls group by all")
         self.assertRegex(found, r"n1 +│ on_device │ kept")
         self.assertRegex(found, r"n2 +│ gateway")
+
+    def test_local_and_archive(self):
+        db = source()
+        db.execute(f"""insert into source.{GATEWAY}.a_otel_spans select now(), 'device.call',
+          '{{"gw.source":"on_device","gw.request_id":"same"}}'::json::variant, []""")
+        traces.copy(db, SPANS)
+        rows = [(1, "device.call", '{"gw.source":"on_device","gw.request_id":"same"}'),
+                (2, "gateway.call", '{"gw.route":"credit_estimate","gw.cost_micros":3000}')]
+        with mock.patch.object(traces, "gateway_rows", return_value=rows):
+            result = self.query("select 'n' || count(*) as n, sum(usd) as usd, max(route) as choice from calls")
+            self.assertIn("n4", result)
+            self.assertIn("credit_estimate", result)
+            self.assertIn("0.008", result)
+        self.assertIn("n3", self.query("select 'n' || count(*) as n from calls"))
+
+    def test_credit_report_is_offline_and_conservative(self):
+        db = duckdb.connect()
+        db.execute("""create table calls as select 'google' provider, 'gateway' as source,
+            0.02 usd, 'real' cost_basis, now() as time""")
+        now = traces.datetime.now(traces.UTC)
+        item = {"remaining_micros": 50000, "enabled_models": ["example"],
+                "checked": now.isoformat(), "expires": (now + traces.timedelta(hours=1)).isoformat()}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            traces.credit_report(db, {"google": item}, now)
+            traces.credit_report(db, {"google": item}, now + traces.timedelta(hours=2))
+        self.assertIn("left 0.030000", out.getvalue())
+        self.assertIn("expired", out.getvalue())
+        self.assertIn("no confirmed credit", out.getvalue())
 
     def test_a_query_cannot_change_the_copy(self):
         traces.copy(source(), SPANS)

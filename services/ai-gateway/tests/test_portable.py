@@ -1,0 +1,359 @@
+"""No cloud, developer credentials, cluster or real tunnel."""
+
+import asyncio
+import json
+import logging
+import re
+import sys
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import jwt
+import pytest
+from conftest import FULL_ENV, make_jwt
+from service import credits, gateway, identity, prices, providers, tokens
+from service.ledger import CapReached, Ledger
+from service.settings import Settings
+from service.storage import MemoryStore
+from starlette.requests import Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "local/gateway"))
+import authority
+import control
+import origin
+import provision
+import runtime
+
+NOW = datetime(2030, 1, 4, tzinfo=UTC)
+MODEL = "claude-haiku-5-5"
+SECOND = "openai/gpt-5.4-mini"
+HOST = "gateway.example.test"
+
+
+def address(*headers):
+    return gateway._address(Request({"type": "http", "headers": list(headers)}))
+
+
+def test_only_one_valid_cloudflare_address(monkeypatch):
+    fake = (b"x-forwarded-for", b"192.0.2.1, 192.0.2.2")
+    real = (b"cf-connecting-ip", b"192.0.2.3")
+    assert address(fake, real) == "192.0.2.2"
+    monkeypatch.setenv("GATEWAY_CLIENT_ADDRESS", "cloudflare")
+    assert address(fake, real) == "192.0.2.3"
+    assert address((real[0], b"::ffff:192.0.2.3")) == "192.0.2.3"
+    for bad in (
+        (fake,),
+        (real, real),
+        ((real[0], fake[1]),),
+        ((real[0], b"::1%eth0"),),
+    ):
+        with pytest.raises(gateway.Problem):
+            address(*bad)
+
+
+@pytest.mark.anyio
+async def test_public_allowlist(tmp_path):
+    async def ok(scope, receive, send):
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    config = origin.config(tmp_path, HOST, str(uuid.uuid4()))
+    assert config["ingress"][-1] == {"service": "http_status:404"}
+    assert config["ingress"][0]["service"].startswith("unix:")
+    match = re.compile(config["ingress"][0]["path"])
+    transport = httpx.ASGITransport(app=origin.public(ok, HOST))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://" + HOST
+    ) as client:
+        for path, method in origin.ROUTES.items():
+            assert (
+                match.fullmatch(path)
+                and (await client.request(method, path)).status_code == 204
+            )
+        for path in (
+            "/",
+            "/probe/identity",
+            "/identity",
+            "/metrics",
+            "/status/",
+            "/%73tatus",
+            "/docs",
+        ):
+            assert (
+                not match.fullmatch(path)
+                and (await client.get(path)).status_code == 404
+            )
+        assert (await client.post("/status")).status_code == 404
+        assert (
+            await client.get("/status", headers={"host": "other.test"})
+        ).status_code == 404
+        assert (await client.get("/status?bad=1")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_identity_header_and_resource(tmp_path):
+    lab, storage = "api://test", tokens.STORAGE_RESOURCE
+    allowed = {lab, storage}
+    assert authority.scope(storage, allowed) == "https://storage.azure.com//.default"
+    assert authority.scope(lab, allowed) == lab + "/.default"
+    assert providers.DATABRICKS_RESOURCE not in runtime.allowed(FULL_ENV)
+    assert FULL_ENV["GOOGLE_WIF_AUDIENCE"] in runtime.allowed(FULL_ENV)
+    with pytest.raises(ValueError):
+        authority.scope("api://wrong", allowed)
+    client = str(uuid.uuid4())
+    sentinel = make_jwt()
+    with authority.endpoint(client, allowed, lambda r: sentinel) as env:
+        assert env["IDENTITY_ENDPOINT"].startswith("http://127.0.0.1:")
+        async with httpx.AsyncClient(trust_env=False) as http:
+            assert await identity.fetch_identity_token(http, storage, env) == sentinel
+            for changes in ({"IDENTITY_HEADER": "wrong"}, {"AZURE_CLIENT_ID": "other"}):
+                with pytest.raises(identity.IdentityError):
+                    await identity.fetch_identity_token(http, storage, env | changes)
+            with pytest.raises(identity.IdentityError):
+                await identity.fetch_identity_token(http, "api://wrong", env)
+    with authority.endpoint(client, allowed, lambda r: sentinel) as again:
+        assert env["IDENTITY_HEADER"] != again["IDENTITY_HEADER"]
+
+
+def test_overlap_and_signature(tmp_path, monkeypatch):
+    (tmp_path / "certificates").mkdir(mode=0o700)
+    authority.save(tmp_path / "identity.tfvars.json", b'{"name":"example"}')
+    authority.save(tmp_path / "profile.json", b"{}")
+    client, tenant = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def bind():
+        state = json.loads((tmp_path / "identity.tfvars.json").read_bytes())
+        assert all(set(v) == {"pem", "expires"} for v in state["certificates"].values())
+        values = {
+            "client_id": client,
+            "object_id": str(uuid.uuid4()),
+            "certificate_names": list(state["certificates"]),
+        }
+        monkeypatch.setattr(
+            provision,
+            "capture",
+            lambda *a: {k: {"value": v} for k, v in values.items()},
+        )
+        provision.bind(tmp_path, tmp_path)
+        return json.loads((tmp_path / "profile.json").read_bytes())["active"]
+
+    provision.renew(tmp_path)
+    first = bind()
+    provision.renew(tmp_path)
+    second = bind()
+    assert second != first
+    for name in (first, second):
+        folder = tmp_path / "certificates" / name
+        cert, _ = authority.pair(folder, margin=30)
+        with pytest.raises(ValueError):
+            authority.pair(folder, margin=181)
+
+        def post(url, data):
+            claims = jwt.decode(
+                data["client_assertion"],
+                cert.public_key(),
+                algorithms=["PS256"],
+                audience=url,
+            )
+            assert (
+                claims["iss"] == claims["sub"] == client
+                and claims["exp"] - claims["iat"] <= 300
+            )
+            return httpx.Response(200, json={"access_token": "synthetic"})
+
+        assert (
+            authority.exchange(tenant, client, "api://lab", {"api://lab"}, folder, post)
+            == "synthetic"
+        )
+    provision.revert_certificate(tmp_path)
+    assert json.loads((tmp_path / "profile.json").read_bytes())["active"] == first
+    (folder / "private.pem").chmod(0o644)
+    with pytest.raises(ValueError):
+        authority.pair(folder)
+
+
+@pytest.mark.anyio
+async def test_single_use_exchange(monkeypatch):
+    for k, v in FULL_ENV.items():
+        monkeypatch.setenv(k, v)
+    seen = set()
+
+    async def fresh(*args):
+        return make_jwt(jti=str(uuid.uuid4()))
+
+    async def swap(client, config, token):
+        assert token not in seen
+        seen.add(token)
+        return SimpleNamespace(access_token="synthetic", expires_in=300)
+
+    monkeypatch.setattr(identity, "fetch_identity_token", fresh)
+    monkeypatch.setattr(providers, "exchange_anthropic", swap)
+    held = tokens.Tokens(None, now=lambda: 1800000000)
+    await asyncio.gather(held.anthropic(), held.anthropic())
+    assert len(seen) == 1
+    held.forget("anthropic")
+    await held.anthropic()
+    assert len(seen) == 2
+
+
+def policy(cash=False):
+    entry = dict(
+        checked=NOW.isoformat(),
+        expires=(NOW + timedelta(days=2)).isoformat(),
+        remaining_micros=100000,
+        enabled_models=[MODEL, SECOND],
+    )
+    return json.dumps(
+        {
+            "balances": {"anthropic": entry, "openai": entry},
+            "routes": {"ask": {"order": [SECOND, MODEL], "allow_standard": cash}},
+        }
+    )
+
+
+@pytest.mark.anyio
+async def test_credit_order_atomic_debit_and_expiry(monkeypatch):
+    for key, value in FULL_ENV.items():
+        monkeypatch.setenv(key, value)
+    settings = Settings.from_env(
+        dict(
+            ANTHROPIC_MODEL=MODEL,
+            SPEND_STORAGE_ACCOUNT="example",
+            SPEND_TABLE="spend",
+            GATEWAY_APPS=json.dumps(
+                {"play": {"models": ["ask"], "app_id": "ABCDE12345.com.example.play"}}
+            ),
+        )
+    )
+    routes = credits.read(policy(), settings.models)
+    first = routes["ask"][0][0]
+    assert first.current(NOW) and not first.current(NOW + timedelta(hours=24))
+    ledger = Ledger(MemoryStore(), settings, lambda: NOW)
+    caller = SimpleNamespace(app=settings.apps["play"], install="sample")
+    results = await asyncio.gather(
+        *(
+            ledger.reserve(
+                str(i), caller.app, caller.install, "openai", 60000, offer=first
+            )
+            for i in range(2)
+        ),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(r, CapReached) for r in results) == 1
+    stub = SimpleNamespace(
+        routes=routes,
+        settings=settings,
+        clock=lambda: NOW,
+        ledger=ledger,
+        _ready=lambda c, m: (b"", 80000 if m == SECOND else 1),
+    )
+    request = SimpleNamespace(logical="ask", max_tokens=100)
+    record = {}
+    stub._ready = lambda c, m: (b"", 1)
+    initial = await gateway.Gateway._reserve_route(stub, request, caller, record)
+    assert initial[0] == SECOND
+    await ledger.settle(initial[-1], 0)
+    with monkeypatch.context() as absent:
+        absent.delenv("OPENAI_SERVICE_ACCOUNT_ID")
+        assert (await gateway.Gateway._reserve_route(stub, request, caller, record))[
+            0
+        ] == MODEL
+    stub._ready = lambda c, m: (b"", 80000 if m == SECOND else 1)
+    assert prices.worst_case(SECOND, 80000, 100) > first.ceiling - 60000
+    chosen = await gateway.Gateway._reserve_route(stub, request, caller, record)
+    assert chosen[0] == MODEL and record["route"] == "credit_estimate"
+    stub.clock = lambda: NOW + timedelta(days=1)
+    with pytest.raises(CapReached):
+        await gateway.Gateway._reserve_route(stub, request, caller, {})
+    stub.routes = credits.read(policy(True), settings.models)
+    await gateway.Gateway._reserve_route(stub, request, caller, record)
+    assert record["route"] == "standard"
+    with pytest.raises(providers.ConfigError):
+        credits.read(policy().replace(SECOND, "unknown"), settings.models)
+
+
+def test_private_log_filter():
+    def line(s):
+        return logging.LogRecord("test", 20, "", 1, s, (), None)
+
+    filt = runtime.SafeEvents()
+    record = line('{"event":"call","body":"discard","token":"discard"}')
+    assert filt.filter(record) and record.getMessage() == "call"
+    assert not filt.filter(line("unstructured"))
+    assert not filt.filter(line('{"event":"discard"}'))
+
+
+def test_plan_gate_is_additive():
+    import guard
+
+    app = str(uuid.uuid4())
+    original = {"attribute_condition": "assertion.sub in ['abc']", "issuer": "original"}
+    change = dict(
+        actions=["update"],
+        before=original,
+        after=dict(original, attribute_condition=f"assertion.sub in ['abc', '{app}']"),
+    )
+    item = dict(address=guard.PROVIDER, change=change, mode="managed")
+    plan = dict(
+        complete=True,
+        variables={"gateway_application": {"value": {"object_id": app}}},
+        resource_changes=[item],
+    )
+    assert guard.check(plan, "gcp") == 1
+    for modification in [
+        {"actions": ["delete", "create"]},
+        {"actions": ["delete"]},
+        {"after": dict(change["after"], issuer="other")},
+        {"after": dict(original, attribute_condition=f"assertion.sub in ['{app}']")},
+        {"after_unknown": {"issuer": True}},
+    ]:
+        with pytest.raises(ValueError):
+            guard.check(
+                dict(plan, resource_changes=[dict(item, change=change | modification)]),
+                "gcp",
+            )
+    for addr in ("databricks_permissions.traces", "terraform_data.gemini_spend_cap"):
+        with pytest.raises(ValueError):
+            guard.check(dict(plan, resource_changes=[dict(item, address=addr)]), "gcp")
+
+
+def test_release_selection_and_safe_dns(monkeypatch, tmp_path):
+    monkeypatch.setattr(control, "ROOT", tmp_path)
+    monkeypatch.setattr(control, "AGENTS", tmp_path)
+    one, two = "a" * 40, "b" * 40
+    host = {"host": HOST}
+    authority.save(tmp_path / "profile.json", json.dumps(host).encode())
+    for key, value in (("current", one), ("staged", two)):
+        (tmp_path / "releases" / value).mkdir(mode=0o700, parents=True)
+        authority.save(tmp_path / key, value.encode())
+    started = []
+    monkeypatch.setattr(control, "stop", lambda job: None)
+    monkeypatch.setattr(control, "start", lambda job, args: started.append(job))
+    monkeypatch.setattr(control, "ready", lambda folder: None)
+    monkeypatch.setattr(control, "run", lambda *a, **kw: b"")
+    control.activate("staged")
+    assert control.release().name == two
+    control.activate("previous")
+    assert control.release().name == one
+    assert started == ["bridge", "serve"] * 2
+    tunnel = str(uuid.uuid4())
+    authority.save(tmp_path / "tunnel-id", tunnel.encode())
+    authority.save(tmp_path / "tunnel.json", json.dumps({"TunnelID": tunnel}).encode())
+    authority.save(
+        tmp_path / "ingress.json",
+        json.dumps(origin.config(tmp_path, HOST, tunnel)).encode(),
+    )
+    monkeypatch.setattr(control, "loaded", lambda name: (True, True))
+    commands = []
+
+    def occupied(*args, **kw):
+        commands.append(args)
+        return b"status: NOERROR, ANSWER: 1,"
+
+    monkeypatch.setattr(control, "run", occupied)
+    with pytest.raises(ValueError):
+        control.connector("dns")
+    assert [x[0] for x in commands] == ["dig"]

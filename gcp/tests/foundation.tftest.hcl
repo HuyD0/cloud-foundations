@@ -154,3 +154,35 @@ run "speech_is_separate_from_model_access" {
     error_message = "Use the dedicated speech identity with only service consumption rights."
   }
 }
+
+run "keep_both_callers" {
+  command = plan
+  variables {
+    azure_workloads     = { ai-gateway = { identity_name = "original" } }
+    gateway_application = { name = "extra", object_id = "00000000-0000-4000-8000-000000000004" }
+    enable_drill_speech = true
+  }
+  override_data {
+    target = data.azuread_service_principal.gateway_app
+    values = { object_id = "00000000-0000-4000-8000-000000000004", type = "Application" }
+  }
+  assert {
+    condition = (
+      google_iam_workload_identity_pool_provider.azure[0].attribute_condition == "assertion.sub in ['00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004']" &&
+      length(google_service_account.azure) == 1 && length(google_service_account_iam_member.azure) == 1 &&
+      google_service_account_iam_member.gateway_app[0].role == "roles/iam.workloadIdentityUser" &&
+      google_service_account_iam_member.speech_gateway_app[0].role == "roles/iam.workloadIdentityUser" &&
+      terraform_data.gemini_spend_cap.input.amount == "15"
+    )
+    error_message = "Keep both callers and the original cap, reusing only the enabled accounts."
+  }
+}
+
+run "extra_caller_cannot_be_managed" {
+  command = plan
+  variables {
+    azure_workloads     = { ai-gateway = { identity_name = "original" } }
+    gateway_application = { name = "extra", object_id = "00000000-0000-4000-8000-000000000003" }
+  }
+  expect_failures = [data.azuread_service_principal.gateway_app]
+}

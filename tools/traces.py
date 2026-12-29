@@ -22,18 +22,20 @@ import configparser
 import contextlib
 import fcntl
 import json
+from itertools import batched
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -267,16 +269,100 @@ def freshen() -> None:
         print(f"Could not check, so this is the last copy. {str(error).splitlines()[0]}", file=sys.stderr)
 
 
-def query(sql: str) -> None:
+def gateway_rows():
+    """Only the installed, private release may read the local MLflow store."""
+    root = Path.home() / "Library/Application Support/Gateway"
+    if not (root / "apps.json").exists():
+        return None
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise Stop("Check the private gateway folder.")
+    try:
+        rev = (root / "current").read_text()
+        if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev):
+            raise Stop("Check the private gateway release.")
+        folder = root / "releases" / rev
+        with tempfile.TemporaryFile() as rows:
+            subprocess.run([folder / "venv/bin/python", "-IB", folder / "runtime.py", "export"],
+                           env={"PATH": os.defpath}, timeout=120, check=True, stdout=rows,
+                           stderr=subprocess.DEVNULL)
+            rows.seek(0)
+            for line in rows:
+                row = json.loads(line)
+                yield row["ns"], row["name"], json.dumps(row["attributes"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise Stop("Local traces unavailable. No partial total shown. Check the gateway database.") from None
+
+
+def combined(db):
+    """Leave the archive read-only. Derive calls afresh so an older copy works too."""
+    names = [r[0] for r in db.execute(
+        "select table_name from duckdb_tables() where schema_name=? and ends_with(table_name, '_otel_spans')",
+        [SCHEMAS[0]],
+    ).fetchall()]
+    batches = batched(gateway_rows(), 500)
+    batch = next(batches, ())
+    if not batch and not names:
+        return
+    db.execute("create temp table local_spans (time timestamp, name varchar, attributes variant)")
+    while batch:
+        db.executemany("insert into local_spans values (make_timestamp_ns(?), ?, ?::json::variant)", batch)
+        batch = next(batches, ())
+    sources = ["select time, name, attributes, 'local' as origin from local_spans"]
+    for table in names:
+        sources.append("select time, name, attributes, 'azure' as origin from " + full((SCHEMAS[0], table)))
+    statement = CALLS.replace("create or replace view calls", "create temp view calls").replace(
+        "select time,", "select origin, attributes['gw.route']::varchar as route, time,"
+    )
+    db.execute(statement.format(spans=" union all ".join(sources)))
+
+
+def credit_report(db, balances, now):
+    """Trace-based estimate. The real decision uses the atomic provider counter."""
+    totals = db.execute("""
+        select provider, sum(coalesce(usd, 0)), count(*) filter (where cost_basis='reserved')
+        from calls where source='gateway' and strftime(time, '%Y-%m') = ? group by provider
+    """, [now.strftime("%Y-%m")]).fetchall()
+    spent = {k: (round(v * 1_000_000), n) for k, v, n in totals}
+    print("Estimated USD from recorded calls. Missing traces and outside use can lower the balance.")
+    for lab in ("anthropic", "openai", "google", "foundry"):
+        used, reserved = spent.get(lab, (0, 0))
+        item = balances.get(lab)
+        status = "no confirmed credit"
+        if item:
+            checked = datetime.fromisoformat(item["checked"]).astimezone(UTC)
+            expires = datetime.fromisoformat(item["expires"]).astimezone(UTC)
+            fresh = checked <= now < min(expires, checked + timedelta(days=1))
+            fresh = fresh and checked.strftime("%Y-%m") == now.strftime("%Y-%m")
+            if not fresh or not item["enabled_models"]:
+                status = "expired, stale or unavailable"
+            elif reserved:
+                status = "remaining unknown while costs are uncertain"
+            else:
+                left = max(0, item["remaining_micros"] - used)
+                status = f"estimated credit allowance left {left / 1e6:.6f}"
+        print(f"{lab}  tracked {used / 1e6:.6f}  {status}")
+
+
+def query(sql: str, *, credits=False) -> None:
     freshen()
-    if not COPY.exists():
+    if not COPY.exists() and not (Path.home() / "Library/Application Support/Gateway/apps.json").exists():
         raise Stop("There is no copy yet. Run: make sync")
     if CHECKED.exists():
         minutes = int(time.time() - CHECKED.stat().st_mtime) // 60
         age = f"{minutes} minutes" if minutes < 120 else f"{minutes // 60} hours"
         print(f"Up to date as of {age} ago.", file=sys.stderr)
-    with duckdb.connect(str(COPY), read_only=True) as db:
+    connection = duckdb.connect(str(COPY), read_only=True) if COPY.exists() else duckdb.connect()
+    with connection as db:
         try:
+            combined(db)
+            if credits:
+                path = Path.home() / "Library/Application Support/Gateway/credits.json"
+                try:
+                    balances = json.loads(path.read_text())["balances"] if path.exists() else {}
+                    credit_report(db, balances, datetime.now(UTC))
+                except (OSError, TypeError, ValueError, AttributeError, KeyError):
+                    raise Stop("Invalid credit snapshot.") from None
+                return
             answer = db.sql(sql or LIST)
         except duckdb.Error as error:
             raise Stop(str(error)) from None
@@ -315,6 +401,9 @@ def main(words: list[str]) -> None:
     elif words == ["query"]:
         # From the environment, so that quotes in the SQL survive.
         query(os.environ.get("SQL", "").strip())
+    elif words == ["credits"]:
+        os.environ["OFFLINE"] = "1"
+        query("", credits=True)
     elif words in (["auto"], ["auto", "off"]):
         auto(words[1:] == ["off"])
     else:

@@ -1,4 +1,4 @@
-"""One record per call in Databricks managed MLflow. Numbers and fixed words only.
+"""One record per call in MLflow. Numbers and fixed words only.
 
 The record is built from a list of allowed fields, so request or reply text has
 no way in. MLflow's automatic capture is never switched on: it records text.
@@ -27,7 +27,7 @@ FIELDS = (
     "request_id", "lab_request_id", "app", "install", "feature", "logical_model",
     "provider", "model", "outcome", "status", "stop_reason", "input_tokens", "cache_read_tokens",
     "cache_write_tokens", "output_tokens", "cost_micros", "cost_basis", "first_event_ms",
-    "total_ms", "app_version", "build", "cap", "source", "verdict", "os_version",
+    "total_ms", "app_version", "build", "cap", "source", "verdict", "os_version", "route",
 )  # fmt: skip
 
 
@@ -66,6 +66,7 @@ class Traces(Protocol):
 class MlflowTraces:
     def __init__(self, tokens: Tokens) -> None:
         self._tokens = tokens
+        self._local = os.environ.get("GATEWAY_TRACE_STORE", "databricks")
         # A thread of its own, for two reasons. MLflow has one "current
         # experiment" per process, so traces go one at a time. And when Databricks
         # hangs, the shared threads must stay free: looking up addresses needs them.
@@ -75,6 +76,15 @@ class MlflowTraces:
     async def write(
         self, experiment: str, record: dict[str, Any], start_ns: int, end_ns: int
     ) -> None:
+        if self._local == "postgresql":
+            # libpq gets the private socket and credentials from the host.
+            # No Azure token or Databricks client belongs on this path.
+            await asyncio.get_running_loop().run_in_executor(
+                self._thread, self._write, "", "", experiment, only_listed(record), start_ns, end_ns,
+            )
+            return
+        if self._local != "databricks":
+            raise ValueError("unknown trace backend")
         host = providers.DatabricksConfig.from_env(
             {**os.environ, "DATABRICKS_EXPERIMENT_ID": experiment}
         ).host
@@ -95,8 +105,9 @@ class MlflowTraces:
     ) -> None:
         # MLflow reads these before every request it makes, so a renewed
         # token is picked up. It has no other way to be handed one.
-        os.environ["DATABRICKS_HOST"] = host
-        os.environ["DATABRICKS_TOKEN"] = token
+        if self._local == "databricks":
+            os.environ["DATABRICKS_HOST"] = host
+            os.environ["DATABRICKS_TOKEN"] = token
         # Without these it can keep trying for many minutes. The Databricks SDK
         # has a time limit of its own that cannot be set, so it is not used.
         os.environ.setdefault("MLFLOW_ENABLE_DB_SDK", "false")
@@ -109,7 +120,7 @@ class MlflowTraces:
             counts = {name: record[name] for name in ("input_tokens", "output_tokens")}
             usage = {"mlflow.chat.tokenUsage": {**counts, "total_tokens": sum(counts.values())}}
         if self._experiment != experiment:
-            mlflow.set_tracking_uri("databricks")
+            mlflow.set_tracking_uri("databricks" if self._local == "databricks" else "postgresql:///gateway_traces")
             mlflow.set_experiment(experiment_id=experiment)
             self._experiment = experiment
         span = mlflow.start_span_no_context(

@@ -1,0 +1,3 @@
+-r ../../services/ai-gateway/service/requirements.txt
+mlflow==3.19.0
+psycopg[binary]==3.3.11
