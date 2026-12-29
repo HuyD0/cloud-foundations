@@ -79,7 +79,8 @@ class Ledger:
             rows = await self._read(list(keys))
             for (which, _, cap), found in zip(counters, rows, strict=True):
                 if which == "provider_month" and offer is not None:
-                    if not offer.current(self._now()) or _spent(found) + amount > offer.ceiling:
+                    spent = _spent(found)
+                    if not offer.current(self._now()) or spent < offer.included or spent + amount > offer.ceiling:
                         raise CapReached("credit")
                 if _spent(found) + amount > cap:
                     raise CapReached(which)

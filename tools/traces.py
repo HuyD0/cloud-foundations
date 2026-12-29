@@ -319,13 +319,14 @@ def combined(db):
 def credit_report(db, balances, now):
     """Trace-based estimate. The real decision uses the atomic provider counter."""
     totals = db.execute("""
-        select provider, sum(coalesce(usd, 0)), count(*) filter (where cost_basis='reserved')
+        select provider, sum(coalesce(usd, 0)), count(*) filter (where cost_basis='reserved'),
+               sum(case when route='credit_estimate' then coalesce(usd, 0) else 0 end)
         from calls where source='gateway' and strftime(time, '%Y-%m') = ? group by provider
     """, [now.strftime("%Y-%m")]).fetchall()
-    spent = {k: (round(v * 1_000_000), n) for k, v, n in totals}
+    spent = {k: (round(v * 1_000_000), n, round(c * 1_000_000)) for k, v, n, c in totals}
     print("Estimated USD from recorded calls. Missing traces and outside use can lower the balance.")
     for lab in ("anthropic", "openai", "google", "foundry"):
-        used, reserved = spent.get(lab, (0, 0))
+        used, reserved, credit = spent.get(lab, (0, 0, 0))
         item = balances.get(lab)
         status = "no confirmed credit"
         if item:
@@ -333,14 +334,18 @@ def credit_report(db, balances, now):
             expires = datetime.fromisoformat(item["expires"]).astimezone(UTC)
             fresh = checked <= now < min(expires, checked + timedelta(days=1))
             fresh = fresh and checked.strftime("%Y-%m") == now.strftime("%Y-%m")
+            included = item.get("included_spend_micros", 0)
             if not fresh or not item["enabled_models"]:
                 status = "expired, stale or unavailable"
-            elif reserved:
+            elif reserved or not 0 <= included <= used:
                 status = "remaining unknown while costs are uncertain"
             else:
-                left = max(0, item["remaining_micros"] - used)
-                status = f"estimated credit allowance left {left / 1e6:.6f}"
-        print(f"{lab}  tracked {used / 1e6:.6f}  {status}")
+                left = max(0, item["remaining_micros"] - (used - included))
+                next_month = (checked.replace(day=1) + timedelta(days=32)).replace(
+                    day=1, hour=0, minute=0, second=0, microsecond=0)
+                until = min(expires, checked + timedelta(days=1), next_month)
+                status = f"estimated credit allowance left {left / 1e6:.6f}, recheck by {until.isoformat()}"
+        print(f"{lab}  tracked {used / 1e6:.6f}  credit route {credit / 1e6:.6f}  other {(used-credit) / 1e6:.6f}  {status}")
 
 
 def query(sql: str, *, credits=False) -> None:

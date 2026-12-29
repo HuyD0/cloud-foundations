@@ -25,7 +25,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -137,6 +137,7 @@ class Gateway:
     ) -> None:
         self.settings = settings
         self.clock = now
+        self.paused_until: dict[str, datetime] = {}
         self.routes = credits.read(os.environ.get("GATEWAY_CREDITS", ""), settings.models)
         self.client = client
         self.tokens = Tokens(client)
@@ -269,14 +270,20 @@ class Gateway:
         default = self.settings.models[checked.logical]
         offers, fallback = self.routes.get(checked.logical, ([], True))
         for offer in [*offers, *([None] if fallback else [])]:
-            if offer is not None and not offer.current(self.clock()):
-                continue
             model = offer.model if offer else default
             lab, _ = providers.split_model(model)
+            if offers:
+                now = self.clock()
+                if self.paused_until.get(lab, now) > now or (offer and not offer.current(now)):
+                    continue
             if offer:
                 try:
-                    config = {"anthropic": providers.AnthropicConfig, "openai": providers.OpenAIConfig,
-                              "foundry": providers.FoundryConfig, "google": providers.GoogleConfig}
+                    config = {
+                        "anthropic": providers.AnthropicConfig,
+                        "openai": providers.OpenAIConfig,
+                        "foundry": providers.FoundryConfig,
+                        "google": providers.GoogleConfig,
+                    }
                     config[lab].from_env(os.environ)
                 except providers.ConfigError:
                     continue
@@ -292,7 +299,7 @@ class Gateway:
                 record["route"] = "credit_estimate" if offer else "standard"
             try:
                 args = (uuid.uuid4().hex, caller.app, caller.install, lab, amount)
-                held = await self.ledger.reserve(*args, offer=offer) if offer else await self.ledger.reserve(*args)
+                held = await self.ledger.reserve(*args, **({"offer": offer} if offer else {}))
                 return model, lab, body, held
             except CapReached as exc:
                 if not offer or exc.which not in ("credit", "provider_month"):
@@ -540,6 +547,11 @@ class Gateway:
             busy = False
         if busy:
             retry = exc.retry_after or ""
+            if self.routes:
+                # Future requests only. Bound the wait and never retry the failed prompt.
+                seconds = int(retry) if re.fullmatch(r"[0-9]{1,5}", retry) else 60
+                until = self.clock() + timedelta(seconds=max(1, min(3600, seconds)))
+                self.paused_until[lab] = max(until, self.paused_until.get(lab, until))
             headers = {"Retry-After": retry} if retry.isascii() and retry.isdigit() else {}
             if exc.status == 429 or exc.kind == "rate_limit_error":
                 return Problem(429, "rate_limit_error", "the model provider is busy", headers)

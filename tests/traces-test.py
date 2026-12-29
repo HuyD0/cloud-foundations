@@ -99,15 +99,22 @@ class Traces(unittest.TestCase):
     def test_credit_report_is_offline_and_conservative(self):
         db = duckdb.connect()
         db.execute("""create table calls as select 'google' provider, 'gateway' as source,
-            0.02 usd, 'real' cost_basis, now() as time""")
+            0.02 usd, 'real' cost_basis, 'credit_estimate' as route, now() as time""")
         now = traces.datetime.now(traces.UTC)
         item = {"remaining_micros": 50000, "enabled_models": ["example"],
                 "checked": now.isoformat(), "expires": (now + traces.timedelta(hours=1)).isoformat()}
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             traces.credit_report(db, {"google": item}, now)
+            item["included_spend_micros"] = 20000
+            traces.credit_report(db, {"google": item}, now)
+            item["included_spend_micros"] = 25000
+            traces.credit_report(db, {"google": item}, now)
             traces.credit_report(db, {"google": item}, now + traces.timedelta(hours=2))
         self.assertIn("left 0.030000", out.getvalue())
+        self.assertIn("credit route 0.020000", out.getvalue())
+        self.assertIn("left 0.050000", out.getvalue())
+        self.assertIn("remaining unknown", out.getvalue())
         self.assertIn("expired", out.getvalue())
         self.assertIn("no confirmed credit", out.getvalue())
 

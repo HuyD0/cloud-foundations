@@ -17,6 +17,7 @@ class Offer:
     expires: datetime
     ceiling: int  # Conservative ceiling on *all* gateway spending at this lab this UTC month.
     available: bool
+    included: int  # This month's settled spend already reflected in the balance.
 
     def current(self, now: datetime) -> bool:
         now = now.astimezone(UTC)
@@ -52,7 +53,7 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
                 if model not in PRICES:
                     raise ValueError
                 entry = data["balances"][split_model(model)[0]]
-                if set(entry) != {
+                if set(entry) - {"included_spend_micros"} != {
                     "checked",
                     "expires",
                     "remaining_micros",
@@ -62,10 +63,13 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
                 checked, expires = (
                     datetime.fromisoformat(entry[k]) for k in ("checked", "expires")
                 )
+                included = entry.get("included_spend_micros", 0)
                 cap, enabled = entry["remaining_micros"], entry["enabled_models"]
                 if (
                     not checked.tzinfo
                     or not expires.tzinfo
+                    or type(included) is not int
+                    or included < 0
                     or type(cap) is not int
                     or cap < 0
                     or not isinstance(enabled, list)
@@ -73,9 +77,16 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
                     raise ValueError
                 offers.append(
                     Offer(
-                        model, checked.astimezone(UTC), expires, cap, model in enabled
+                        model,
+                        checked.astimezone(UTC),
+                        expires.astimezone(UTC),
+                        cap + included,
+                        model in enabled,
+                        included,
                     )
                 )
+            # Use the owner's order to break ties between equally urgent credits.
+            offers.sort(key=lambda offer: offer.expires)
             routes[feature] = (offers, fallback)
         return routes
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError):

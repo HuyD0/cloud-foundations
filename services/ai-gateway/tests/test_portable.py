@@ -245,6 +245,7 @@ async def test_credit_order_atomic_debit_and_expiry(monkeypatch):
     assert sum(isinstance(r, CapReached) for r in results) == 1
     stub = SimpleNamespace(
         routes=routes,
+        paused_until={},
         settings=settings,
         clock=lambda: NOW,
         ledger=ledger,
@@ -265,6 +266,20 @@ async def test_credit_order_atomic_debit_and_expiry(monkeypatch):
     assert prices.worst_case(SECOND, 80000, 100) > first.ceiling - 60000
     chosen = await gateway.Gateway._reserve_route(stub, request, caller, record)
     assert chosen[0] == MODEL and record["route"] == "credit_estimate"
+    revised = json.loads(policy())
+    later = revised["balances"]["openai"]
+    later.update(remaining_micros=50000, included_spend_micros=60000)
+    stub.routes = credits.read(json.dumps(revised), settings.models)
+    stub._ready = lambda c, m: (b"", 1)
+    # Earlier spending already reflected in the statement should count only once.
+    renewed = await gateway.Gateway._reserve_route(stub, request, caller, record)
+    assert renewed[0] == SECOND
+    await ledger.settle(renewed[-1], 0)
+    later.update(included_spend_micros=61000)
+    stub.routes = credits.read(json.dumps(revised), settings.models)
+    assert (await gateway.Gateway._reserve_route(stub, request, caller, record))[
+        0
+    ] == MODEL
     stub.clock = lambda: NOW + timedelta(days=1)
     with pytest.raises(CapReached):
         await gateway.Gateway._reserve_route(stub, request, caller, {})
