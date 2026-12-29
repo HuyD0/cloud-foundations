@@ -1,6 +1,7 @@
 """Offline checks for a saved identity plan and the storage operations it covers."""
 
 import sys
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from service.storage import Conflict, TableStore, Write
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "local/gateway"))
 import guard
+import review_refresh
 
 GROUP = "/subscriptions/example/resourceGroups/test"
 TABLE = (
@@ -177,3 +179,124 @@ async def test_batched_insert_and_versioned_update():
     with pytest.raises(Conflict):
         await store.commit("app", writes)
     assert client.submit_transaction.await_count == 2
+
+
+def saved_plans():
+    normal, changes, _ = identity_plan(renew=True)
+    normal.update(
+        terraform_version="example",
+        complete=True,
+        applyable=False,
+        errored=False,
+        resource_drift=[],
+        prior_state={"serial": 1},
+    )
+    normal["variables"]["certificates"] = {"value": {"next": {}}}
+    for address, fields in (
+        (APP, ("owners", "identifier_uris", "group_membership_claims")),
+        (SP, ("owners", "alternative_names", "notification_email_addresses")),
+        (ROLE, ("not_actions", "not_data_actions")),
+    ):
+        after = changes[address]["after"]
+        before = deepcopy(after)
+        for obj, empty in ((before, None), (after, [])):
+            target = obj["permissions"][0] if address == ROLE else obj
+            target.update({k: empty for k in fields})
+        normal["resource_drift"].append(
+            {
+                "address": address,
+                "mode": "managed",
+                "change": {"actions": ["update"], "before": before, "after": deepcopy(after)},
+            }
+        )
+    for entry in normal["resource_changes"]:
+        change = entry["change"]
+        entry["mode"] = "managed"
+        change.update(actions=["no-op"], before=deepcopy(change["after"]))
+    refresh = deepcopy(normal)
+    refresh.pop("resource_changes")
+    refresh["applyable"] = True
+    return normal, refresh
+
+
+def test_review_empty_lists_keeps_deployment_blocked():
+    normal, refresh = saved_plans()
+    original = deepcopy(normal)
+    review_refresh.review(normal, refresh)
+    assert normal == original
+    with pytest.raises(ValueError):
+        guard.check(normal, "gateway-identity")
+    # A subsequent clean plan is still required before a real change.
+    assert guard.check(dict(normal, resource_drift=[]), "gateway-identity") == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "owner_added",
+        "owner_removed",
+        "unexpected_field",
+        "empty_reversed",
+        "role_changed",
+        "another_table",
+        "unknown",
+        "replacement",
+        "moved",
+        "output_change",
+        "different_state",
+        "different_inputs",
+        "different_drift",
+        "action",
+        "failed_check",
+        "deferred",
+        "incomplete",
+        "ordinary_plan",
+    ],
+)
+def test_stop_unrelated_refresh(case):
+    normal, refresh = saved_plans()
+    application, principal, role = refresh["resource_drift"]
+    match case:
+        case "owner_added":
+            application["change"]["after"]["owners"] = ["other"]
+        case "owner_removed":
+            principal["change"]["before"]["owners"] = ["previous"]
+        case "unexpected_field":
+            application["change"]["before"]["other"] = None
+            application["change"]["after"]["other"] = []
+        case "empty_reversed":
+            principal["change"]["before"]["owners"] = []
+            principal["change"]["after"]["owners"] = None
+        case "role_changed":
+            role["change"]["after"]["permissions"][0]["data_actions"].append(ENTITY + "delete")
+        case "another_table":
+            grant = next(r["change"] for r in normal["resource_changes"] if r["address"] == GRANT)
+            grant["before"]["scope"] = grant["after"]["scope"] = TABLE + "2"
+        case "unknown":
+            role["change"]["after_unknown"] = {"permissions": [True]}
+        case "replacement":
+            normal["resource_changes"][-1]["change"]["actions"] = ["delete", "create"]
+        case "moved":
+            application["previous_address"] = "azuread_application.other"
+        case "output_change":
+            refresh["output_changes"] = {"name": {"actions": ["update"]}}
+        case "different_state":
+            refresh["prior_state"]["serial"] += 1
+        case "different_inputs":
+            refresh["variables"]["name"]["value"] = "other"
+        case "different_drift":
+            refresh["resource_drift"].pop()
+        case "action":
+            refresh["action_invocations"] = [{}]
+        case "failed_check":
+            normal["checks"] = [{"status": "fail"}]
+        case "deferred":
+            refresh["deferred_changes"] = [{}]
+        case "incomplete":
+            refresh["complete"] = False
+        case "ordinary_plan":
+            refresh = deepcopy(normal)
+        case _:
+            pytest.fail("Missing negative test setup")
+    with pytest.raises(ValueError):
+        review_refresh.review(normal, refresh)

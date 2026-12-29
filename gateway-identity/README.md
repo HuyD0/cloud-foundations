@@ -45,6 +45,44 @@ a versioned update and a stale write. They cannot prove Azure will authorize a l
 After separate approval, verify effective access and test with disposable records before
 moving traffic. Never test deletion against the live table.
 
+## Recheck the identity after setup
+
+The certificate expiry is an instant in UTC. Both `+00:00` and `Z` mean UTC. The gateway now writes
+`Z`, and Terraform converts an older `+00:00` suffix to the [provider's format](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/application_certificate)
+before comparing it. Leave existing input files and keys alone. A different expiry or a replacement
+still needs investigation.
+
+A normal plan can report no Azure changes while its saved file records a difference between
+Terraform's records and Azure's reply. For example, Azure can return an empty list for an optional
+field that was unset. The deployment guard still stops on **every** difference. If the normal
+plan shows any change to a resource or output, stop here.
+
+Use the same reviewed checkout, private inputs and backend as the normal plan above. Keep the
+private directory outside Git. The first command reads the saved plan. Continue only if it
+reports that unset fields became empty lists.
+
+```sh
+python3 -IB local/gateway/review_refresh.py "$PRIVATE/identity.plan"
+```
+
+For that case only, prepare a separate [refresh-only plan](https://developer.hashicorp.com/terraform/cli/commands/plan#planning-modes).
+It proposes updating Terraform's records. Keep both plans private.
+
+```sh
+umask 077
+terraform -chdir=gateway-identity plan -refresh-only -var-file="$PRIVATE/identity.tfvars.json" -out="$PRIVATE/refresh.plan"
+python3 -IB local/gateway/review_refresh.py "$PRIVATE/identity.plan" "$PRIVATE/refresh.plan"
+```
+
+The comparison accepts only the same unset-to-empty lists on the application, principal or
+role. It checks the role and single-table assignment again. It never applies a plan or approves
+a deployment. Stop on any mismatch, including a changed owner, permission, certificate or output.
+
+Ask the owner before updating state. If approved, use only the exact reviewed refresh-only
+plan. Discard both plans if another operation intervenes. Then generate a fresh normal plan
+and run the original guard above. Require zero changes and no drift before continuing or
+renewing a certificate. Never edit state by hand or hide the differences with lifecycle rules.
+
 ## Review Google separately
 
 Only after the approved identity was created and bound, add the new Google input beside the existing
