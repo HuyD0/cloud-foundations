@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def module(name):
@@ -173,10 +173,46 @@ class Release(unittest.TestCase):
         self.fake("evidence", return_value=JOB)
         self.fake("image_proof", return_value=CANDIDATE)
         self.fake("slot", side_effect=contextlib.nullcontext)
+        self.fake("alpha_slot", side_effect=contextlib.nullcontext)
         self.fake("health")
         self.fake("check_source")
         (self.base / "premerge.py").write_text("verify = None")
         return self.fake("transition")
+
+    def test_alpha_waits_once_and_releases_its_slot_on_error(self):
+        stats = Mock()
+        guard = dict(directory=lambda: self.base, RunStats=Mock(return_value=stats), WAIT=1800)
+        self.fake("message")
+        with patch.object(web.runpy, "run_path", return_value=guard), patch.object(web.os, "close") as close:
+            stats.acquire.return_value = 17
+            with self.assertRaisesRegex(web.Hold, "changed"):
+                with web.alpha_slot():
+                    raise web.Hold("changed")
+            stats.acquire.assert_called_once_with(self.base, seconds=1800, nested=False)
+            close.assert_called_once_with(17)
+            stats.finish.assert_called_once_with("controller_error")
+            stats.acquire.side_effect = SystemExit("pressure")
+            with self.assertRaisesRegex(web.Hold, "resources"):
+                with web.alpha_slot():
+                    self.fail("started without a slot")
+            close.assert_called_once_with(17)
+
+    def test_stale_queue_entry_stops_before_import_or_backup(self):
+        apply = self.ready()
+        stage = self.fake("stage")
+        web.live.side_effect = None
+        web.live.return_value = BEFORE
+        web.check_source.side_effect = web.Hold("new push")
+        with self.assertRaisesRegex(web.Hold, "new push"):
+            web.process(CONFIG, "poll")
+        web.alpha_slot.assert_called_once_with()
+        web.slot.assert_not_called()
+        web.check_source.side_effect = None
+        web.live.side_effect = [BEFORE, AFTER]
+        with self.assertRaisesRegex(web.Hold, "Alpha moved"):
+            web.process(CONFIG, "poll")
+        stage.assert_not_called()
+        apply.assert_not_called()
 
     def test_timer_never_promotes_and_a_second_poll_does_nothing(self):
         apply = self.ready()
@@ -202,6 +238,7 @@ class Release(unittest.TestCase):
         apply.assert_not_called()
         web.process(CONFIG, "promote", (SHA, DIGEST))
         self.assertEqual(apply.call_args.args[:4], (web.BETA, CONFIG, BEFORE, CANDIDATE))
+        web.alpha_slot.assert_not_called()
         stage.assert_not_called()
         web.image_proof.return_value = dict(CANDIDATE, attempt=3)
         with self.assertRaises(web.Hold):

@@ -66,7 +66,11 @@ to resume. Pausing leaves the installed release safeguards and data in place.
    Unrelated changes alone do not restart the site. If work accumulated across
    merges, the exact current revision still needs the image job. A large or diverged
    comparison needs a manual review. The controller takes the shared heavy slot
-   only for a verified candidate. A busy or low-resource Mac defers until the next poll.
+   only for a verified candidate. Alpha joins the shared queue for up to 30 minutes.
+   Later jobs using this queue wait behind it. One controller holds its place across
+   timer ticks. A timeout or low resources defer the build to a later poll. After admission
+   it checks main, the successful CI attempt and the live selection again before import.
+   Interactive Beta and recovery still require an immediately available slot.
 3. It verifies the local copy against the job receipt and imports it into k3d without
    rebuilding. A conflicting tag is a stop. Standard setup commands cannot replace
    a managed image. Keep older manual scripts and raw cluster edits out of the workflow.
@@ -97,6 +101,9 @@ an image. Repeat promotion of an already matching Beta makes no change.
 
 ## Recover safely
 
+- While Alpha waits for the shared Mac slot, use **status** to see the last update.
+  A busy controller already holds its own lock. Let it finish before using **plan** or
+  reinstalling. If the wait ends without a rollout, check memory, disk and other jobs.
 - If the image is missing, inspect the matching job and Docker context. A new
   successful run needs its own evidence. Never replace a tag to make it pass.
 - If verification fails, the controller tries to restore the preceding image and
