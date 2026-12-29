@@ -42,7 +42,8 @@ Switching on this setup does not move the live domain or transfer any users' pro
 Once installed, use the [managed web release guide](RELEASES.md) for automatic Alpha,
 approved Beta and image recovery. The build and setup commands below are for initial
 provisioning. Argo CD tracks the deployment configuration separately from the app image.
-A healthy, synchronized selection may be older than the latest app commit.
+A healthy, synchronized selection may be older than the latest app commit. A verified
+Alpha waits in the Mac build queue and checks for a newer version when its turn arrives.
 
 ## What Argo CD owns
 

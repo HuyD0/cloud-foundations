@@ -303,6 +303,26 @@ def check_source(config, job):
 
 
 @contextlib.contextmanager
+def alpha_slot():
+    # The controller lock covers the wait. A second timer cannot queue the same build.
+    guard = runpy.run_path(str(BASE / "mac_job.py"))
+    folder = guard["directory"]()
+    stats = guard["RunStats"](folder, [], "docker", "course")
+    message("Alpha eligible. Waiting for the shared Mac slot.")
+    try:
+        fd = stats.acquire(folder, seconds=guard["WAIT"], nested=False)
+    except SystemExit as exc:
+        raise Hold("Mac queue timed out or resources are low. Will retry on a later poll.") from exc
+    outcome = "controller_error"
+    try:
+        yield
+        outcome = "controller_finished"
+    finally:
+        os.close(fd)
+        stats.finish(outcome)
+
+
+@contextlib.contextmanager
 def slot():
     guard = runpy.run_path(str(BASE / "mac_job.py"))
     with contextlib.ExitStack() as stack:
@@ -350,7 +370,10 @@ def process(config, action, approval=None):
             transition(BETA, config, target, candidate, final_check)
         return "Beta verified. " + sha + " " + candidate["digest"]
     require(action == "poll", "Unexpected release mode.")
-    with slot():
+    with alpha_slot():
+        # A newer push, a rerun or another operator may have changed the target during the wait.
+        check_source(config, candidate)
+        require(live(ALPHA, config) == current, "Alpha moved while waiting for the Mac.")
         stage(candidate)
         transition(ALPHA, config, current, candidate, lambda: check_source(config, candidate))
     return "Alpha verified. Awaiting owner approval. " + sha + " " + candidate["digest"]
