@@ -23,6 +23,35 @@ JOB = {"name": "smoke", "labels": LABELS, "status": "queued"}
 
 
 class Routing(unittest.TestCase):
+    def setUp(self):
+        # Never inherit a real pause flag from the Mac running the tests.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        state = patch.object(runner, "STATE", Path(folder.name))
+        state.start()
+        self.addCleanup(state.stop)
+
+    def test_paused_vm_only_queue_skips_api_until_resumed(self):
+        pause = runner.STATE / "vm-paused"
+        pause.touch()
+        workflows = runner.routes([TARGET])[REPO]
+        with patch.object(runner, "api", side_effect=[{"workflow_runs": [RUN]}, {"jobs": [JOB]}]) as api:
+            self.assertIsNone(runner.waiting(REPO, workflows))
+            api.assert_not_called()
+            pause.unlink()
+            self.assertEqual(runner.waiting(REPO, workflows), (REPO, LABELS))
+
+    def test_vm_pause_allows_only_the_manual_docker_job_in_a_mixed_queue(self):
+        (runner.STATE / "vm-paused").touch()
+        workflows = {"tests.yml": {"smoke", "docker+publish"}}
+        labels = ["self-hosted", "apple-docker", "apple-job-123-2-publish"]
+        jobs = [dict(JOB, labels=LABELS[:-1] + ["apple-job-123-2-smoke"]),
+                dict(JOB, name="publish", labels=labels)]
+        run = dict(RUN, event="workflow_dispatch", head_branch="main", head_sha="current")
+        with patch.object(runner, "private", return_value="main"), patch.object(
+                runner, "api", side_effect=[{"workflow_runs": [run]}, {"jobs": jobs}, {"commit": {"sha": "current"}}]):
+            self.assertEqual(runner.waiting(REPO, workflows), (REPO, labels))
+
     def test_exact_job_and_attempt_only(self):
         for edits in ({}, {"status": "in_progress"}, {"name": "deploy"},
                       {"labels": ["self-hosted", "macOS"]}, {"labels": LABELS[:-1] + ["apple-job-123-1"]}):
@@ -103,6 +132,15 @@ class Lifecycle(unittest.TestCase):
             setting = patch.object(runner, key, value)
             setting.start()
             self.addCleanup(setting.stop)
+
+    def test_pause_after_selection_prevents_vm_registration(self):
+        (self.state / "vm-paused").touch()
+        with patch.object(runner, "private"), patch.object(runner, "engine"), patch.object(
+                runner, "image_id", return_value="approved"), patch.object(runner, "api") as api, patch.object(
+                runner.shutil, "disk_usage", return_value=unittest.mock.Mock(free=runner.MIN_FREE)):
+            runner.serve(REPO, LABELS)
+            api.assert_not_called()
+            self.assertFalse(self.lease.exists())
 
     def test_fair_turns_persist_through_restarts_and_failed_launch(self):
         targets = [f"owner/{i}:tests.yml:smoke" for i in range(8)]
