@@ -272,7 +272,7 @@ class Gateway:
         for offer in [*offers, *([None] if fallback else [])]:
             model = offer.model if offer else default
             lab, _ = providers.split_model(model)
-            if offers:
+            if checked.logical in self.routes:
                 now = self.clock()
                 if self.paused_until.get(lab, now) > now or (offer and not offer.current(now)):
                     continue
@@ -295,7 +295,7 @@ class Gateway:
                 raise
             amount = prices.worst_case(model, tokens, checked.max_tokens)
             record.update(provider=lab, model=model)
-            if offers:
+            if checked.logical in self.routes:
                 record["route"] = "credit_estimate" if offer else "standard"
             try:
                 args = (uuid.uuid4().hex, caller.app, caller.install, lab, amount)

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
+from .allowance import Balance, LABS
 from .prices import PRICES
 from .providers import ConfigError, split_model
 
@@ -13,20 +14,26 @@ from .providers import ConfigError, split_model
 @dataclass(frozen=True)
 class Offer:
     model: str
-    checked: datetime
     expires: datetime
-    ceiling: int  # Conservative ceiling on *all* gateway spending at this lab this UTC month.
-    available: bool
-    included: int  # This month's settled spend already reflected in the balance.
+    balance: Balance
+
+    @property
+    def ceiling(self) -> int:
+        # Upper bound at statement time. Reservations always recheck the actual time.
+        b = self.balance
+        return b.included + b.available(b.checked, b.included, self.expires)
 
     def current(self, now: datetime) -> bool:
-        now = now.astimezone(UTC)
         return (
-            self.available
-            and self.checked.strftime("%Y-%m") == now.strftime("%Y-%m")
-            and self.checked
-            <= now
-            < min(self.expires, self.checked + timedelta(days=1))
+            self.model in self.balance.enabled
+            and now < self.expires
+            and self.balance.available(now, self.balance.included, self.expires) > 0
+        )
+
+    def covers(self, now: datetime, spent: int, cost: int) -> bool:
+        return (
+            self.current(now)
+            and self.balance.available(now, spent, self.expires) >= cost
         )
 
 
@@ -37,6 +44,9 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
         data = json.loads(text)
         if not isinstance(data, dict) or set(data) != {"balances", "routes"}:
             raise ValueError
+        balances = {k: Balance.parse(v) for k, v in data["balances"].items()}
+        if set(balances) - set(LABS):
+            raise ValueError
         routes = {}
         for feature, route in data["routes"].items():
             if feature not in models or set(route) != {"order", "allow_standard"}:
@@ -46,46 +56,20 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
                 type(fallback) is not bool
                 or not isinstance(order, list)
                 or not 1 <= len(order) <= 8
+                or len(set(order)) != len(order)
             ):
                 raise ValueError
             offers = []
             for model in order:
                 if model not in PRICES:
                     raise ValueError
-                entry = data["balances"][split_model(model)[0]]
-                if set(entry) - {"included_spend_micros"} != {
-                    "checked",
-                    "expires",
-                    "remaining_micros",
-                    "enabled_models",
-                }:
-                    raise ValueError
-                checked, expires = (
-                    datetime.fromisoformat(entry[k]) for k in ("checked", "expires")
-                )
-                included = entry.get("included_spend_micros", 0)
-                cap, enabled = entry["remaining_micros"], entry["enabled_models"]
-                if (
-                    not checked.tzinfo
-                    or not expires.tzinfo
-                    or type(included) is not int
-                    or included < 0
-                    or type(cap) is not int
-                    or cap < 0
-                    or not isinstance(enabled, list)
-                ):
-                    raise ValueError
-                offers.append(
-                    Offer(
-                        model,
-                        checked.astimezone(UTC),
-                        expires.astimezone(UTC),
-                        cap + included,
-                        model in enabled,
-                        included,
-                    )
-                )
-            # Use the owner's order to break ties between equally urgent credits.
+                entry = balances[split_model(model)[0]]
+                # Revisit a provider at its next expiry only after more urgent
+                # choices. Each threshold still shares the same atomic counter.
+                dates = {g.expires for g in entry.grants if g.approved and g.remaining}
+                offers.extend(Offer(model, end, entry) for end in sorted(dates))
+            if len(offers) > 16:
+                raise ValueError
             offers.sort(key=lambda offer: offer.expires)
             routes[feature] = (offers, fallback)
         return routes

@@ -80,7 +80,7 @@ class Ledger:
             for (which, _, cap), found in zip(counters, rows, strict=True):
                 if which == "provider_month" and offer is not None:
                     spent = _spent(found)
-                    if not offer.current(self._now()) or spent < offer.included or spent + amount > offer.ceiling:
+                    if not offer.covers(self._now(), spent, amount):
                         raise CapReached("credit")
                 if _spent(found) + amount > cap:
                     raise CapReached(which)

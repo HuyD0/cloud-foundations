@@ -372,3 +372,60 @@ def test_release_selection_and_safe_dns(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         control.connector("dns")
     assert [x[0] for x in commands] == ["dig"]
+
+
+@pytest.mark.anyio
+async def test_two_grants_independent_expiry_and_one_counter():
+    payload = json.loads(policy())
+    first = dict(
+        kind="promotion",
+        remaining_micros=40000,
+        expires=(NOW + timedelta(hours=1)).isoformat(),
+        approved=True,
+    )
+    later = dict(
+        kind="purchased",
+        remaining_micros=60000,
+        expires=(NOW + timedelta(days=3)).isoformat(),
+        approved=False,
+    )
+    balance = payload["balances"]["openai"]
+    del balance["expires"]
+    balance["grants"] = [later, first]
+    models = {"ask": MODEL}
+
+    def offers():
+        return credits.read(json.dumps(payload), models)["ask"][0]
+
+    assert [v.model for v in offers()] == [SECOND, MODEL]
+    assert not offers()[0].covers(NOW, 40000, 1)
+    assert not offers()[0].current(NOW + timedelta(hours=1))
+    later["approved"] = True
+    a, middle, b = offers()
+    assert [a.model, middle.model, b.model] == [SECOND, MODEL, SECOND]
+    assert not a.covers(NOW, 30000, 10001)
+    assert b.covers(NOW, 30000, 70000)
+    assert not b.covers(NOW, 30000, 70001)
+    assert not b.covers(NOW + timedelta(hours=2), 0, 60001)
+    assert not b.covers(NOW + timedelta(hours=24), 0, 1)
+    settings = SimpleNamespace(
+        install_day_cap=200000, install_month_cap=200000, provider_month_cap=200000
+    )
+    ledger = Ledger(MemoryStore(), settings, lambda: NOW)
+    app = SimpleNamespace(name="example", day_cap=200000)
+    await ledger.reserve("one", app, "phone", "openai", 40000, offer=a)
+    with pytest.raises(CapReached):
+        await ledger.reserve("two", app, "phone", "openai", 60001, offer=b)
+    await ledger.reserve("three", app, "phone", "openai", 60000, offer=b)
+    for bad in (
+        {"kind": "unverified"},
+        {"approved": "yes"},
+        {"remaining_micros": 60001},
+        {"expires": "2030-01-01"},
+    ):
+        balance["grants"] = [first, later | bad]
+        with pytest.raises(providers.ConfigError):
+            offers()
+    balance.update(grants=[first, first], remaining_micros=80000)
+    with pytest.raises(providers.ConfigError):
+        offers()

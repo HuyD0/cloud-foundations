@@ -148,4 +148,4 @@ target. Confirm the recovered counts and recheck the combined history before rec
 Mac, issue a new key on its replacement and review trust again. Never erase the shared PostgreSQL
 volume. Full retirement of credentials, DNS or database data needs separate ownership checks and approval.
 
-See [credit routing](CREDITS.md) and [historical trace queries](../../docs/TRACES.md).
+See the [private billing MCP](billing/README.md), [credit routing](CREDITS.md) and [historical trace queries](../../docs/TRACES.md).

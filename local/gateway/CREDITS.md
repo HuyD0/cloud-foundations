@@ -5,7 +5,8 @@ each feature. Provider dashboards remain the source of truth. Cloud credits can 
 models, projects, regions or purchases. Confirm coverage before adding a model. Never assume a chat
 subscription pays for the API. No new admin key, model call or paid balance poll is needed.
 
-The operator can inspect balances with the owner in the signed-in consoles and maintain
+The [local billing MCP](billing/README.md) can report private observations without changing this
+policy. The operator can inspect balances with the owner in the signed-in consoles and maintain
 `credits.json` in the private gateway directory. Store only amounts, times and model choices.
 Keep it owner-only and restart the reviewed release to pick up a new snapshot. In a different
 environment the equivalent setting is `GATEWAY_CREDITS`. Use a real allowed feature in place of
@@ -16,8 +17,11 @@ the example. These numbers and future dates are deliberately illustrative.
   "balances": {
     "google": {
       "checked": "2030-01-10T10:00:00Z",
-      "expires": "2030-01-12T00:00:00Z",
-      "remaining_micros": 2000000,
+      "remaining_micros": 3000000,
+      "grants": [
+        {"kind": "promotion", "remaining_micros": 2000000, "expires": "2030-01-12T00:00:00Z", "approved": true},
+        {"kind": "purchased", "remaining_micros": 1000000, "expires": "2030-06-01T00:00:00Z", "approved": false}
+      ],
       "enabled_models": ["google/gemini-3.5-flash-lite"]
     },
     "anthropic": {
@@ -36,8 +40,18 @@ the example. These numbers and future dates are deliberately illustrative.
 }
 ```
 
+The example has $3 in the first account. Only the $2 promotion is approved. The later $1 stays
+blocked. The provider total must equal the sum of the grants. It never counts as another grant.
+Mark a grant of uncertain origin `unverified` and leave it unapproved. List only models covered by
+every approved grant at that provider. Group otherwise identical rows before importing them.
+The original single-expiry format means the whole allowance is approved. Use it only for one
+confirmed grant. Keep separate grants when their dates or approval differ.
+
 1. Enter the eligible balance in millionths of a US dollar. List only approved models for each feature.
-   The earliest expiry wins. The order in the list breaks ties.
+   The earliest expiry wins. The order in the list breaks ties. Each expiry adds a choice up to
+   the combined amount through that date. Once an earlier allowance is too small, other providers
+   expiring before the next one get their turn. All choices at one provider use one spending counter.
+   The gateway accepts up to 16 grants per provider and 16 model and expiry pairs per feature.
    The gateway does not probe live model health or fetch balances. Disable unavailable models by
    removing them from `enabled_models`.
 2. The gateway skips missing provider setup, incompatible requests, expired balances, a new UTC month

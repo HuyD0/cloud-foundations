@@ -40,6 +40,9 @@ from pathlib import Path
 
 import duckdb
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services/ai-gateway"))
+from service.allowance import Balance, LABS
+
 PROFILE = "platform-dev"
 CATALOG = "platform_dev"
 SCHEMAS = ("ai_gateway_traces", "drill_traces")
@@ -314,41 +317,44 @@ def combined(db):
     db.execute(statement.format(spans=" union all ".join(sources)))
 
 
-def credit_report(db, balances, now):
-    """Trace-based estimate. The real decision uses the atomic provider counter."""
+def monthly_totals(db, now):
+    """Only fixed monthly aggregates. Never return a raw provider label from an old trace."""
     totals = db.execute("""
         select provider, sum(coalesce(usd, 0)), count(*) filter (where cost_basis='reserved'),
                sum(case when route='credit_estimate' then coalesce(usd, 0) else 0 end)
         from calls where source='gateway' and strftime(time, '%Y-%m') = ? group by provider
     """, [now.strftime("%Y-%m")]).fetchall()
-    spent = {k: (round(v * 1_000_000), n, round(c * 1_000_000)) for k, v, n, c in totals}
+    spent = {lab: (0, 0, 0) for lab in (*LABS, "unassigned")}
+    for lab, usd, reserved, credit in totals:
+        key = lab if lab in LABS else "unassigned"
+        a, b, c = spent[key]
+        spent[key] = (a + round(usd * 1_000_000), b + reserved, c + round(credit * 1_000_000))
+    return spent
+
+
+def credit_report(db, balances, now):
+    """Trace-based estimate. The real decision uses the atomic provider counter."""
+    spent = monthly_totals(db, now)
     print("Estimated USD from recorded calls. Missing traces and outside use can lower the balance.")
-    labs = ("anthropic", "openai", "google", "foundry")
-    unknown = [row for lab, row in spent.items() if lab not in labs]
-    unassigned = sum(row[0] for row in unknown)
-    uncertain = unassigned > 0 or any(row[1] for row in unknown)
+    unassigned, pending, _ = spent["unassigned"]
+    uncertain = unassigned > 0 or pending
     print(f"{now:%Y-%m} UTC  total tracked {sum(row[0] for row in spent.values()) / 1e6:.6f}")
     if uncertain:
         print(f"Unassigned provider {unassigned / 1e6:.6f}. Reconcile before relying on estimates.")
-    for lab in labs:
-        used, reserved, credit = spent.get(lab, (0, 0, 0))
+    for lab in LABS:
+        used, reserved, credit = spent[lab]
         item = balances.get(lab)
         status = "no confirmed credit"
         if item:
-            checked = datetime.fromisoformat(item["checked"]).astimezone(UTC)
-            expires = datetime.fromisoformat(item["expires"]).astimezone(UTC)
-            fresh = checked <= now < min(expires, checked + timedelta(days=1))
-            fresh = fresh and checked.strftime("%Y-%m") == now.strftime("%Y-%m")
-            included = item.get("included_spend_micros", 0)
-            if not fresh or not item["enabled_models"]:
+            balance = Balance.parse(item)
+            dates = [g.expires for g in balance.grants if g.approved and g.remaining and now < g.expires]
+            if not balance.fresh(now) or not balance.enabled or not dates:
                 status = "expired, stale or unavailable"
-            elif uncertain or reserved or not 0 <= included <= used:
+            elif uncertain or reserved or balance.included > used:
                 status = "remaining unknown while costs are uncertain"
             else:
-                left = max(0, item["remaining_micros"] - (used - included))
-                next_month = (checked.replace(day=1) + timedelta(days=32)).replace(
-                    day=1, hour=0, minute=0, second=0, microsecond=0)
-                until = min(expires, checked + timedelta(days=1), next_month)
+                left = balance.available(now, used)
+                until = min(*dates, balance.refresh)
                 status = f"estimated credit allowance left {left / 1e6:.6f}, recheck by {until.isoformat()}"
         print(f"{lab}  tracked {used / 1e6:.6f}  credit route {credit / 1e6:.6f}  other {(used-credit) / 1e6:.6f}  {status}")
 
