@@ -153,6 +153,7 @@ def stage():
             "pyproject.toml",
             "family_hub/shopping.js",
             "family_hub/shopping.css",
+            "family_hub/helpers.webp",
         ):
             target = release / src
             target.parent.mkdir(exist_ok=True)
