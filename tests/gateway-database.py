@@ -55,8 +55,11 @@ def exercise(root, container, snapshot=None):
         (root / "pgpass").rename(root / "previous-pass")
         (root / "artifacts").rename(root / "previous-artifacts")
         database.recover(root, execute, snapshot)
-        assert database.counts(execute, database.DB).split("|")[1] == "1"
-        print("PASS restored into a second empty PostgreSQL instance")
+        assert database.counts(execute, database.DB).split("|")[1] == "2"
+        # The original and the expired trace are in the verified backup.
+        assert database.sql(execute, "select count(*) from trace_tags where key='prompt_cache' and value='hit'",
+                            database.DB) == "2"
+        print("PASS restored both traces and cache tags into a second empty PostgreSQL instance")
         return
     database.setup(root, execute)
     (root / "artifacts").mkdir(mode=0o700)
@@ -66,7 +69,7 @@ def exercise(root, container, snapshot=None):
         pass
     else:
         raise AssertionError("overwrote database")
-    os.environ.update(database.environment(root), GATEWAY_TRACE_STORE="postgresql")
+    os.environ.update(database.environment(root), GATEWAY_TRACE_STORE="postgresql", GATEWAY_DEPLOYMENT="local")
     with bridge.listen(root, forward) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         apps = database.experiments(root, {"sample": {}})
@@ -78,17 +81,67 @@ def exercise(root, container, snapshot=None):
             outcome="ok",
             prompt="must not persist",
             route="credit_estimate",
+            input_kind="image", image_count=1, output_format="json_schema",
+            provider="openai", model="openai/sample", requested_model="sample",
+            input_tokens=80, output_tokens=20, cache_read_tokens=15, prompt_cache="hit",
+            provider_offset_us=1000, provider_us=10000, first_chunk_us=3000, first_text_ms=5,
+            image="must not persist", schema="must not persist", answer="must not persist",
         )
         now = time.time_ns()
-        asyncio.run(
-            MlflowTraces(None).write(
-                apps["sample"]["trace_experiment"], record, now - 1000, now
-            )
-        )
+        writer = MlflowTraces(None)
+        number = apps["sample"]["trace_experiment"]
+
+        def emit(end):
+            asyncio.run(writer.write(number, record, end - 15_000_000, end))
+
+        emit(now)
+        import mlflow
+
+        client = mlflow.MlflowClient(tracking_uri=database.URI)
+        [trace] = client.search_traces(locations=[number])
+        assert trace.info.tags["gateway_host"] == "local" and trace.info.tags["prompt_cache"] == "hit"
+        assert trace.info.token_usage["total_tokens"] == 100
+        assert "must not persist" not in trace.to_json()
+        spans = {s.name: s for s in trace.data.spans}
+        assert len(spans) == 2 and spans["chat sample"].parent_id == spans["gateway.call"].span_id
+        assert spans["chat sample"].attributes["gen_ai.response.time_to_first_chunk"] == 0.003
         rows = list(database.export(root))
         assert len(rows) == 1 and rows[0]["attributes"]["gw.cost_micros"] == 3000
         assert "must not persist" not in str(rows)
-        path = database.backup(root, execute)
+        assert rows[0]["attributes"]["gw.first_text_ms"] == 5
+        for invalid in ("-1", "all", "", "1.5", "999999", True):
+            try:
+                database.retention_days(invalid)
+            except ValueError:
+                continue
+            raise AssertionError("accepted invalid retention")
+        assert "disabled" in database.retention(root, "0")
+        assert "0 eligible" in database.retention(root, "90")
+        emit(now - 120 * database.DAY_MS * 1_000_000)
+
+        def refused(days, runner=execute):
+            try:
+                database.retention(root, days, execute=runner)
+            except (ValueError, FileNotFoundError):
+                return
+            raise AssertionError("unexpected deletion")
+
+        refused("90")  # an old record arrived after the preview
+        assert "1 eligible" in database.retention(root, "90")
+        refused("10")
+        refused("0")
+        def no_backup(*args):
+            raise ValueError("cannot back up")
+        refused("90", no_backup)
+        assert len(list(database.export(root))) == 2
+        result = database.retention(root, "90", execute=execute)
+        assert result.startswith("Removed 1 local traces.")
+        refused("90")  # receipt is single use
+        assert "0 eligible" in database.retention(root, "90")
+        [fresh] = database.export(root)
+        assert fresh["ns"] == now - 15_000_000 and fresh["attributes"]["gw.image_count"] == 1
+        path = root / "backups" / result.split()[-1].removesuffix(".")
+        print("PASS one nested provider span, one token total, expiry preview, fail closed, keep recent")
         assert (path / "verified").is_file()
         assert (
             database.sql(

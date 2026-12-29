@@ -285,11 +285,11 @@ def _strict(schema: Any, root: bool = False) -> dict[str, Any]:
     # One type, or a list of them: ["object", "null"] is an object that may be null.
     kinds = schema.get("type", [])
     kinds = kinds if isinstance(kinds, list) else [kinds]
-    if any(kind not in STRICT_TYPES for kind in kinds):
+    if any(not isinstance(kind, str) or kind not in STRICT_TYPES for kind in kinds):
         raise _NotStrict
     if ("array" in kinds) != ("items" in schema) or ("properties" in schema and "object" not in kinds):
         raise _NotStrict
-    if "format" in schema and schema["format"] not in STRICT_FORMATS:
+    if "format" in schema and (not isinstance(schema["format"], str) or schema["format"] not in STRICT_FORMATS):
         raise _NotStrict
     made = dict(schema)
     if "$defs" in schema:
@@ -377,6 +377,9 @@ class Call(messages.Call):
             raise Cut(self._error(event))
         if kind == "response.created":
             yield _sent(self._begin(event.get("response")))
+        elif kind in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+            if _text(event.get("delta")):
+                self.reply.output()
         elif kind in ("response.output_text.delta", "response.refusal.delta"):
             self._declined |= kind == "response.refusal.delta"
             key = ("text", event.get("output_index"), event.get("content_index"))
@@ -456,7 +459,7 @@ class Call(messages.Call):
         usage = _usage(response.get("usage"))
         end = {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}}
         # The app needs a number. The gateway must know when there was none.
-        yield {**end, "usage": usage}, _sent({**end, "usage": usage or {"output_tokens": 0}})[1]
+        yield {**end, "usage": usage}, _sent({**end, "usage": messages.app_usage(usage)})[1]
         yield _sent({"type": "message_stop"})
 
 
@@ -489,11 +492,12 @@ def _usage(value: Any) -> dict[str, int]:
     if prompt is None or output is None:
         return {}
     details = value.get("input_tokens_details")
-    read = min(number(details, "cached_tokens") or 0, prompt)
-    written = min(number(details, "cache_write_tokens") or 0, prompt - read)
+    cached, created = number(details, "cached_tokens"), number(details, "cache_write_tokens")
+    read = min(cached or 0, prompt)
+    written = min(created or 0, prompt - read)
     return {
         "input_tokens": prompt - read - written,
-        "cache_creation_input_tokens": written,
-        "cache_read_input_tokens": read,
+        **({"cache_creation_input_tokens": written} if created is not None else {}),
+        **({"cache_read_input_tokens": read} if cached is not None else {}),
         "output_tokens": output,
     }

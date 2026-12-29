@@ -292,7 +292,12 @@ class Call(messages.Call):
         content = candidate.get("content")
         parts = content.get("parts") if isinstance(content, dict) else None
         for part in parts if isinstance(parts, list) else ():
-            if isinstance(part, dict) and part.get("thought") is not True:
+            if not isinstance(part, dict):
+                continue
+            if part.get("thought") is True:
+                if _text(part.get("text")):
+                    self.reply.output()
+            else:
                 yield from self._part(part)
         reason = candidate.get("finishReason")
         feedback = piece.get("promptFeedback")
@@ -367,7 +372,7 @@ class Call(messages.Call):
         usage = _usage(counts)
         end = {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}}
         # The app needs a number. The gateway must know when there was none.
-        yield {**end, "usage": usage}, _sent({**end, "usage": usage or {"output_tokens": 0}})[1]
+        yield {**end, "usage": usage}, _sent({**end, "usage": messages.app_usage(usage)})[1]
         yield _sent({"type": "message_stop"})
 
 
@@ -396,10 +401,10 @@ def _usage(value: Any) -> dict[str, int]:
         return {}
     # Whatever is in the total and not in the prompt counts as output, the dearer kind.
     said = (number("candidatesTokenCount") or 0) + (number("thoughtsTokenCount") or 0)
-    read = min(number("cachedContentTokenCount") or 0, prompt)
+    cached = number("cachedContentTokenCount")
+    read = min(cached or 0, prompt)
     return {
         "input_tokens": prompt - read,
-        "cache_creation_input_tokens": 0,
-        "cache_read_input_tokens": read,
+        **({"cache_read_input_tokens": read} if cached is not None else {}),
         "output_tokens": max(said, total - prompt),
     }

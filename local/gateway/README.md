@@ -28,6 +28,39 @@ Databricks access. Existing experiments, grants and the course's own trace pipel
 Model charges, Azure table operations, disk, electricity and backups still matter. A stopped cluster can
 interrupt trace collection. The spending table, not tracing, controls whether a request can run.
 
+## Local trace retention
+
+**Off by default.** A trace records a call's timing and usage. Keep enough history to investigate
+a slow release and reconcile credits. Use `TRACE_RETENTION_DAYS` at maintenance time. Missing or
+zero disables expiry. The example of 90 days is a suggestion. No task runs on a timer.
+Use a reviewed staged release with the local database configured.
+
+1. Preview with `make gateway-retention TRACE_RETENTION_DAYS=90`. Review the eligible count
+   and UTC cutoff. This writes a private receipt. It leaves all traces in place. The current UTC
+   month stays available for credit estimates even if you choose a shorter window.
+2. Only with explicit deletion approval, plan downtime. Stop this gateway with `make gateway-stop`.
+   Run `make gateway-expire TRACE_RETENTION_DAYS=90` within one hour of preview. The same window
+   and exact same selection are required. A new preview replaces the old one.
+3. The command makes a backup and tests a scratch restore before deleting anything. Leave space for
+   both. If a batch fails, recheck the remaining count with a fresh preview. No automatic retry.
+   Follow the install and reconnect steps for the reviewed release. Check the gateway and preview again.
+
+Only the configured apps' own `gateway.call` and `device.call` traces in the private local MLflow
+store qualify. [MLflow deletion](https://mlflow.org/docs/latest/genai/tracing/observe-with-traces/delete-traces/)
+is permanent in that store. Backups, separate artifact files, Azure logs, the historical archive,
+Databricks records and spending tables have separate lifetimes. Expiry does not promise erasure of
+every copy or immediate disk space recovery. To recover a mistake, restore to a clean isolated
+database using the verified snapshot. Keep the original until recovery is confirmed.
+
+### Who can read these records
+
+PostgreSQL enforces direct access. The gateway has its own restricted login and database on the
+shared instance. Keep the socket and backups private. [Unity Catalog OSS](https://unitycatalog.io/docs/explanation/models-and-mlflow/)
+can govern a registered model or curated data published through that catalog. Using PostgreSQL for
+catalog metadata alone gives no control over MLflow's direct connection. For enterprise reporting,
+publish a minimized aggregate table or assess [read-only federation](https://learn.microsoft.com/en-us/azure/databricks/query-federation/postgresql)
+with a separate reporting role, network review and compute approval. Keep PostgreSQL private.
+
 ## A. Review offline
 
 Run `make check`. The tests use mocked providers. For the extra database rehearsal, cache the exact
@@ -61,7 +94,7 @@ Python 3.12 and `--only-binary :all:`. Review the diff and repeat both checks.
 4. Use the [independent identity root](../../gateway-identity/README.md). Show and review a saved plan
    **before** applying it. After approval and creation, `make gateway-bind` reads the outputs privately.
    The Google plan needs this new object, so review that plan separately. Leave the old caller intact.
-   Confirm the two labs' federation rules in their consoles with the owner. No API keys.
+   Follow [Mac sign-in](#mac-sign-in) with the owner before installing. No API keys.
 5. With permission for the local database, run `make gateway-database` once. It targets only the
    foundations cluster's existing local-course PostgreSQL deployment. If the instance, role or grants
    differ, stop and inspect. Never create a replacement cluster. The login owns only `gateway_traces`,
@@ -73,6 +106,36 @@ Python 3.12 and `--only-binary :all:`. Review the diff and repeat both checks.
    `make gateway-check` for local health, database login and certificate lifetime and
    `make gateway-logs` for recent fixed event names. Four files of 256 KiB bound the log.
    A healthy socket is not proof of a valid provider login or successful trace delivery.
+
+### Mac sign-in
+
+The Mac proves its identity to Microsoft with its certificate. Each provider then exchanges that
+proof for short-lived access. Keep the working Azure rules in place. A certificate renewal for the
+same identity keeps these rules. A replacement identity needs a fresh review.
+
+1. Compare the issuer (`iss`), tenant (`tid`), audience (`aud`) and subject (`sub`) privately.
+   The subject must match the Mac service principal's `object_id` from `gateway-identity`.
+   Stop if it differs. Reuse the existing issuers only when the issuer and audience match.
+   Require the exact Mac subject and tenant in **both** consoles.
+2. In [Claude](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation),
+   add a rule for the existing gateway service account. Select only the gateway workspace,
+   `workspace:inference` and ten minutes. Check the audience against the bare application ID.
+   Remove the default workspace from the new rule if preselected.
+3. In [OpenAI](https://developers.openai.com/api/docs/guides/workload-identity-federation),
+   add a mapping to the existing gateway project and service account. Clear **Create a new
+   service account**. Choose **Restricted**, expand **Model capabilities** and set only
+   **Responses** (`/v1/responses`) to **Write**. The parent shows **Mixed**. Leave other
+   endpoints at **None**.
+4. `make gateway-prepare` copies the Azure rule reference. `make gateway-bind` leaves it in
+   place. In the owner's private `profile.json`, set only `env.ANTHROPIC_FEDERATION_RULE_ID`
+   to the new Claude rule ID. Keep file mode `600`. OpenAI selects the mapping from the
+   matching claims, so its provider and service account references stay the same.
+5. Read back the setting and check a sign-in exchange with each provider before using the
+   profile. Keep tokens in memory and out of logs. An exchange sends no model prompt.
+   If refused, check the subject, tenant, audience and selected rule before retrying. Leave
+   clients on Azure. Never broaden permissions to clear a sign-in failure.
+
+### Certificate renewal
 
 For renewal, run `make gateway-renew` with the existing profile. It creates another private pair in a
 new directory and adds a second public certificate to the identity input. Plan an addition only.
