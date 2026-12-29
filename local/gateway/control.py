@@ -272,6 +272,15 @@ def main(action):
             provision.bind(ROOT, REPO)
         elif action == "revert-cert":
             provision.revert_certificate(ROOT)
+        elif action in ("retention", "expire"):
+            days = os.environ.get("TRACE_RETENTION_DAYS", "0")
+            if action == "expire" and any(loaded(job)[0] for job in JOBS):
+                raise ValueError("Stop this gateway first")
+            state = "running" if loaded("bridge")[0] else "stopped"
+            reply = run(
+                *command(release("staged"), action, days, state), env=clean(), timeout=600
+            )
+            print(reply.decode().strip())
         elif action in ("database", "recover", "backup"):
             if loaded("serve")[0]:
                 raise ValueError("Stop this gateway first")

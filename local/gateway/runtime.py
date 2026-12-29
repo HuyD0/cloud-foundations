@@ -8,6 +8,7 @@ import os
 import socket
 import stat
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -107,7 +108,8 @@ def serve(profile):
         socket.socket(socket.AF_UNIX) as sock,
     ):
         os.environ.update(
-            env, GATEWAY_CLIENT_ADDRESS="cloudflare", GATEWAY_TRACE_STORE="postgresql"
+            env, GATEWAY_CLIENT_ADDRESS="cloudflare", GATEWAY_TRACE_STORE="postgresql",
+            GATEWAY_DEPLOYMENT="local",
         )
         os.environ["GATEWAY_APPS"] = json.dumps(read("apps.json"))
         if (ROOT / "credits.json").exists():
@@ -135,12 +137,28 @@ def run(action):
     path, home = os.environ["PATH"], Path.home()
     os.environ.clear()
     os.environ.update(PATH=path, HOME=str(ROOT), MLFLOW_DISABLE_AGENT_HINT="true")
-    if action in ("bridge", "database", "recover", "backup"):
+    if action in ("bridge", "database", "recover", "backup", "retention", "expire"):
         # Only cluster utilities need the operator's local Docker context.
         os.environ["HOME"] = str(home)
     if action == "bridge":
         with bridge.listen(ROOT) as server:
             server.serve_forever()
+    elif action in ("retention", "expire"):
+        os.environ.update(database.environment(ROOT))
+        days = sys.argv[2]
+        if action == "retention" and sys.argv[3] == "running":
+            print(database.retention(ROOT, days))
+            return
+        with bridge.listen(ROOT) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                if action == "expire":
+                    with database.admin(ROOT) as execute:
+                        print(database.retention(ROOT, days, execute=execute))
+                else:
+                    print(database.retention(ROOT, days))
+            finally:
+                server.shutdown()
     elif action in ("database", "recover", "backup"):
         with database.admin(ROOT) as execute:
             if action == "database":

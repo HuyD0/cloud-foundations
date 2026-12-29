@@ -26,6 +26,17 @@ Every answer to a phone carries its request ID, in the `X-Request-Id` header and
 | `not_configured` | A setting is missing or wrong. It names the setting, never the value |
 | `internal_error`, `trace_failed`, `warm_failed` | A fault of the gateway, or of what it depends on |
 
+## An answer arrived but its trace is missing
+
+For a local release, use `make gateway-check` and `make gateway-logs`. Local rotating logs keep
+event names only. Check the app has a trace experiment, the private database bridge is up and the
+release uses the intended store. For an Azure release check the experiment and writer permissions.
+A successful provider sign-in says nothing about trace delivery. A trace failure never resends
+the question. Use [the local reporting guide](../../../docs/TRACES.md) for checks without a warehouse.
+
+The first event can be empty. Use `first_text_ms` for the wait for visible text. Tool-only answers
+can lack this measurement. A missing `prompt_cache` label means no usable count was reported.
+
 ## Why a request was refused
 
 | `reason` | Means | Usual cause |

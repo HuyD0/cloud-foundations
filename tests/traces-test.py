@@ -96,6 +96,20 @@ class Traces(unittest.TestCase):
             self.assertIn("0.008", result)
         self.assertIn("n3", self.query("select 'n' || count(*) as n from calls"))
 
+    def test_provider_span_is_never_a_second_call(self):
+        rows = [
+            (1, "gateway.call", '{"gw.prompt_cache":"hit","gw.input_tokens":10,"gw.cache_read_tokens":4,'
+             '"gw.provider_us":23000,"gw.first_text_ms":21,"gw.first_chunk_us":5000,"gw.cost_micros":3000}'),
+            (2, "chat sample", '{"gw.cost_micros":3000}'),
+        ]
+        db = duckdb.connect()
+        with mock.patch.object(traces, "gateway_rows", return_value=rows):
+            traces.combined(db)
+            self.assertEqual(db.execute("""select prompt_cache, cache_read_tokens, provider_ms,
+                             first_text_ms, first_chunk_ms, usd from calls""").fetchall(),
+                             [("hit", 4, 23, 21, 5, 0.003)])
+        db.close()
+
     def test_credit_report_is_offline_and_conservative(self):
         db = duckdb.connect()
         db.execute("""create table calls as select 'google' provider, 'gateway' as source,

@@ -1,10 +1,13 @@
 """One database and one limited login on the apps' existing PostgreSQL 17 instance."""
 
+import hashlib
 import json
 import secrets
 import shutil
 import subprocess
 import tempfile
+import time
+from datetime import UTC, datetime
 from contextlib import contextmanager
 
 from authority import private, save
@@ -212,6 +215,85 @@ def recover(root, execute, path):
     if counts(execute, DB) != verified:
         raise ValueError("Restored counts differ")
     shutil.copytree(private(path / "artifacts", True), root / "artifacts")
+
+
+DAY_MS = 86_400_000
+
+
+def retention_days(value):
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal() or len(value) > 5:
+        raise ValueError("Use a whole number of days")
+    return int(value)
+
+
+def retention(root, days, *, execute=None):
+    """Preview by default. Only the stopped maintenance command supplies execute."""
+    import mlflow
+
+    path = root / "retention-preview.json"
+    now = time.time_ns() // 1_000_000
+    days = retention_days(days)
+    if not days:
+        if execute is not None:
+            raise ValueError("Expiry disabled")
+        path.unlink(missing_ok=True)
+        return "Expiry disabled. No traces removed."
+    # A shorter window would under-report this month's credit estimates.
+    month = datetime.fromtimestamp(now / 1000, UTC).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    cutoff = min(now - days * DAY_MS, int(month.timestamp()) * 1000)
+    if execute is not None:
+        prior = json.loads(private(path).read_bytes())
+        if (prior["days"] != days or not 0 <= now - prior["at"] < 3_600_000
+                or prior["cutoff"] > cutoff):
+            raise ValueError("Preview again")
+        cutoff = prior["cutoff"]
+
+    client = mlflow.MlflowClient(tracking_uri=URI)
+    targets = {}
+    for name, app in json.loads(private(root / "apps.json").read_bytes()).items():
+        number = app["trace_experiment"]
+        experiment = client.get_experiment(number)
+        if (experiment.name != name or experiment.lifecycle_stage != "active"
+                or experiment.artifact_location != (root / "artifacts" / name).as_uri()):
+            raise ValueError("Unexpected trace location")
+        token = None
+        ids = []
+        while True:
+            page = client.search_traces(
+                locations=[number], include_spans=False, max_results=100, page_token=token,
+                filter_string=f"attributes.timestamp_ms < {cutoff}",
+            )
+            for trace in page:
+                info = trace.info
+                if (info.request_time < cutoff and info.experiment_id == number
+                        and info.tags.get("app") == name
+                        and info.tags.get("mlflow.traceName") in {"gateway.call", "device.call"}):
+                    ids.append(info.trace_id)
+            token = page.token
+            if not token:
+                break
+        targets[number] = sorted(ids)
+    count = sum(map(len, targets.values()))
+    digest = hashlib.sha256(json.dumps(targets, sort_keys=True).encode()).hexdigest()
+    if execute is None:
+        receipt = dict(days=days, at=now, cutoff=cutoff, digest=digest)
+        save(path, json.dumps(receipt).encode(), replace=True)
+        date = datetime.fromtimestamp(cutoff / 1000, UTC).isoformat()
+        return f"Preview only. {count} eligible local traces before {date}. No traces removed."
+    if not count or prior["digest"] != digest:
+        raise ValueError("Nothing eligible or selection changed")
+    # Backup includes a scratch restore. Invalidate the receipt before the
+    # first deletion so a partial failure always needs a fresh review.
+    snapshot = backup(root, execute)
+    path.unlink()
+    for number, ids in targets.items():
+        for i in range(0, len(ids), 100):
+            batch = ids[i:i+100]
+            if client.delete_traces(experiment_id=number, trace_ids=batch) != len(batch):
+                raise ValueError("Partial expiry. Preview again")
+    return f"Removed {count} local traces. Verified backup {snapshot.name}."
 
 
 def export(root):

@@ -16,6 +16,7 @@ from test_gateway import (  # noqa: F401 - apple and make are fixtures
     apple,
     body,
     make,
+    photo_question,
     problem,
     stream,
 )
@@ -99,6 +100,27 @@ def ready(model: str = LUNA, **change) -> dict:
 
 
 # --------------------------------------------------------------- a good call
+
+
+@pytest.mark.parametrize("model", [LUNA, MINI])
+async def test_photo_and_json_together(ask, model):
+    question = photo_question()
+    w, reply, sent = await ask(model, **question)
+    assert reply.status_code == 200 and w.spent() > 0
+    assert sent["input"][-1]["content"][-1]["image_url"] == "data:image/png;base64,QUJD"
+    assert sent["text"]["format"]["schema"] == question["output_format"]["schema"]
+    assert sent["text"]["format"]["strict"] is True
+    [(_, record)] = w.traces.written
+    assert record["prompt_cache"] == "hit" and record["first_chunk_us"] <= record["provider_us"]
+    assert "first_text_ms" in record and MARKER not in str(record)
+
+
+async def test_no_cache_report_means_unknown(ask):
+    usage = {"input_tokens": 20, "output_tokens": 3}
+    w, reply, _ = await ask(reply=stream(sse(CREATED, text("a"), ended(usage=usage))))
+    assert events(reply)[-2]["usage"]["cache_read_input_tokens"] == 0
+    [(_, record)] = w.traces.written
+    assert "cache_read_tokens" not in record and "prompt_cache" not in record
 
 
 async def test_the_app_gets_claudes_events(ask):

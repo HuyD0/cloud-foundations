@@ -24,6 +24,44 @@ What the phone signs:
 - To register: the SHA-256 of the challenge's bytes.
 - For a session: the SHA-256 of the text `botlane-gateway-session-v1`, the challenge's bytes, and the key ID as text, joined.
 
+## Ask about an image and get JSON back
+
+Use the same signed-in Messages call and an allowed model that understands images. The example uses a
+placeholder for the base64 bytes and a sample model alias. A photo and a form can travel together.
+
+```json
+{
+  "model": "sample",
+  "stream": true,
+  "max_tokens": 512,
+  "messages": [{"role": "user", "content": [
+    {"type": "text", "text": "Name the object."},
+    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "<base64>"}}
+  ]}],
+  "output_config": {"format": {"type": "json_schema", "schema": {
+    "type": "object", "properties": {"label": {"type": "string"}},
+    "required": ["label"], "additionalProperties": false
+  }}}
+}
+```
+
+For an app that already has an inline data URL, the gateway also accepts
+`{"type":"data_url","data":"data:image/png;base64,<base64>"}` as the image source.
+Use PNG, JPEG or WebP for all routes. Only inline data is accepted. The gateway checks the declared
+type and base64 encoding before reserving spending. The provider checks the actual image. Each image
+reserves up to 5,000 input tokens in the current estimate. Send only images the user intends to share
+with the selected provider. The whole body must fit the configured limit.
+
+The older `output_format` field can replace `output_config.format`. Supplying both is an error.
+Keep forms small and require each property. Collect the streamed text, wait for a successful end,
+parse it once and validate the result in the app. Handle refusals, truncated answers and incompatible
+forms before acting on any values. A trace describes the requested format, without certifying the reply.
+
+See [Claude structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
+[OpenAI structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and
+[Gemini structured output](https://docs.cloud.google.com/gemini/platform/models/capabilities/control-generated-output).
+The combined path has offline coverage. A live test needs separate cost approval.
+
 ## Calling it from a computer
 
 You can call one app's models yourself, to test what they answer. A computer cannot give Apple's proof, so Microsoft Entra ID says who you are. This way in is closed until `tester` is set in `ai-gateway/terraform.tfvars`.
@@ -89,7 +127,7 @@ Why a request was refused is in the log, not in the answer: [LOGS.md](LOGS.md).
 3. The most the call could cost, measured on the bytes that will be sent, is added to four counters in one step. If any would pass its limit, the call is refused.
 4. The call goes to the lab of the chosen model, and the answer is passed on as it arrives. For OpenAI's models the request and the answer are translated on the way: see below.
 5. When the final count arrives, the difference is given back. Then the last event is sent.
-6. After the answer has been sent, one trace is written: numbers and fixed words only. A word from the lab that is not on our list is written as `other`.
+6. After the answer, the gateway tries to write one trace to the configured experiment. Errors count as `trace_failed`. Missing telemetry never authorizes extra spending. A word from the lab outside the list becomes `other`.
 
 A call is never sent twice. If the phone hangs up or the answer is cut before the final count came, the full reserved amount stays charged. If the records cannot be updated, the gateway tries again three times in the next half minute.
 
@@ -137,8 +175,14 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | `MAX_OUTPUT_TOKENS`, `MAX_BODY_BYTES` | 16000, 8000000 | The largest request |
 | `DATABRICKS_HOST`, `DATABRICKS_TRACE_EXPERIMENT_ID` | none | Where traces go. No experiment means no traces |
 | `TRACE_ENVIRONMENT`, `TRACE_EDITION` | dev, personal | Two of the tags on every trace |
+| `GATEWAY_DEPLOYMENT` | azure | The local launcher sets `local` for the `gateway_host` tag |
+| `GATEWAY_TRACE_STORE` | databricks | The local launcher sets `postgresql` and supplies per-app experiments |
 
-Traces can be filtered by these tags: `app`, `feature`, `logical_model`, `model`, `outcome`, `app_version`, `build`, `cap`, `environment` and `edition`. MLflow's user field holds the install, a scrambled ID.
+Filter by `app`, `feature`, `logical_model`, `provider`, `model`, `outcome`, `app_version`, `build`,
+`cap`, `environment`, `edition`, `gateway_host`, `route`, `prompt_cache`, `input_kind` or `output_format`
+where present. Phone reports can also carry `source`, `verdict` and `os_version`. MLflow's user field
+holds a scrambled install ID. Treat it as private. The gateway excludes prompts, images, schema
+contents, outputs and credentials. [Reading the timings](../../../docs/TRACES.md#read-a-slow-call).
 
 - `outcome` is `ok` only when the answer ended by itself. Otherwise it is the reason, such as `max_tokens`, `refusal` or `phone_left`.
 - `build` comes from the header `X-Gateway-Build`, such as `20261226.259`. Anything of another shape is `unknown`.
