@@ -1,0 +1,351 @@
+"""Offline release rehearsal. No launchd, GitHub, model, cluster or operator account."""
+
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "local/gateway"))
+import control
+import delivery
+import try_provider
+from authority import save
+
+OLD, NEW, PREVIOUS = "a" * 40, "b" * 40, "c" * 40
+CHOICES = {"test-gemini": "google/example", "test-openai": "openai/example"}
+CHECKS = [(key, model, 200) for key, model in CHOICES.items()]
+
+
+def evidence(monkeypatch, **changes):
+    run = dict(event="push", head_branch="main", head_sha=NEW, path=".github/workflows/checks.yml",
+               repository={"id": 1}, head_repository={"id": 1}, status="completed",
+               conclusion="success", id=8, run_attempt=3)
+    run.update(changes)
+    jobs = [dict(name=name, head_sha=NEW, conclusion="success") for name in
+            ("changes", "scripts", "check (services/ai-gateway)", "all-checks")]
+    responses = {"branches/main": {"commit": {"sha": NEW}},
+                 "actions/workflows/checks.yml/runs?branch=main&event=push&per_page=1":
+                     {"workflow_runs": [run]},
+                 "actions/runs/8/attempts/3/jobs?per_page=100": {"jobs": jobs, "total_count": 4}}
+    monkeypatch.setattr(delivery, "github", responses.__getitem__)
+    return jobs
+
+
+@pytest.mark.parametrize("change", [
+    {"event": "pull_request"}, {"head_branch": "other"}, {"head_sha": OLD},
+    {"head_repository": {"id": 9}}, {"conclusion": "failure"},
+    {"path": "other"}, {"status": "in_progress"},
+])
+def test_never_trust_another_source(monkeypatch, change):
+    evidence(monkeypatch, **change)
+    with pytest.raises(delivery.Hold):
+        delivery.evidence()
+
+
+@pytest.mark.parametrize("change", [{"conclusion": "skipped"}, {"head_sha": OLD}, {"name": "other"}])
+def test_no_stale_or_missing_jobs(monkeypatch, change):
+    jobs = evidence(monkeypatch)
+    assert delivery.evidence() == (NEW, 8, 3)
+    jobs[2].update(change)
+    with pytest.raises(delivery.Hold):
+        delivery.evidence()
+
+
+def test_every_gate_must_be_approved_individually(monkeypatch, capsys):
+    answers = [f"pay {key} {NEW[:12]}" for key in CHOICES] + [f"promote {NEW[:12]}"]
+    settings = SimpleNamespace(tester=SimpleNamespace(test_models=CHOICES), max_output_tokens=64)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    for i in range(3):
+        for bad in ("", "yes", "all", answers[i].replace(NEW[:12], OLD[:12])):
+            responses = iter(answers[:i] + [bad])
+            monkeypatch.setattr("builtins.input", lambda _: next(responses))
+            with pytest.raises(delivery.Hold):
+                delivery.approve(NEW, settings, lambda *_: ({}, 200))
+    responses = iter(answers)
+    assert delivery.approve(NEW, settings, lambda *_: ({}, 200)) == CHECKS
+    assert "US$0.000200" in capsys.readouterr().out
+    with pytest.raises(delivery.Hold, match="price"):
+        delivery.approve(NEW, settings, lambda *_: ({}, 10_000))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(delivery.Hold):
+        delivery.confirm("pay")
+
+
+@pytest.mark.parametrize("env", ["GITHUB_ACTIONS", "CI"])
+def test_no_delivery_on_a_runner(monkeypatch, env):
+    monkeypatch.setenv(env, "true")
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    with pytest.raises(delivery.Hold, match="interactive"):
+        delivery.main("deliver")
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(control, "ROOT", tmp_path)
+    for name, value in [("current", OLD), ("previous", PREVIOUS), ("events.log", ""),
+                        ("control.lock", ""), *[(key, "unchanged") for key in delivery.SETTINGS]]:
+        save(tmp_path / name, value.encode())
+    for version in (OLD, NEW, PREVIOUS):
+        (tmp_path / "releases" / version).mkdir(parents=True, mode=0o700)
+    record = dict(before=OLD, after=NEW, previous=PREVIOUS, staged=None, settings=delivery.fingerprint())
+    events = []
+
+    def start(job, args):
+        if job == "connector":
+            events.append("connect")
+        else:
+            version = Path(args[2]).parent.name
+            events.append(job + ("-new" if version == NEW else "-old"))
+
+    monkeypatch.setattr(control, "start", start)
+    monkeypatch.setattr(control, "stop", lambda job: events.append("stop-" + job))
+    monkeypatch.setattr(delivery, "worker", lambda folder: events.append("worker-" + folder.name[0]))
+    monkeypatch.setattr(delivery, "job_matches", lambda *_: None)
+    monkeypatch.setattr(delivery, "public", lambda: events.append("health"))
+    monkeypatch.setattr(delivery, "connector_args", lambda: ["existing"])
+    monkeypatch.setattr(delivery, "files", lambda *_: None)
+    monkeypatch.setattr(delivery, "trace", lambda request, *_: events.append("trace-" + request))
+    return record, events
+
+
+def test_success_after_all_checks_with_one_worker(installed, tmp_path):
+    record, events = installed
+
+    def send(name):
+        assert (tmp_path / delivery.PENDING).is_file()
+        assert control.release().name == OLD
+        events.append("send-" + name)
+        return name
+
+    delivery.transition(record, CHECKS, send, lambda: events.append("recheck"))
+    assert events == ["stop-connector", "stop-serve", "bridge-new", "serve-new", "worker-b",
+                      "recheck", "send-test-gemini", "trace-test-gemini", "recheck",
+                      "send-test-openai", "trace-test-openai", "worker-b", "recheck",
+                      "connect", "health", "recheck"]
+    assert control.release().name == NEW and control.release("previous").name == OLD
+    assert control.release("staged").name == NEW
+    assert not (tmp_path / delivery.PENDING).exists() and delivery.fingerprint() == record["settings"]
+
+
+@pytest.mark.parametrize("failure", [
+    "bridge", "serve", "ready", "recheck", "provider", "trace", "spend",
+    "interrupt", "connect", "public", "pointer",
+])
+def test_failure_restores_without_replaying(monkeypatch, tmp_path, installed, failure):
+    record, events = installed
+    sent = []
+    triggered = False
+
+    def fail_once(step):
+        nonlocal triggered
+        if not triggered and step == failure:
+            triggered = True
+            raise RuntimeError("sensitive failure details")
+
+    def start(job, _):
+        fail_once("connect" if job == "connector" else job)
+        events.append(job)
+
+    def send(choice):
+        sent.append(choice)
+        fail_once("provider")
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        if failure == "spend":
+            (tmp_path / "events.log").write_text("time settle_failed\n")
+        return choice
+
+    original = delivery.pointer
+
+    def save_pointer(key, value):
+        if key == "current":
+            fail_once("pointer")
+        original(key, value)
+
+    monkeypatch.setattr(control, "start", start)
+    monkeypatch.setattr(delivery, "worker", lambda _: fail_once("ready"))
+    monkeypatch.setattr(delivery, "trace", lambda *_: fail_once("trace"))
+    monkeypatch.setattr(delivery, "public", lambda: fail_once("public"))
+    monkeypatch.setattr(delivery, "pointer", save_pointer)
+    with pytest.raises(delivery.Hold, match="restored and checked") as err:
+        delivery.transition(record, CHECKS, send, lambda: fail_once("recheck"))
+    assert "sensitive" not in str(err.value)
+    assert events[-5:] == ["stop-connector", "stop-serve", "bridge", "serve", "connector"]
+    assert sent == list(CHOICES)[:len(sent)] and len(sent) <= 2
+    if failure in ("provider", "trace", "interrupt", "spend"):
+        assert sent == ["test-gemini"]
+    assert control.release().name == OLD and control.release("previous").name == PREVIOUS
+    assert not (tmp_path / "staged").exists()
+    assert not (tmp_path / delivery.PENDING).exists()
+
+
+def test_double_failure_blocks_automatic_retry_and_recovers(installed, tmp_path, monkeypatch):
+    record, events = installed
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(delivery, "public", lambda: delivery.require(False, "offline"))
+    with pytest.raises(delivery.Hold, match="incomplete"):
+        delivery.transition(record, CHECKS, lambda *_: "id", lambda: None)
+    pending = tmp_path / delivery.PENDING
+    assert json.loads(pending.read_text()) == record
+    assert pending.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(delivery.Hold, match="pending"):
+        delivery.main("deliver")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        control.main("install")
+    monkeypatch.setattr("builtins.input", lambda _: "restore " + OLD[:12])
+    monkeypatch.setattr(delivery, "public", lambda: None)
+    delivery.main("rescue")
+    assert not pending.exists() and control.release().name == OLD
+    assert events.count("trace-id") == 2
+
+
+def test_never_overwrite_a_changed_private_profile(tmp_path, installed):
+    record, events = installed
+    (tmp_path / "profile.json").write_text("other")
+    with pytest.raises(delivery.Hold, match="Settings changed"):
+        delivery.restore(record)
+    assert not events and (tmp_path / "profile.json").read_text() == "other"
+
+
+def test_only_retry_the_local_read(monkeypatch):
+    calls = []
+    monkeypatch.setattr(delivery.time, "sleep", lambda _: None)
+    monkeypatch.setattr(delivery, "query", lambda sql: calls.append(sql))
+    with pytest.raises(delivery.Hold, match="trace"):
+        delivery.trace("gw_" + "f" * 32, *CHECKS[0])
+    assert len(calls) == 3 and len(set(calls)) == 1
+
+
+def test_query_is_always_offline_and_utc(monkeypatch):
+    def check(*args, **options):
+        assert args[0] == "make" and "query" in args and "OFFLINE=1" in args
+        assert options["env"]["TZ"] == "UTC" and options["env"]["UV_OFFLINE"] == "1"
+        return b"delivery_verified"
+
+    monkeypatch.setattr(control, "run", check)
+    assert delivery.query("select 1")
+
+
+def test_bootout_waits_for_old_process(monkeypatch, tmp_path):
+    alive = [True, True, False]
+    monkeypatch.setattr(control, "AGENTS", tmp_path)
+    monkeypatch.setattr(control, "loaded", lambda job: (len(alive) == 3, False))
+    monkeypatch.setattr(control, "run", lambda *_: b"\tpid = 12345\n")
+    monkeypatch.setattr(control.time, "sleep", lambda _: None)
+
+    def probe(pid, sig):
+        assert pid == 12345 and sig == 0
+        if not alive.pop(0):
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", probe)
+    control.stop("serve")
+    assert not alive
+
+
+def test_live_test_uses_private_socket_and_returns_id(monkeypatch, tmp_path, capsys):
+    from service.settings import Settings
+    from test_gateway import WHOLE
+    from test_tester import CHECKS as TEST_CONFIG, SETTINGS
+
+    settings = Settings.from_env(SETTINGS | TEST_CONFIG)
+    monkeypatch.setattr(try_provider, "sign_in", lambda *_: "fake")
+    socket = tmp_path / "app.sock"
+    sent = []
+
+    def answer(request):
+        sent.append(request)
+        assert request.headers["CF-Connecting-IP"] == "127.0.0.1"
+        assert request.headers["authorization"] == "Bearer fake"
+        assert request.url.host == "gateway.example.test"
+        return httpx.Response(200, content=WHOLE, headers={
+            "Content-Type": "text/event-stream", "X-Request-Id": "gw_" + "e" * 32})
+
+    def private(**options):
+        assert options == {"uds": str(socket), "retries": 0}
+        return httpx.MockTransport(answer)
+
+    monkeypatch.setattr(httpx, "HTTPTransport", private)
+    key = try_provider.send(settings, "gateway.example.test", tmp_path, "test-openai", socket=socket)
+    assert key == "gw_" + "e" * 32 and len(sent) == 1
+    assert "fake" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["main", "attempt", "settings", "expiry", None])
+def test_full_delivery_rechecks_after_consent(monkeypatch, installed, tmp_path, change):
+    _, events = installed
+    release = tmp_path / "releases" / NEW
+    proof = [NEW, 7, 1]
+    now = [0]
+    monkeypatch.setattr(delivery.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(delivery, "evidence", lambda: tuple(proof))
+    monkeypatch.setattr(delivery, "git", lambda *args: NEW if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(delivery, "query", lambda sql: True)
+    monkeypatch.setattr(delivery, "pair", lambda *_a, **_k: None)
+    monkeypatch.setattr(control, "profile", lambda: {"host": "gateway.example.test", "active": "example"})
+    monkeypatch.setattr(control, "stage", lambda *a, publish: None if publish else release)
+    monkeypatch.setattr(control, "run", lambda *args, **kw: None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "runtime", SimpleNamespace(
+        ROOT=tmp_path, RELEASE=release, check_tester=lambda: object()))
+    monkeypatch.setattr(try_provider, "send", lambda *args, **kw: args[-1])
+
+    def approve(*_):
+        if change == "attempt":
+            proof[2] += 1
+        elif change == "main":
+            proof[0] = "d" * 40
+        elif change == "settings":
+            (tmp_path / "credits.json").write_text("different")
+        elif change == "expiry":
+            now[0] += delivery.LIMIT
+        return CHECKS
+
+    monkeypatch.setattr(delivery, "approve", approve)
+    if change is None:
+        delivery.deliver()
+        assert control.release().name == NEW and "trace-test-openai" in events
+    else:
+        with pytest.raises(delivery.Hold):
+            delivery.deliver()
+        assert "stop-connector" not in events and control.release().name == OLD
+
+
+def test_watch_only_hands_off_a_passing_change_in_a_clean_checkout(installed, monkeypatch, tmp_path):
+    revisions = iter([OLD, NEW, NEW])
+    monkeypatch.setattr(delivery, "evidence", lambda: (next(revisions), 5, 1))
+    monkeypatch.setattr(delivery.time, "sleep", lambda _: None)
+    monkeypatch.setattr(delivery.tempfile, "mkdtemp", lambda **_: str(tmp_path / "review"))
+    (tmp_path / "review").mkdir()
+    steps = []
+    monkeypatch.setattr(delivery, "git", lambda *a: steps.append(a) or "local/gateway/runtime.py")
+    monkeypatch.setattr(delivery, "confirm", lambda words: steps.append((words,)))
+    monkeypatch.setattr(delivery, "subprocess", SimpleNamespace(run=lambda args, **kw: steps.append(
+        (tuple(args), kw["cwd"], kw["check"]))))
+    delivery.watch()
+    assert steps[3] == ("prepare " + NEW[:12],)
+    assert steps[4][:3] == ("worktree", "add", "--quiet") and steps[4][-1] == NEW
+    assert steps[5] == (("make", "-s", "gateway-deliver"), tmp_path / "review/candidate", True)
+    assert steps[6][:2] == ("worktree", "remove") and "--force" not in steps[6]
+
+
+@pytest.mark.parametrize("response", [200, 302, 403])
+def test_public_probe_blocks_exposed_identity_and_redirects(monkeypatch, response):
+    client = httpx.Client
+
+    def handler(request):
+        assert request.url.scheme == "https" and request.method == "GET"
+        assert "authorization" not in request.headers
+        statuses = {"/healthz": 204, "/status": 401, "/probe/identity": response}
+        return httpx.Response(statuses[request.url.path])
+
+    monkeypatch.setattr(control, "profile", lambda: {"host": "gateway.example.test"})
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
+    with pytest.raises(delivery.Hold, match="public access"):
+        delivery.public()

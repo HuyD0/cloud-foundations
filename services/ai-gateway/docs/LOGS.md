@@ -1,6 +1,7 @@
 # Finding out what went wrong
 
-From the top folder:
+For a Mac gateway update, start with [delivery recovery](../../../local/gateway/DELIVERY.md#when-a-check-fails)
+and `make gateway-logs`. For Azure, use these commands from the top folder.
 
 ```shell
 make logs                     # what went wrong in the last day

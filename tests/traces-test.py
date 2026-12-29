@@ -7,6 +7,7 @@
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import threading
@@ -18,6 +19,8 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import traces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/gateway"))
+import receipt
 
 GATEWAY, DRILL = traces.SCHEMAS
 SPANS = [(GATEWAY, "a_otel_spans"), (GATEWAY, "b_otel_spans"), (DRILL, "c_otel_spans")]
@@ -153,6 +156,40 @@ class Traces(unittest.TestCase):
         self.assertIn("Unassigned provider 0.012000", out.getvalue())
         self.assertIn("remaining unknown", out.getvalue())
         self.assertNotIn("allowance left", out.getvalue())
+
+    def test_delivery_accepts_exactly_one_settled_local_request(self):
+        key = "gw_" + "b" * 32
+        sql = receipt.statement(key, "test-openai", "openai/example", 300)
+        attrs = {"gw.app": "tester", "gw.feature": "test", "gw.provider": "openai",
+                 "gw.model": "openai/example", "gw.outcome": "ok", "gw.request_id": key,
+                 "gw.logical_model": "test-openai", "gw.stop_reason": "end_turn",
+                 "gw.input_tokens": 6, "gw.output_tokens": 1, "gw.cost_basis": "real",
+                 "gw.cost_micros": 5, "gw.first_text_ms": 40, "gw.total_ms": 100}
+        with duckdb.connect() as db:
+            traces.combined(db)
+
+            def insert(values):
+                db.execute("insert into local_spans values (now(), 'gateway.call', ?::json::variant)",
+                           [json.dumps(values)])
+
+            def result():
+                return db.execute(sql).fetchone()[0]
+
+            self.assertEqual(result(), "missing")
+            for field, bad in [("request_id", "other"), ("provider", "google"), ("feature", "other"),
+                               ("outcome", "error"), ("cost_basis", "reserved"), ("cost_micros", 301),
+                               ("logical_model", "other"), ("app", "phone"), ("stop_reason", "limit"),
+                               ("first_text_ms", None), ("output_tokens", 0)]:
+                insert(attrs | {"gw." + field: bad})
+                self.assertEqual(result(), "missing", field)
+                db.execute("delete from local_spans")
+            insert(attrs)
+            self.assertEqual(result(), "delivery_verified")
+            insert(attrs)
+            self.assertEqual(result(), "missing")
+        for value in (None, "unknown", "gw_'", "gw_" + "x" * 32):
+            with self.assertRaises(ValueError):
+                receipt.statement(value, "test-openai", "openai/example", 300)
 
     def test_a_query_cannot_change_the_copy(self):
         traces.copy(source(), SPANS)

@@ -5,6 +5,11 @@ until their builds change. Installing the Mac worker alone leaves their addresse
 There is no default site, identity, credit balance, tunnel ID or cluster credential in this repository.
 Use this guide from a full, reviewed checkout. Keep the private folder outside Git and cloud sync.
 
+**Already running with its own tunnel?** Use [Mac gateway delivery](DELIVERY.md) for code
+updates. It checks the proposed version privately before reconnecting and can recover the
+last working version. The individual install and rollback commands below are for setup or
+maintenance. They require an explicit reconnect and do not perform those delivery checks.
+
 ## What runs where
 
 | Part | This host | Enterprise |
