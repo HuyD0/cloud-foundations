@@ -26,6 +26,12 @@ class HomeTunnelTests(unittest.TestCase):
         self.assertEqual(accepted["service"], "unix:" + str(ctl.SOCKET))
         self.assertEqual(config["metrics"], "127.0.0.1:0")
         for p in (
+            "/",
+            "/sign-in",
+            "/sign-out",
+            "/shopping",
+            "/shopping.js",
+            "/shopping.css",
             "/mcp",
             "/oauth/consent",
             "/oauth/google/callback",
@@ -38,7 +44,9 @@ class HomeTunnelTests(unittest.TestCase):
         ):
             self.assertTrue(re.fullmatch(accepted["path"], p))
         for p in (
-            "/",
+            "/shopping/other",
+            "/shoppingXjs",
+            "/shopping.css/data",
             "/api/overview",
             "/mcp/other",
             "/data/household.sqlite3",
@@ -93,6 +101,31 @@ class HomeTunnelTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 ctl.probe(HOST)
+
+    def test_anonymous_shopping_must_be_denied(self):
+        answers = [
+            "HTTP/2 401\nWWW-Authenticate: Bearer",
+            json.dumps(
+                {
+                    "issuer": "https://" + HOST,
+                    "registration_endpoint": "https://" + HOST + "/register",
+                }
+            ),
+            json.dumps(
+                {
+                    "resource": "https://" + HOST + "/mcp",
+                    "authorization_servers": ["https://" + HOST],
+                }
+            ),
+            '<form action="/sign-in">Continue with Google</form>',
+        ]
+        with patch.object(ctl, "run", side_effect=answers + ["200"]):
+            with self.assertRaises(ValueError):
+                ctl.probe(HOST)
+        with patch.object(
+            ctl, "run", side_effect=answers + ["401", "404", "200", "200"]
+        ):
+            ctl.probe(HOST)
 
     def test_tunnel_stays_stopped_on_preflight_failure(self):
         with (

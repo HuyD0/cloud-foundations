@@ -24,7 +24,7 @@ WEB = "local.foundations.family-hub"
 TUNNEL = WEB + ".tunnel"
 SOCKET = ROOT / "origin.sock"
 CONFIG = ROOT / "connector.yml"
-PATHS = r"^/(mcp|authorize|register|token|revoke|oauth/consent|oauth/google/callback|\.well-known/oauth-(authorization-server|protected-resource(/mcp)?))$"
+PATHS = r"^/(|sign-in|sign-out|shopping|shopping\.js|shopping\.css|mcp|authorize|register|token|revoke|oauth/consent|oauth/google/callback|\.well-known/oauth-(authorization-server|protected-resource(/mcp)?))$"
 
 
 def run(*args, quiet=False):
@@ -148,7 +148,12 @@ def stage():
     for src in run(
         "git", "-C", APP, "ls-files", "--", "family_hub", "pyproject.toml", "uv.lock"
     ).splitlines():
-        if src.endswith(".py") or src in ("uv.lock", "pyproject.toml"):
+        if src.endswith(".py") or src in (
+            "uv.lock",
+            "pyproject.toml",
+            "family_hub/shopping.js",
+            "family_hub/shopping.css",
+        ):
             target = release / src
             target.parent.mkdir(exist_ok=True)
             content = subprocess.check_output(
@@ -200,15 +205,31 @@ def probe(host, public=False):
     ):
         raise ValueError("MCP identity metadata did not match the private settings.")
 
+    landing = run(*curl, "-f", base + "/", quiet=True)
+    if 'action="/sign-in"' not in landing or "Continue with Google" not in landing:
+        raise ValueError("Missing household sign-in.")
+    for path, expected in (
+        ("/shopping", "401"),
+        ("/data", "404"),
+        ("/shopping.js", "200"),
+        ("/shopping.css", "200"),
+    ):
+        status = run(
+            *curl, "-o", os.devnull, "-w", "%{http_code}", base + path, quiet=True
+        )
+        if status != expected:
+            raise ValueError("Unexpected access response for " + path)
+
 
 def preflight(host):
-    for _ in range(30):
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
         try:
             probe(host)
             print("Origin refuses anonymous requests. Discovery and issuer match.")
             return
         except (subprocess.SubprocessError, ValueError, OSError):
-            time.sleep(0.5)
+            time.sleep(2)
     raise SystemExit("Origin preflight failed. Leave the tunnel stopped.")
 
 
