@@ -257,3 +257,10 @@ make check WHAT=scripts     # shellcheck, and the tests of stack.sh and the Make
 
 They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
 a pull request changes. A change to something shared, such as `settings.json`, checks every folder.
+
+### Optional local gateway
+
+The [migration and recovery guide](local/gateway/README.md) covers private installation, isolated
+PostgreSQL tracing, credit-aware model selection and rollback. The separate
+[identity root](gateway-identity/README.md) is never run by bulk lifecycle commands. No hostname or
+trust is enabled by merging the code alone.

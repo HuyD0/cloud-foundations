@@ -14,7 +14,8 @@ resource "google_project_iam_custom_role" "gemini_caller" {
 }
 
 locals {
-  azure_link = length(var.azure_workloads) > 0 ? 1 : 0
+  gateway_application = var.gateway_application
+  azure_link          = length(var.azure_workloads) > 0 ? 1 : 0
 
   azure_grants = merge([for name, w in var.azure_workloads : {
     for role in w.roles : "${name}:${role}" => { workload = name, role = role }
@@ -89,7 +90,7 @@ resource "google_iam_workload_identity_pool_provider" "azure" {
   workload_identity_pool_provider_id = "entra-oidc"
   display_name                       = "Microsoft Entra"
 
-  attribute_condition = "assertion.sub in [${join(", ", [for w in data.azuread_service_principal.azure : "'${w.object_id}'"])}]"
+  attribute_condition = "assertion.sub in [${join(", ", [for w in concat(values(data.azuread_service_principal.azure), data.azuread_service_principal.gateway_app) : "'${w.object_id}'"])}]"
   attribute_mapping   = { "google.subject" = "assertion.sub" }
 
   oidc {
@@ -136,4 +137,24 @@ resource "google_project_iam_member" "azure" {
   member  = google_service_account.azure[each.value.workload].member
 
   depends_on = [terraform_data.gemini_spend_cap]
+}
+
+# Keep the existing ManagedIdentity lookup strict, even when a second caller is on.
+data "azuread_service_principal" "gateway_app" {
+  count        = local.gateway_application == null ? 0 : 1
+  display_name = local.gateway_application.name
+  lifecycle {
+    postcondition {
+      condition     = self.type == "Application" && self.object_id == local.gateway_application.object_id
+      error_message = "The named application must match the approved enterprise application object."
+    }
+  }
+}
+
+resource "google_service_account_iam_member" "gateway_app" {
+  count              = length(data.azuread_service_principal.gateway_app)
+  service_account_id = google_service_account.azure["ai-gateway"].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.azure[0].name}/subject/${data.azuread_service_principal.gateway_app[0].object_id}"
+  depends_on         = [terraform_data.gemini_spend_cap]
 }

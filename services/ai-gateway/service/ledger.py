@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from .credits import Offer
 from .settings import App, Settings
 from .storage import Conflict, Found, Store, StoreError, Write
 
@@ -67,7 +68,8 @@ class Ledger:
         return list(await asyncio.gather(*(self._store.get(PARTITION, key) for key in keys)))
 
     async def reserve(
-        self, name: str, app: App, install: str, provider: str, amount: int
+        self, name: str, app: App, install: str, provider: str, amount: int,
+        *, offer: Offer | None = None,
     ) -> Reservation:
         counters = self._counters(app, install, provider)
         keys = tuple(key for _, key, _ in counters)
@@ -76,6 +78,10 @@ class Ledger:
         for attempt in range(ATTEMPTS):
             rows = await self._read(list(keys))
             for (which, _, cap), found in zip(counters, rows, strict=True):
+                if which == "provider_month" and offer is not None:
+                    spent = _spent(found)
+                    if not offer.covers(self._now(), spent, amount):
+                        raise CapReached("credit")
                 if _spent(found) + amount > cap:
                     raise CapReached(which)
             writes = [_add(key, found, amount) for key, found in zip(keys, rows, strict=True)]

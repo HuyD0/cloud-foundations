@@ -22,21 +22,26 @@ import configparser
 import contextlib
 import fcntl
 import json
+from itertools import batched
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services/ai-gateway"))
+from service.allowance import Balance, LABS
 
 PROFILE = "platform-dev"
 CATALOG = "platform_dev"
@@ -267,16 +272,113 @@ def freshen() -> None:
         print(f"Could not check, so this is the last copy. {str(error).splitlines()[0]}", file=sys.stderr)
 
 
-def query(sql: str) -> None:
+def gateway_rows():
+    """Only the installed, private release may read the local MLflow store."""
+    root = Path.home() / "Library/Application Support/Gateway"
+    if not (root / "apps.json").exists():
+        return None
+    if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise Stop("Check the private gateway folder.")
+    try:
+        rev = (root / "current").read_text()
+        if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev):
+            raise Stop("Check the private gateway release.")
+        folder = root / "releases" / rev
+        with tempfile.TemporaryFile() as rows:
+            subprocess.run([folder / "venv/bin/python", "-IB", folder / "runtime.py", "export"],
+                           env={"PATH": os.defpath}, timeout=120, check=True, stdout=rows,
+                           stderr=subprocess.DEVNULL)
+            rows.seek(0)
+            for line in rows:
+                row = json.loads(line)
+                yield row["ns"], row["name"], json.dumps(row["attributes"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise Stop("Local traces unavailable. No partial total shown. Check the gateway database.") from None
+
+
+def combined(db):
+    """Leave the archive read-only. Derive calls afresh so an older copy works too."""
+    names = [r[0] for r in db.execute(
+        "select table_name from duckdb_tables() where schema_name=? and ends_with(table_name, '_otel_spans')",
+        [SCHEMAS[0]],
+    ).fetchall()]
+    batches = batched(gateway_rows(), 500)
+    batch = next(batches, ())
+    db.execute("create temp table local_spans (time timestamp, name varchar, attributes variant)")
+    while batch:
+        db.executemany("insert into local_spans values (make_timestamp_ns(?), ?, ?::json::variant)", batch)
+        batch = next(batches, ())
+    sources = ["select time, name, attributes, 'local' as origin from local_spans"]
+    for table in names:
+        sources.append("select time, name, attributes, 'azure' as origin from " + full((SCHEMAS[0], table)))
+    statement = CALLS.replace("create or replace view calls", "create temp view calls").replace(
+        "select time,", "select origin, attributes['gw.route']::varchar as route, time,"
+    )
+    db.execute(statement.format(spans=" union all ".join(sources)))
+
+
+def monthly_totals(db, now):
+    """Only fixed monthly aggregates. Never return a raw provider label from an old trace."""
+    totals = db.execute("""
+        select provider, sum(coalesce(usd, 0)), count(*) filter (where cost_basis='reserved'),
+               sum(case when route='credit_estimate' then coalesce(usd, 0) else 0 end)
+        from calls where source='gateway' and strftime(time, '%Y-%m') = ? group by provider
+    """, [now.strftime("%Y-%m")]).fetchall()
+    spent = {lab: (0, 0, 0) for lab in (*LABS, "unassigned")}
+    for lab, usd, reserved, credit in totals:
+        key = lab if lab in LABS else "unassigned"
+        a, b, c = spent[key]
+        spent[key] = (a + round(usd * 1_000_000), b + reserved, c + round(credit * 1_000_000))
+    return spent
+
+
+def credit_report(db, balances, now):
+    """Trace-based estimate. The real decision uses the atomic provider counter."""
+    spent = monthly_totals(db, now)
+    print("Estimated USD from recorded calls. Missing traces and outside use can lower the balance.")
+    unassigned, pending, _ = spent["unassigned"]
+    uncertain = unassigned > 0 or pending
+    print(f"{now:%Y-%m} UTC  total tracked {sum(row[0] for row in spent.values()) / 1e6:.6f}")
+    if uncertain:
+        print(f"Unassigned provider {unassigned / 1e6:.6f}. Reconcile before relying on estimates.")
+    for lab in LABS:
+        used, reserved, credit = spent[lab]
+        item = balances.get(lab)
+        status = "no confirmed credit"
+        if item:
+            balance = Balance.parse(item)
+            dates = [g.expires for g in balance.grants if g.approved and g.remaining and now < g.expires]
+            if not balance.fresh(now) or not balance.enabled or not dates:
+                status = "expired, stale or unavailable"
+            elif uncertain or reserved or balance.included > used:
+                status = "remaining unknown while costs are uncertain"
+            else:
+                left = balance.available(now, used)
+                until = min(*dates, balance.refresh)
+                status = f"estimated credit allowance left {left / 1e6:.6f}, recheck by {until.isoformat()}"
+        print(f"{lab}  tracked {used / 1e6:.6f}  credit route {credit / 1e6:.6f}  other {(used-credit) / 1e6:.6f}  {status}")
+
+
+def query(sql: str, *, credits=False) -> None:
     freshen()
-    if not COPY.exists():
+    if not COPY.exists() and not (Path.home() / "Library/Application Support/Gateway/apps.json").exists():
         raise Stop("There is no copy yet. Run: make sync")
     if CHECKED.exists():
         minutes = int(time.time() - CHECKED.stat().st_mtime) // 60
         age = f"{minutes} minutes" if minutes < 120 else f"{minutes // 60} hours"
         print(f"Up to date as of {age} ago.", file=sys.stderr)
-    with duckdb.connect(str(COPY), read_only=True) as db:
+    connection = duckdb.connect(str(COPY), read_only=True) if COPY.exists() else duckdb.connect()
+    with connection as db:
         try:
+            combined(db)
+            if credits:
+                path = Path.home() / "Library/Application Support/Gateway/credits.json"
+                try:
+                    balances = json.loads(path.read_text())["balances"] if path.exists() else {}
+                    credit_report(db, balances, datetime.now(UTC))
+                except (OSError, TypeError, ValueError, AttributeError, KeyError):
+                    raise Stop("Invalid credit snapshot.") from None
+                return
             answer = db.sql(sql or LIST)
         except duckdb.Error as error:
             raise Stop(str(error)) from None
@@ -315,6 +417,9 @@ def main(words: list[str]) -> None:
     elif words == ["query"]:
         # From the environment, so that quotes in the SQL survive.
         query(os.environ.get("SQL", "").strip())
+    elif words == ["credits"]:
+        os.environ["OFFLINE"] = "1"
+        query("", credits=True)
     elif words in (["auto"], ["auto", "off"]):
         auto(words[1:] == ["off"])
     else:

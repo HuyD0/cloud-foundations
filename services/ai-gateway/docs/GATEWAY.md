@@ -176,3 +176,14 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 ## Not built yet
 
 `/feedback`, `/models`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).
+
+## Optional private host
+
+The live Azure configuration remains the default. The [portable host guide](../../../local/gateway/README.md)
+describes a separate, opt-in release of this package. Only that private origin sets
+`GATEWAY_CLIENT_ADDRESS=cloudflare` and `GATEWAY_TRACE_STORE=postgresql`. It has its own identity
+endpoint. The Azure deployment keeps its managed identity, last forwarded address and Databricks
+experiments. No public route opens the identity endpoint, diagnostic probes or MLflow.
+
+[Credit routing](../../../local/gateway/CREDITS.md) is opt-in per logical model. A fallback can
+be selected before a request is sent. The device, app and provider limits still apply.

@@ -26,6 +26,8 @@ include scripts/issues.mk
 .PHONY: help folders check plan deploy rollback destroy logs sync query sync-auto alpha alpha-auto bootstrap settings-save settings-restore named one-kind
 
 help:
+	@echo "make gateway-billing-mcp             on-demand read-only billing tools over stdio"
+	@echo "make gateway-stage / gateway-check   see local/gateway/README.md for the separate approval steps"
 	@echo "make check    [WHAT=folder]            offline checks; without WHAT, all of them"
 	@echo "make plan     [WHAT=folder]            what a deploy would change"
 	@echo "make deploy    WHAT=folder             make it live; asks first"
@@ -90,6 +92,7 @@ check/scripts:
 	$(UV) run -q --script tests/course-beta-test.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
+	$(MAKE) --no-print-directory gateway-billing-test
 	$(UV) run -q --script tests/alpha-test.py
 	python3 -B tests/runner-test.py
 
@@ -153,3 +156,27 @@ bootstrap:
 
 settings-save settings-restore:
 	@./stack.sh settings $(@:settings-%=%)
+
+# Independent steps. Installing the worker never creates a DNS record.
+GATEWAY_ACTIONS := stage prepare renew bind revert-cert database recover backup install rollback
+GATEWAY_ACTIONS += check logs stop uninstall create connect dns
+.PHONY: $(addprefix gateway-,$(GATEWAY_ACTIONS)) gateway-db-test
+$(addprefix gateway-,$(GATEWAY_ACTIONS)):
+	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/control.py $(@:gateway-%=%)
+gateway-db-test:
+	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB tests/gateway-database.py
+
+.PHONY: gateway-credits
+gateway-credits:
+	@tools/traces.py credits
+
+# Stdio is exclusively MCP messages. Only use an already cached runtime here.
+BILLING := local/gateway/billing
+BILLING_PY := $(UV) run -q --no-project --python 3.12 --with-requirements $(BILLING)/requirements.txt python -IB
+.PHONY: gateway-billing-mcp gateway-billing-test gateway-billing-pin gateway-billing-observe
+gateway-billing-mcp:
+	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/server.py
+gateway-billing-test:
+	@$(BILLING_PY) tests/gateway-billing.py
+gateway-billing-pin gateway-billing-observe:
+	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/prepare.py $(@:gateway-billing-%=%)

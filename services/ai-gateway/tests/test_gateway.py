@@ -119,9 +119,9 @@ class World:
         self.held: list[int] = []  # the amount set aside for each call
         reserve = self.gateway.ledger.reserve
 
-        async def noted(*args):
+        async def noted(*args, **options):
             self.held.append(args[-1])
-            return await reserve(*args)
+            return await reserve(*args, **options)
 
         self.gateway.ledger.reserve = noted
         app.state.gateway = self.gateway
@@ -228,6 +228,40 @@ def problem(reply: httpx.Response, status: int, kind: str, start: str = "") -> N
 
 
 # --------------------------------------------------------------- a good call
+
+
+async def test_credit_priority_and_busy_provider_only_affect_future_calls(apple, make, monkeypatch):
+    first, second = "openai/gpt-5.4-mini", SETTINGS["ANTHROPIC_MODEL"]
+
+    def balance(model, hours):
+        return {
+            "checked": apple.now.isoformat(),
+            "expires": (apple.now + timedelta(hours=hours)).isoformat(),
+            "remaining_micros": 1_000_000,
+            "enabled_models": [model],
+        }
+
+    monkeypatch.setenv("GATEWAY_CREDITS", json.dumps({
+        "balances": {"openai": balance(first, 1), "anthropic": balance(second, 2)},
+        "routes": {"play-planner": {"order": [second, first], "allow_standard": False}},
+    }))
+    w = make()
+    _, token = await w.signed_in()
+    w.fakes.reply("openai_call", lab_error(429, "rate_limit_error", **{"retry-after": "7"}))
+    problem(await w.ask(token, output_config=...), 429, "rate_limit_error")
+    await w.quiet()
+    assert len(w.fakes.requests_to("openai_call")) == 1
+    assert not w.fakes.requests_to("anthropic_call")
+    assert w.spent() == 0
+    assert (await w.ask(token, output_config=...)).status_code == 200
+    await w.quiet()
+    assert len(w.fakes.requests_to("anthropic_call")) == 1 and w.spent() == COST
+    assert w.traces.written[-1][1]["route"] == "credit_estimate"
+    w.clock += timedelta(seconds=8)
+    w.fakes.reply("openai_call", lab_error(429, "rate_limit_error"))
+    problem(await w.ask(token, output_config=...), 429, "rate_limit_error")
+    assert len(w.fakes.requests_to("openai_call")) == 2
+    await w.quiet()
 
 
 async def test_a_call_from_start_to_finish(w):
