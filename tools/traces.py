@@ -301,8 +301,6 @@ def combined(db):
     ).fetchall()]
     batches = batched(gateway_rows(), 500)
     batch = next(batches, ())
-    if not batch and not names:
-        return
     db.execute("create temp table local_spans (time timestamp, name varchar, attributes variant)")
     while batch:
         db.executemany("insert into local_spans values (make_timestamp_ns(?), ?, ?::json::variant)", batch)
@@ -325,7 +323,14 @@ def credit_report(db, balances, now):
     """, [now.strftime("%Y-%m")]).fetchall()
     spent = {k: (round(v * 1_000_000), n, round(c * 1_000_000)) for k, v, n, c in totals}
     print("Estimated USD from recorded calls. Missing traces and outside use can lower the balance.")
-    for lab in ("anthropic", "openai", "google", "foundry"):
+    labs = ("anthropic", "openai", "google", "foundry")
+    unknown = [row for lab, row in spent.items() if lab not in labs]
+    unassigned = sum(row[0] for row in unknown)
+    uncertain = unassigned > 0 or any(row[1] for row in unknown)
+    print(f"{now:%Y-%m} UTC  total tracked {sum(row[0] for row in spent.values()) / 1e6:.6f}")
+    if uncertain:
+        print(f"Unassigned provider {unassigned / 1e6:.6f}. Reconcile before relying on estimates.")
+    for lab in labs:
         used, reserved, credit = spent.get(lab, (0, 0, 0))
         item = balances.get(lab)
         status = "no confirmed credit"
@@ -337,7 +342,7 @@ def credit_report(db, balances, now):
             included = item.get("included_spend_micros", 0)
             if not fresh or not item["enabled_models"]:
                 status = "expired, stale or unavailable"
-            elif reserved or not 0 <= included <= used:
+            elif uncertain or reserved or not 0 <= included <= used:
                 status = "remaining unknown while costs are uncertain"
             else:
                 left = max(0, item["remaining_micros"] - (used - included))

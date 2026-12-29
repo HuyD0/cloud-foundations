@@ -59,6 +59,8 @@ the example. These numbers and future dates are deliberately illustrative.
    policy keep their existing behaviour. Do not enable paid fallback without the owner's approval.
 5. `make gateway-credits` reads local trace history, showing cost for credit routes and other routes,
    the estimated allowance left and when to check again.
+   If older charges have no provider label, the report includes them in the total, shows them
+   separately and withholds remaining balances. Check each statement before enabling routes.
    Missing or reserved traces can make estimates incomplete. The actual routing decision uses
    versioned Azure table counters shared across both endpoints, independent of this report.
    An estimated credit route is not evidence that a provider applied a discount.

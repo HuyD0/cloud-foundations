@@ -118,6 +118,26 @@ class Traces(unittest.TestCase):
         self.assertIn("expired", out.getvalue())
         self.assertIn("no confirmed credit", out.getvalue())
 
+    def test_unassigned_costs_are_visible_and_not_assumed_covered(self):
+        db = duckdb.connect()
+        traces.combined(db)
+        now = traces.datetime.now(traces.UTC)
+        item = {"remaining_micros": 100000, "enabled_models": ["example"],
+                "checked": now.isoformat(), "expires": (now + traces.timedelta(hours=1)).isoformat()}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            traces.credit_report(db, {"google": item}, now)
+        self.assertIn("total tracked 0.000000", out.getvalue())
+        db.execute("""insert into local_spans values
+            (?, 'gateway.call', '{"gw.cost_micros":12000}'::json::variant),
+            (?, 'gateway.call', '{"gw.provider":"google","gw.cost_micros":3000}'::json::variant)
+            """, [now.replace(tzinfo=None)] * 2)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            traces.credit_report(db, {"google": item}, now)
+        self.assertIn("total tracked 0.015000", out.getvalue())
+        self.assertIn("Unassigned provider 0.012000", out.getvalue())
+        self.assertIn("remaining unknown", out.getvalue())
+        self.assertNotIn("allowance left", out.getvalue())
+
     def test_a_query_cannot_change_the_copy(self):
         traces.copy(source(), SPANS)
         with self.assertRaises(traces.Stop):
