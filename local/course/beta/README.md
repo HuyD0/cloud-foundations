@@ -41,6 +41,13 @@ callback, then checks both rules in the running connector. It never follows the
 redirect to the public host. `make course-tunnel-check` detects the active connector
 mode. Use `make local-dashboard` to view Argo CD Core locally.
 
+## Update an existing Beta
+
+Use [web release promotion](../RELEASES.md#promote-the-exact-alpha) after the owner
+approves the matching healthy web Alpha. This reuses the exact tested image and keeps
+the separate Beta database, identity and route. The setup commands below are for the
+initial installation.
+
 ## Reproduce the setup
 
 First follow the [local cluster](../../README.md) and [isolated connector](../tunnel/README.md)

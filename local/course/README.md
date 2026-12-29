@@ -37,6 +37,13 @@ Switching on this setup does not move the live domain or transfer any users' pro
    can bypass network policy with port forwarding or read runtime secrets. Keep untrusted
    builds off the host. Never forward the raw app, database or Kubernetes API to a tunnel.
 
+## Routine updates
+
+Once installed, use the [managed web release guide](RELEASES.md) for automatic Alpha,
+approved Beta and image recovery. The build and setup commands below are for initial
+provisioning. Argo CD tracks the deployment configuration separately from the app image.
+A healthy, synchronized selection may be older than the latest app commit.
+
 ## What Argo CD owns
 
 The browser goes through the login proxy to the course. The course reads and writes

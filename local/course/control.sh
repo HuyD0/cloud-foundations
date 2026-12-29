@@ -105,6 +105,12 @@ case "$action" in
     tag=$(git -C "$APP" rev-parse --verify 'HEAD^{commit}')
     [[ $tag =~ ^[a-f0-9]{40}$ ]]
     image="local.invalid/daily-drill:$tag"
+    if [[ -f "$HOME/Library/Application Support/foundations-web/config.json" ]]; then
+      [[ $action != build ]] || { echo 'Managed web builds come from CI.' >&2; exit 1; }
+      current=$(argo get application "$ns" -o jsonpath='{.spec.source.kustomize.images[0]}')
+      [[ $current == "local.invalid/course=$image" ]] ||
+        { echo 'For web image changes use the managed release controller.' >&2; exit 1; }
+    fi
     if [[ $action == build ]]; then
       # Only committed build inputs. Never copy a developer's checkout or publish an image.
       git -C "$APP" archive "$tag" -- deploy/app/Dockerfile deploy/app/Dockerfile.dockerignore \
