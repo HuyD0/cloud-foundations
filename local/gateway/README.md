@@ -1,6 +1,7 @@
 # Move a gateway without moving its clients twice
 
-**Review stage only.** The existing cloud gateway is still the live service. Nothing here redirects phones.
+**Local installation and public access are separate.** The cloud gateway serves existing clients
+until their builds change. Installing the Mac worker alone leaves their addresses unchanged.
 There is no default site, identity, credit balance, tunnel ID or cluster credential in this repository.
 Use this guide from a full, reviewed checkout. Keep the private folder outside Git and cloud sync.
 
@@ -13,7 +14,7 @@ Use this guide from a full, reviewed checkout. Keep the private folder outside G
 | Service identity | Entra application with a local certificate | Managed identity |
 | Records and budgets | Same Azure spending table as the cloud service | Same storage interface |
 | Traces | MLflow in the worker with an isolated PostgreSQL database | Existing Databricks MLflow writer |
-| Process management | Three independent login agents for database transport, worker and tunnel | The hosting platform |
+| Process management | Two login agents for the database bridge and worker, plus a third after tunnel connection | The hosting platform |
 
 The phone never sees the database or identity service. The API, App Attest, price checks, device revocation,
 provider adapters and streaming format come from the same committed Python package. Keep the platform
@@ -63,7 +64,9 @@ with a separate reporting role, network review and compute approval. Keep Postgr
 
 ## A. Review offline
 
-Run `make check`. The tests use mocked providers. For the extra database rehearsal, cache the exact
+Run `make check`. The tests use simulated providers. The [trace tests](../../tests/traces-test.py)
+use a temporary home folder to check reports with and without a local installation. Leave the real
+gateway and its settings in place. For the extra database rehearsal, cache the exact
 runtime and the pinned PostgreSQL image first. Respect the local download limit. The image matches
 the apps' database. No model, tenant or real cluster is needed.
 
@@ -105,7 +108,13 @@ Python 3.12 and `--only-binary :all:`. Review the diff and repeat both checks.
    owner-only settings and restart on exit. A worker lock protects in-memory state. Use
    `make gateway-check` for local health, database login and certificate lifetime and
    `make gateway-logs` for recent fixed event names. Four files of 256 KiB bound the log.
-   A healthy socket is not proof of a valid provider login or successful trace delivery.
+   A healthy socket checks local availability. Verify provider sign-in and trace delivery separately.
+
+After a restart, sign in to the Mac and check Docker and the local cluster first. Run
+`make gateway-check` again. If the database is unavailable, restore connectivity to the
+existing instance before troubleshooting MLflow. Do not repeat `make gateway-database`.
+The worker can answer even when a trace write fails. Look for `trace_failed` in
+`make gateway-logs` and follow the [missing trace checks](../../services/ai-gateway/docs/LOGS.md#an-answer-arrived-but-its-trace-is-missing).
 
 ### Mac sign-in
 
@@ -146,11 +155,53 @@ review after the overlap. The migration guard intentionally refuses deletion.
 
 ## C. Independent tunnel, after approval
 
-Use a fresh interactive Cloudflare CLI login. Set `TUNNEL_ORIGIN_CERT` to the path of its temporary,
-owner-only management certificate. Never copy that certificate into a job, Terraform or Git.
-Run `make gateway-create` once, then `make gateway-connect`. These operate on the new tunnel's own
-credential and recorded UUID. Confirm the name and UUID belong to the gateway. Review the private
-ingress file with `cloudflared tunnel --config "$PRIVATE/ingress.json" ingress validate`.
+### When to share a tunnel
+
+[Cloudflare can route several hostnames through one tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/).
+A tunnel carries traffic from Cloudflare to a connector, a program called `cloudflared` running on
+the host. The website address (hostname) and path tell the connector which service should answer.
+For example, one connector can route `docs.example.com` and `status.example.com` to different
+ports. A final catch-all rule returns 404 for everything else.
+
+Share a tunnel when the services have the same operators, access needs and maintenance window.
+If the last connector stops, all addresses using that tunnel lose their route. Choose separate
+tunnels when credentials, recovery or shutdown need to be independent.
+
+**Use one dedicated gateway tunnel for all its clients.** A phone app and a game both
+call the same API at a single hostname such as `gateway.example.com`. Adding a client or model
+does not require another tunnel. Keep the course, household and finance connectors separate.
+This lets an operator change the gateway credential or restart its connector without touching
+those routes. The Mac, its power and its internet connection are still shared points of failure.
+
+Only the [listed API routes](origin.py) reach the worker's private socket. For example,
+`GET /healthz` returns 204 with an empty response. A request to `/probe/identity` returns 404.
+Keep PostgreSQL, MLflow, the identity helper and administrative tools private. The gateway
+still checks caller identity and spending limits for model requests. A tunnel alone cannot do that.
+
+### Check before creating anything
+
+1. Run `make gateway-check` for the worker and database. It also checks a loaded connector.
+   This can pass before a tunnel exists.
+2. Open **Tunnels** in the Cloudflare account or run `cloudflared tunnel list` with existing
+   management access. Match the name and ID privately against `tunnel-id` and `tunnel.json` in
+   the gateway folder. A missing local file or a different running connector cannot establish
+   whether a gateway tunnel exists in the account.
+3. If the tunnel already exists, verify its own credential and reuse the connection step.
+   If the ID differs or the credential is missing, stop and recover the correct one. Never
+   borrow a different service's credential. Create only if the account has no gateway tunnel.
+4. Check connector health, hostname routing and DNS separately. A connected tunnel can still
+   return 404 for all requests. Keep the existing cloud address working during these checks.
+
+### Connect and publish in separate steps
+
+For creation and DNS changes, use a fresh interactive Cloudflare CLI login. Set
+`TUNNEL_ORIGIN_CERT` to the path of its temporary, owner-only management certificate.
+Never copy that certificate into a job, Terraform or Git.
+
+For a **new** gateway tunnel only, run `make gateway-create` once. For a new or existing
+tunnel, confirm its name and unique ID belong to the gateway, then run `make gateway-connect`
+with the saved tunnel credential. This starts the connector and leaves DNS unchanged.
+Check the private routing file with `cloudflared tunnel --config "$PRIVATE/ingress.json" ingress validate`.
 
 Check the authoritative zone for **any** existing record and overlapping Worker routes before the
 separate DNS approval. Only then run `make gateway-dns`. It checks common records, refuses uncertain
@@ -179,25 +230,32 @@ still time out.
 - First check unauthenticated refusal, address spoofing, private endpoints, database grants, a forced
   spending refusal with fakes, recovery after a worker restart and a synthetic trace. Estimate and
   request permission separately before each paid model test. A computer sign-in cannot prove App Attest.
-  Verify signed alpha builds for every client, including the secondary game target. Then test beta.
+  Verify a signed Alpha from current main for every client, including the secondary game target.
+  Each app needs owner approval of its exact Alpha build and revision before a separate Beta upload.
+  Confirm the uploaded build with Apple and test the actual Beta.
   Reboot only with permission. Login must complete for the agents to start.
-- For at least seven days retain both endpoints. Check calls grouped by origin, app and build using
-  `make query` and check for missing telemetry against the old endpoint's independent access evidence.
+- Keep both endpoints during cutover. There is no fixed waiting period. Use `make query` to group
+  calls by origin, app and build. Check for missing traces against the old host's access records.
   A quiet trace table alone cannot prove no callers remain. Older installed builds can keep using the
   original host. Challenges are process-specific and request limits are per endpoint. Stay on the same
-  host through each sign-in. Both workers share the version-checked spending records.
+  host through each sign-in. Both workers share the version-checked spending records. If any app
+  still relies on Azure or the evidence is incomplete, keep the old host available.
 - **Rollback before retirement** means setting each affected build's host back to its saved Azure
   address, releasing the corrected build and retesting sign-in. Verify this path before beta.
   `make gateway-rollback` only restores the prior local release. It does not update phones.
-- Retirement requires a new reviewed plan and approval. Remove only the original container, then its
-  environment and log workspace. Keep resource groups, identity foundations, spending tables, traces,
+- Retirement requires a new reviewed Terraform plan and explicit deletion approval.
+  Remove only the original container, then its environment and log workspace.
+  Keep resource groups, identity foundations, spending tables, traces,
   websites and slide resources. Never destroy either shared gateway stack. Review any removal of old
   provider trust last, including Google. There is no retirement action in this change.
 
 ## Backup, rebuild and removal
 
-Stop only this service with `make gateway-stop`. The public address then has no origin. Take a quiet
-backup with `make gateway-backup`. The command keeps the dump and artifacts privately and checks a
+Stop only this service with `make gateway-stop`. The public address then has no origin. macOS may
+still be stopping a login job when the command returns. Check the worker and bridge with
+`launchctl list | grep 'local[.]gateway[.]'`. Wait until both disappear. If the backup command says
+the worker is running, recheck before retrying. Leave the shared PostgreSQL instance running.
+Take a quiet backup with `make gateway-backup`. The command keeps the dump and artifacts privately and checks a
 scratch restore against counts. Save a separately protected copy outside the cluster. A local snapshot
 cannot protect against losing the entire Mac. Monitor free disk and backup age. No automatic deletion.
 
