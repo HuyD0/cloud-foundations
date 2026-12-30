@@ -10,6 +10,10 @@ image jobs, loads that tested image and changes only Alpha's Argo CD image selec
 After the owner tries the lesson, Beta can use the same bytes with its own database
 and login. A newer main commit invalidates that decision.
 
+The [Alpha readiness setting](README.md#if-alpha-briefly-goes-offline-during-a-build)
+belongs to the web application in Argo CD. An image update preserves it. A Beta
+promotion carries over the image only and keeps Beta's own readiness rule.
+
 ## Check before acting
 
 From a terminal on the signed-in Mac, set the folder shortcut for this window.

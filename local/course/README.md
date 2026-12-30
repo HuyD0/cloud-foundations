@@ -47,6 +47,59 @@ provisioning. Argo CD tracks the deployment configuration separately from the ap
 A healthy, synchronized selection may be older than the latest app commit. A verified
 Alpha waits in the Mac build queue and checks for a newer version when its turn arrives.
 
+## If Alpha briefly goes offline during a build
+
+The web pod checks the database and the signed-out health response every five seconds.
+Each check has a five-second deadline. On Alpha, three **consecutive** failures take
+the pod out of service. Two misses followed by a pass keep it available and reset
+the count. Three immediate failures spaced five seconds apart take about ten seconds
+from the first check. Three timeouts can take about fifteen seconds. Scheduling delays
+can add time. A real outage can still cause errors while the pod is receiving traffic.
+
+After removal, two consecutive successes restore service. A readiness failure does
+not restart the app. The restart rule, login checks and database permissions stay
+the same. Both Beta profiles keep the stricter one-failure rule. A stalled Mac or
+a failed login service can still interrupt any local site.
+
+From the repository root, check the configuration offline with `kubectl` and `uv` installed
+and the pinned test packages cached.
+
+```sh
+kubectl kustomize local/course
+uv run --offline --script tests/course-test.py
+uv run --offline --script tests/course-beta-test.py
+```
+
+The first command prints the Alpha Argo CD resources. The tests check the rendered
+Deployment against the original, including the database command and both Beta profiles.
+Look for the message that only Alpha course readiness changes. Run `make course-check`
+on the Mac to verify the actual site. Check the course Deployment in Argo CD for
+`readinessProbe.failureThreshold` set to `3`. Review the pod's **Events** and **Ready**
+condition alongside the login and PostgreSQL pods. A missed check can leave a warning
+even when the site stays ready. Keep credentials and visitor details out of reports.
+
+### Apply or undo just the Alpha setting
+
+The [Alpha setup](kustomization.yaml) combines the standard application with
+[its readiness override](alpha-readiness.yaml). Beta uses the standard application
+directly. Normal web releases update only the image, preserving this setting.
+An existing installation needs a separate configuration update. Merging this file
+alone does not change the running application.
+
+For an existing site, wait for any release to finish, take a private backup and
+verify the current image and all three application pins. In the local Argo CD
+application `local-course`, compare the active source with the rendered Alpha source.
+Keep the existing repository, path, revision and image. Apply only the reviewed
+`spec.source.kustomize.patches` entry after approval. Stop if there are other
+patches or the starting threshold differs from one. Never apply the placeholder
+image or change the shared workload to update Alpha. Expect a brief interruption
+while the single web pod is replaced.
+
+To roll back, remove only that exact entry after checking the image and revision
+again. Confirm that the course returns to one failure, all three applications are
+Synced and Healthy, and `make course-check` passes. Keep the disk in place. For a
+permanent rollback also revert the setup change before rebuilding the site.
+
 ## What Argo CD owns
 
 The browser goes through the login proxy to the course. The course reads and writes

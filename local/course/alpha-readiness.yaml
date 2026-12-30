@@ -1,0 +1,19 @@
+# Application-level override. Preserve the pinned release image and shared workload.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: local-course, namespace: argocd}
+spec:
+  source:
+    kustomize:
+      patches:
+        - target: {group: apps, version: v1, kind: Deployment, name: course}
+          patch: |-
+            - op: test
+              path: /spec/template/spec/containers/0/name
+              value: course
+            - op: test
+              path: /spec/template/spec/containers/0/readinessProbe/failureThreshold
+              value: 1
+            - op: replace
+              path: /spec/template/spec/containers/0/readinessProbe/failureThreshold
+              value: 3
