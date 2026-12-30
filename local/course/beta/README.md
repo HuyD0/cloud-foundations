@@ -1,5 +1,7 @@
 # Protected beta rehearsal on the Mac
 
+For a website with an existing app list and saved progress, start with the [shared website rehearsal](../home/README.md).
+
 Use beta to test the future host without redirecting the public site. The Mac runs a
 second copy of the reviewed course image, a fresh PostgreSQL database and a separate
 login. Signing in to the existing public address still goes to the current host until

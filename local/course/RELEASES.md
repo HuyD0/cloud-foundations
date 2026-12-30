@@ -99,6 +99,77 @@ owner. The controller compares the running Alpha, its successful rollout record,
 current main and the current CI attempt again. Promotion never imports or rebuilds
 an image. Repeat promotion of an already matching Beta makes no change.
 
+## Shared website releases
+
+The optional [shared homepage](home/README.md) changes both the Beta course and
+sign-in paths in Argo. An ordinary installation keeps its existing paths. A phone
+preview with test profiles cannot approve this release.
+
+During an approved maintenance window, pause the controller after any current job
+finishes. Check there is no pending recovery. Verify the private backup, login settings
+and tested Alpha image, including the required private apps. Review the course and
+sign-in paths together before updating either. Keep the database on its existing
+path and pin all three applications to the same reviewed infrastructure revision.
+Reinstall the reviewed controller before using the new paths.
+
+The operator must opt in separately on the Mac. Set `WEB` as above and `REVISION` to
+the full 40-character infrastructure commit used for the shared manifests. This
+example writes only a private controller setting. It refuses to overwrite an existing
+selection. It never deploys the manifests or changes routing.
+
+```sh
+python3 -IB - "$WEB" "$REVISION" <<'PYTHON'
+import json, os, pathlib, re, sys
+folder = pathlib.Path(sys.argv[1])
+revision = sys.argv[2]
+if not re.fullmatch("[a-f0-9]{40}", revision) or not (folder / "config.json").is_file():
+    raise SystemExit("Check the installed web folder and the reviewed infrastructure revision.")
+os.umask(0o077)
+with (folder / "shared-home.json").open("x") as selection:
+    json.dump({"revision": revision}, selection)
+PYTHON
+```
+
+The selected workload must use `local/course/home/workload`. Its sign-in application
+must be healthy and synchronized at `local/course/home/proxy` from that exact repository
+and revision. Both applications must have automatic pruning off. The controller
+checks the existing shared Beta and the approved Alpha pod for the sign-in adapter,
+Shopping files, game entry page, six engine modules, data and icons. A base course
+image without these files blocks shared promotion. Use the app repository's
+`deploy/app/README.md` to pin a reviewed private package for the main build before
+choosing a candidate. This build selection is separate from the shared login setting.
+
+### First use
+
+Before writing the setting above or changing any paths, verify the approved Alpha.
+From the trusted infrastructure repository run this read-only check. Use `alpha`
+first and repeat with `beta` after an approved promotion to standard Beta.
+Both must pass before the shared paths are selected.
+
+```sh
+python3 -IB - alpha <<'CHECK'
+import runpy, sys
+release = runpy.run_path("local/course/release.py")
+release["check_node"]()
+config = release["read"]("config.json")
+ns = {"alpha": release["ALPHA"], "beta": release["BETA"]}[sys.argv[1]]
+release["live"](ns, config, require_home=True)
+print("The selected image contains the sign-in adapter and required app files.")
+CHECK
+```
+
+The standard workload template enables automatic pruning. In the reviewed shared
+selection explicitly set `spec.syncPolicy.automated.prune` to `false` for the
+workload, as it already is for the login. Preserve self-healing, project boundaries,
+the image and database. Block promotion if the app files or login are missing.
+A file check cannot prove the games load or a real account works. Check each app
+after login. The controller still changes only the tested image.
+
+Keep the setting during recovery. Before returning to standard Beta, pause delivery,
+resolve any pending operation with the original settings, restore the original
+approved pair of paths and archive the setting privately outside the installation.
+Recheck sign-in, saved work and the backup before allowing another update.
+
 ## Recover safely
 
 - While Alpha waits for the shared Mac slot, use **status** to see the last update.

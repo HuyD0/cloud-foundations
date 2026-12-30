@@ -1,5 +1,7 @@
 # Course alpha on the Mac
 
+For a website with an existing app list and saved progress, start with the [shared website rehearsal](home/README.md).
+
 This is a personal rehearsal for a private web app. The course and **PostgreSQL 17** run
 in the [local k3d cluster](../README.md). The Mac can sleep when you are done. No public
 address, model calls, hosted registry, paid worker, or scheduled cloud job is needed.
@@ -66,6 +68,20 @@ The Mac prepares the namespace, quota, network policies, [disk claim](claim.yaml
 storage identity record and runtime secrets separately. Argo cannot manage those secrets,
 claims or cluster resources through these projects. A deployment can still mount secrets
 in its namespace. Review every Git pin as trusted code. Keep private settings out of Git.
+
+## Which site should I open?
+
+* **On the Mac**, use the localhost address below for the private course Alpha.
+  On an iPhone, localhost means the phone itself. Safari can report that it cannot
+  connect even when the Mac is healthy. Keep the Mac listener on loopback.
+* **On a phone**, if Browser Alpha is installed, open its separate approved HTTPS
+  address in Safari. Choose Google on the Microsoft sign-in page. Check for **ALPHA**
+  and the expected seven-character version on **Your apps**, then choose **Daily Drill**.
+  This preview has its own tunnel, test profiles and database. Use fictional data.
+  Its sign-in can share the Mac registration. Preserve both callback addresses and
+  the private Terraform override when reviewing any login change.
+* **For regular lessons**, use the live website. Neither preview displays live
+  progress. Checking a phone preview alone cannot confirm a data migration.
 
 ## Use it after setup
 
