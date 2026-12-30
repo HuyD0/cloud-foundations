@@ -1,11 +1,13 @@
 """Web delivery tests use fake state and never reach GitHub, Docker or the Mac."""
 import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
@@ -57,6 +59,10 @@ class Release(unittest.TestCase):
         response = dict(status="ahead", behind_by=0, files=[{"filename": "ios/file"}])
         self.fake("gh", return_value=response)
         self.assertFalse(web.changed("sample/course", OLD, SHA))
+        for file in ("deploy/app/include_cached.py", "deploy/app/check.sh", "deploy/app/IncludedApps.Dockerfile"):
+            response["files"][0]["filename"] = file
+            self.assertTrue(web.changed("sample/course", OLD, SHA))
+        response["files"][0]["filename"] = "ios/file"
         response["files"][0]["previous_filename"] = "src/old"
         self.assertTrue(web.changed("sample/course", OLD, SHA))
         response["files"] *= 300
@@ -100,6 +106,117 @@ class Release(unittest.TestCase):
         web.stage(CANDIDATE)
         cli.assert_called_with("tag", DIGEST, web.IMAGE + SHA)
         self.assertEqual(proc.call_args.args[1:4], ("image", "import", web.IMAGE + SHA))
+
+    def test_shared_login_is_explicit_paired_and_beta_only(self):
+        def application(name, directory):
+            source = dict(repoURL=CONFIG["foundation"], targetRevision=BEFORE["config"], path=directory)
+            if name == web.BETA:
+                source["kustomize"] = {"images": [web.OVERRIDE + web.IMAGE + OLD]}
+            return dict(metadata=dict(uid="original", resourceVersion="3"), spec=dict(
+                project=name, source=source,
+                destination=dict(server="https://kubernetes.default.svc", namespace=web.BETA),
+                syncPolicy=dict(automated=dict(selfHeal=True, prune=False))),
+                status=dict(health=dict(status="Healthy"), sync=dict(status="Synced",
+                            revision=BEFORE["config"], comparedTo=dict(source=source))))
+
+        course = application(web.BETA, "local/course/beta/workload")
+        login = application(web.BETA + "-login", "local/course/home/proxy")
+        kube = self.fake("kube", side_effect=lambda *args: json.dumps(login if args[3].endswith("-login") else course))
+        self.assertEqual(web.selected(web.BETA, CONFIG)[1], OLD)
+        course["spec"]["source"]["path"] = web.HOME_PATH
+        with self.assertRaises(web.Hold):
+            web.selected(web.BETA, CONFIG)
+        web.save("shared-home.json", {"revision": OLD})
+        with self.assertRaises(web.Hold):
+            web.selected(web.BETA, CONFIG)
+        web.save("shared-home.json", {"revision": BEFORE["config"]})
+        self.assertEqual(web.selected(web.BETA, CONFIG)[1], OLD)
+        with self.assertRaises(web.Hold):
+            web.selected(web.ALPHA, CONFIG)
+        for target, key, value in [
+            (course["spec"]["source"], "path", "local/course/beta/workload"),
+            (course["spec"]["source"]["kustomize"], "patches", ["unexpected"]),
+            (course["spec"]["syncPolicy"]["automated"], "prune", True),
+            (login["spec"]["source"], "path", "local/course/beta/proxy"),
+            (login["spec"]["source"], "repoURL", "https://different.example.invalid"),
+            (login["spec"]["source"], "targetRevision", OLD),
+            (login["spec"]["destination"], "namespace", web.ALPHA),
+            (login["spec"]["syncPolicy"]["automated"], "prune", True),
+            (login["status"]["health"], "status", "Degraded"),
+            (login["status"]["sync"], "revision", OLD),
+            (login["status"]["sync"], "status", "OutOfSync"),
+        ]:
+            with self.subTest(key=key, value=value), patch.dict(target, {key: value}), self.assertRaises(web.Hold):
+                web.selected(web.BETA, CONFIG)
+        # A recovery receipt for the other profile cannot be reused at the same revision.
+        with self.assertRaises(web.Hold):
+            web.replace(web.BETA, CONFIG, BEFORE, AFTER)
+        self.assertTrue(all(call.args[1] == "get" for call in kube.call_args_list))
+        self.fake("node_image", return_value=DIGEST)
+        web.replace(web.BETA, CONFIG, dict(BEFORE, shared_home=True), AFTER)
+        self.assertEqual(kube.call_args.args[1], "patch")
+        changes = json.loads(kube.call_args.args[-1])
+        self.assertEqual([c["path"] for c in changes if c["op"] != "test"], ["/spec/source/kustomize/images/0"])
+
+    def test_shared_image_probe_requires_both_apps_and_engine(self):
+        shop = self.base / "shopping"
+        shop.mkdir()
+        play = self.base / "play"
+        play.mkdir()
+        for name in ("index.html", "list.js", "list.css"):
+            (shop / name).write_text("sample")
+        for name in ("shopping.png", "play.png", "play/index.html", "play/drills.json", "play/GLTFLoader.js",
+                     "play/three.core.js", "play/three.module.js", "play/RoundedBoxGeometry.js",
+                     "play/Reflector.js", "play/BufferGeometryUtils.js"):
+            (self.base / name).write_text("sample")
+        apps = SimpleNamespace(SHOP=shop, bundle=Mock(return_value=self.base))
+        modules = {"drill.server.identity": SimpleNamespace(entra_proxy=Mock()), "drill.server.included_apps": apps}
+        with patch.dict("sys.modules", modules), contextlib.redirect_stdout(io.StringIO()) as output:
+            exec(web.HOME_CHECK, {})
+            self.assertEqual(output.getvalue(), "ready\n")
+            for item in (play / "Reflector.js", shop / "list.js", self.base / "play.png"):
+                item.write_text("")
+                with self.assertRaises(SystemExit):
+                    exec(web.HOME_CHECK, {})
+                item.write_text("sample")
+            apps.bundle.return_value = None
+            with self.assertRaises(SystemExit):
+                exec(web.HOME_CHECK, {})
+            self.assertEqual(output.getvalue(), "ready\n")
+
+    def test_shared_site_checks_the_verified_pod_for_apps_and_sign_in(self):
+        source = dict(path="local/course/workload", targetRevision=BEFORE["config"])
+        app = dict(metadata=dict(uid="original"), spec=dict(source=source), status=dict(
+            health=dict(status="Healthy"), sync=dict(status="Synced", revision=BEFORE["config"],
+                                                    comparedTo=dict(source=source))))
+        self.fake("selected", return_value=(app, SHA))
+        pod = dict(metadata=dict(name="verified"), status=dict(phase="Running", containerStatuses=[
+            dict(name="course", ready=True, imageID=DIGEST, image=web.IMAGE + SHA)]))
+        self.fake("node_image", return_value=DIGEST)
+        kube = self.fake("kube")
+        pods = json.dumps(dict(items=[pod]))
+        kube.side_effect = [pods, SHA]
+        self.assertEqual(web.live(web.ALPHA, CONFIG), AFTER)
+        for ns in (web.ALPHA, web.BETA):
+            source["path"] = web.HOME_PATH if ns == web.BETA else "local/course/workload"
+            for missing in ("", subprocess.CalledProcessError(1, "python")):
+                kube.side_effect = [pods, SHA, missing]
+                with self.assertRaisesRegex(web.Hold, "private app bundle"):
+                    web.live(ns, CONFIG, require_home=ns == web.ALPHA)
+            kube.side_effect = [pods, SHA, "ready"]
+            self.assertEqual(web.live(ns, CONFIG, require_home=ns == web.ALPHA)["digest"], DIGEST)
+            self.assertEqual(kube.call_args.args, (ns, "exec", "verified", "-c", "course", "--",
+                                                  "python", "-B", "-c", web.HOME_CHECK))
+
+    def test_shared_promotion_rechecks_candidate_before_patch(self):
+        transition = self.ready()
+        web.save(web.ALPHA + ".json", dict(candidate=CANDIDATE, after=AFTER))
+        web.live.side_effect = [AFTER, dict(BEFORE, shared_home=True), web.Hold("missing bundle")]
+        transition.side_effect = lambda ns, config, target, candidate, check: check()
+        with self.assertRaisesRegex(web.Hold, "missing bundle"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.live.assert_called_with(web.ALPHA, CONFIG, require_home=True)
+        self.assertFalse(web.read("pending.json"))
 
     def test_only_the_image_override_can_change(self):
         app = {"metadata": dict(uid="original", resourceVersion="3"), "spec": {

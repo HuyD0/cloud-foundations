@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: local-course-beta
+resources: [../../beta/proxy]
+configMapGenerator:
+  - name: home-routes
+    namespace: local-course-beta
+    files: [home-routes.conf]
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+patches:
+  - target: {kind: Deployment, name: login}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: login}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: gateway
+                volumeMounts:
+                  - {name: home-routes, mountPath: /etc/home-routing, readOnly: true}
+                  - {name: home, mountPath: /etc/home, readOnly: true}
+              - name: login
+                env:
+                  - {name: OAUTH2_PROXY_API_ROUTES, value: "^/api/app-home(/|$)"}
+            volumes:
+              - {name: home-routes, configMap: {name: home-routes}}
+              - {name: home, configMap: {name: course-home}}

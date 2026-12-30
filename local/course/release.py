@@ -26,7 +26,8 @@ OVERRIDE = "local.invalid/course="
 SHA = r"[a-f0-9]{40}"
 ID = r"sha256:[a-f0-9]{64}"
 GH = "/opt/homebrew/bin/gh"
-INPUTS = ("deploy/app/Dockerfile", "deploy/app/Dockerfile.dockerignore", "src", "content-packs",
+INPUTS = ("deploy/app/Dockerfile", "deploy/app/Dockerfile.dockerignore", "deploy/app/IncludedApps.Dockerfile",
+          "deploy/app/check.sh", "deploy/app/include_cached.py", "src", "content-packs",
           ".claude/skills/vet-ai-use-case", "pyproject.toml", "uv.lock")
 
 
@@ -146,6 +147,33 @@ def check_node():
             "Start the existing local cluster or inspect its identity.")
 
 
+HOME_PATH = "local/course/home/workload"
+
+
+def shared_beta(repo, revision):
+    """Opt into one reviewed pair of Argo sources. Never infer permission from the cluster."""
+    path = BASE / "shared-home.json"
+    if not path.exists() and not path.is_symlink():
+        return False
+    require(not path.is_symlink() and read(path.name) == {"revision": revision} and re.fullmatch(SHA, revision),
+            "Check the approved shared website revision.")
+    login = BETA + "-login"
+    app = json.loads(kube("argocd", "get", "applications.argoproj.io", login, "-o", "json"))
+    spec = app["spec"]
+    source = spec["source"]
+    sync = app["status"]["sync"]
+    auto = spec["syncPolicy"]["automated"]
+    require(spec["project"] == login and spec["destination"] == {
+                "server": "https://kubernetes.default.svc", "namespace": BETA}
+            and source == {"repoURL": repo, "targetRevision": revision, "path": "local/course/home/proxy"}
+            and not spec.get("sources") and not app["metadata"].get("deletionTimestamp")
+            and auto.get("enabled", True) is True and auto.get("selfHeal") is True and not auto.get("prune")
+            and sync["status"] == "Synced" and sync["revision"] == revision
+            and sync["comparedTo"]["source"] == source and app["status"]["health"]["status"] == "Healthy",
+            "The shared sign-in must be healthy at the same reviewed revision.")
+    return True
+
+
 def selected(ns, config):
     require(ns in (ALPHA, BETA), "Unknown environment.")
     app = json.loads(kube("argocd", "get", "applications.argoproj.io", ns, "-o", "json"))
@@ -153,6 +181,11 @@ def selected(ns, config):
     source = spec["source"]
     repo = config["foundation"]
     directory = "local/course/" + ("beta/" if ns == BETA else "") + "workload"
+    if ns == BETA and shared_beta(repo, source["targetRevision"]):
+        directory = HOME_PATH
+        require(set(source) == {"path", "repoURL", "targetRevision", "kustomize"}
+                and set(source["kustomize"]) == {"images"} and not spec["syncPolicy"]["automated"].get("prune"),
+                "Unexpected shared website overrides or automatic pruning.")
     require(spec["project"] == ns and spec["destination"] == {
                 "server": "https://kubernetes.default.svc", "namespace": ns}
             and source["repoURL"] == repo and source["path"] == directory
@@ -166,7 +199,26 @@ def selected(ns, config):
     return app, sha
 
 
-def live(ns, config):
+# Check the selected pod, not a mutable image tag. Return no filenames, data or settings.
+HOME_CHECK = """
+from drill.server.identity import entra_proxy
+from drill.server.included_apps import SHOP, bundle
+root = bundle()
+if root is None or not callable(entra_proxy):
+    raise SystemExit(1)
+engine = ("three.core", "three.module", "GLTFLoader", "RoundedBoxGeometry", "Reflector", "BufferGeometryUtils")
+for folder, paths in [(root, ("shopping.png", "play.png", "play/index.html", "play/drills.json")),
+                      (root / "play", tuple(name + ".js" for name in engine)),
+                      (SHOP, ("index.html", "list.css", "list.js"))]:
+    for path in paths:
+        item = folder / path
+        if not item.is_file() or item.stat().st_size == 0:
+            raise SystemExit(1)
+print("ready")
+"""
+
+
+def live(ns, config, *, require_home=False):
     app, sha = selected(ns, config)
     sync = app["status"]["sync"]
     require(sync["status"] == "Synced" and app["status"]["health"]["status"] == "Healthy"
@@ -182,8 +234,15 @@ def live(ns, config):
             and node_image(sha) == digest and kube(ns, "exec", pod["metadata"]["name"], "-c", "course",
                                                 "--", "cat", ".drill-version") == sha,
             "Course readiness, embedded version or image ID does not match.")
+    if require_home or app["spec"]["source"]["path"] == HOME_PATH:
+        try:
+            result = kube(ns, "exec", pod["metadata"]["name"], "-c", "course", "--", "python", "-B", "-c", HOME_CHECK)
+        except subprocess.SubprocessError:
+            result = ""
+        require(result == "ready", "Verify the shared sign-in code and private app bundle before promotion.")
     return {"commit": sha, "digest": digest, "config": app["spec"]["source"]["targetRevision"],
-            "uid": app["metadata"]["uid"]}
+            "uid": app["metadata"]["uid"],
+            **({"shared_home": True} if app["spec"]["source"]["path"] == HOME_PATH else {})}
 
 
 def changed(repo, old, sha):
@@ -241,6 +300,7 @@ def replace(ns, config, old, new):
     meta = app["metadata"]
     require(sha == old["commit"] and meta["uid"] == old["uid"]
             and app["spec"]["source"]["targetRevision"] == old["config"]
+            and (app["spec"]["source"].get("path") == HOME_PATH) == old.get("shared_home", False)
             and node_image(new["commit"]) == new["digest"], "Deployment changed. Inspect before continuing.")
     path = "/spec/source/kustomize/images/0"
     ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
@@ -366,7 +426,8 @@ def process(config, action, approval=None):
             health(ALPHA)
             def final_check():
                 check_source(config, candidate)
-                require(live(ALPHA, config) == current, "Alpha changed during promotion.")
+                require(live(ALPHA, config, require_home=target.get("shared_home", False)) == current,
+                        "Alpha changed during promotion.")
             transition(BETA, config, target, candidate, final_check)
         return "Beta verified. " + sha + " " + candidate["digest"]
     require(action == "poll", "Unexpected release mode.")

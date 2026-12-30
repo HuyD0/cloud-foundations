@@ -61,6 +61,8 @@ gateway = containers["gateway"]
 assert "@sha256:" in gateway["image"] and gateway["securityContext"]["readOnlyRootFilesystem"]
 assert gateway["securityContext"]["allowPrivilegeEscalation"] is False
 nginx = (root / "proxy/nginx.conf").read_text()
+assert "location / { include /etc/gateway/upstream.conf; }" in nginx
+nginx += (root / "proxy/upstream.conf").read_text()
 for rule in ("listen 8443 ssl", "ssl_protocols TLSv1.2 TLSv1.3", "access_log off",
              "if ($http_host != $site) { return 421; }", "proxy_pass http://127.0.0.1:4180",
              'proxy_set_header X-Forwarded-Email ""', 'proxy_set_header Authorization ""'):
@@ -84,3 +86,64 @@ if shutil.which("kubectl"):
             deployment, = (item for item in objects if item["kind"] == "Deployment")
             assert deployment["spec"]["template"]["spec"]["volumes"][0]["configMap"]["name"] == "beta-origin"
 print("ok   private beta namespace, pinned TLS, sign-in rules and connector isolation")
+
+# The shared homepage is a separate, opt-in rendering. No new identity, disk or tunnel.
+home = base / "home"
+settings = runpy.run_path(str(home / "settings.py"))["configuration"]
+config = settings(site, "example.invalid")
+assert config["immutable"] and config["metadata"] == {"name": "course-home", "namespace": beta}
+assert config["data"] == {"origin": "https://example.invalid", "home.conf": "set $home https://example.invalid;\n"}
+for host, parent in [(site, "evil.invalid"), ("x." + site, "example.invalid"), (site, "example.invalid:443"),
+                     (site, "*.invalid"), (site, "example.invalid; return 200"), ("site", ""), (site, None)]:
+    try:
+        settings(host, parent)
+    except ValueError:
+        continue
+    raise AssertionError("Unsafe homepage accepted")
+routes = (home / "proxy/home-routes.conf").read_text()
+assert "location = /.auth/login/aad" in routes and "location = /.auth/logout" in routes
+assert "return 302 /oauth2/start?rd=%2Fapp-home%2Freturn;" in routes
+assert 'return 302 "$home/#signed-out";' in routes and "location ^~ /.auth/ { return 404; }" in routes
+assert "error_page 401 = @signed_out" in routes and "Access-Control-Allow-Origin $home always" in routes
+assert "include /etc/gateway/upstream.conf;" in routes and "proxy_pass" not in routes
+assert not any("$arg" in line or "$request" in line or "$http" in line
+               for line in routes.splitlines() if "return 302" in line)
+for name in ("X-Forwarded-User", "X-Forwarded-Email", "X-MS-CLIENT-PRINCIPAL-ID",
+             "X-MS-CLIENT-PRINCIPAL", "X-MS-CLIENT-PRINCIPAL-NAME", "Authorization"):
+    assert f'proxy_set_header {name} "";' in nginx
+if shutil.which("kubectl"):
+    for role in ("workload", "proxy"):
+        def rendered(directory):
+            return list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(directory / role)], text=True)))
+        original, candidate = rendered(root), rendered(home)
+        assert "course-home" not in str(original) and "home-routes.conf" not in str(original)
+        assert all(obj["metadata"]["namespace"] == beta and obj["kind"] in ("Deployment", "ConfigMap", "Service")
+                   for obj in candidate)
+        def spec(objects):
+            return next(obj["spec"]["template"]["spec"] for obj in objects if obj["kind"] == "Deployment")
+        pods = {c["name"]: c for c in spec(candidate)["containers"]}
+        main = pods["login" if role == "proxy" else "course"]
+        env = {e["name"]: e for e in main["env"]}
+        for old in spec(original)["containers"]:
+            current = pods[old["name"]]
+            for field in ("image", "args", "securityContext", "envFrom", "command", "ports"):
+                assert current.get(field) == old.get(field)
+            assert all(item in current.get("env", []) for item in old.get("env", []))
+        if role == "workload":
+            assert env["DRILL_IDENTITY"]["value"] == "drill.server.identity:entra_proxy"
+            assert env["DRILL_HOME_ORIGIN"]["valueFrom"]["configMapKeyRef"] == {"name": "course-home", "key": "origin"}
+            assert env["DRILL_ACCESS"]["value"] == "approval" and env["DRILL_USER_HEADER"]["value"] == "x-forwarded-email"
+        else:
+            assert env["OAUTH2_PROXY_API_ROUTES"]["value"] == "^/api/app-home(/|$)"
+            mounts = {}
+            for m in pods["gateway"]["volumeMounts"]:
+                if m["name"] == "tmp":
+                    assert m["mountPath"] == "/tmp"
+                    continue
+                assert m["readOnly"] is True
+                mounts[m["name"]] = m["mountPath"]
+            assert mounts["home"] == "/etc/home" and mounts["home-routes"] == "/etc/home-routing"
+            cm = next(o for o in candidate if "home-routes.conf" in o.get("data", {}))
+            assert cm["data"]["home-routes.conf"] == routes
+            assert any(v.get("configMap", {}).get("name") == cm["metadata"]["name"] for v in spec(candidate)["volumes"])
+print("ok   optional shared homepage, restricted redirects and existing owner login")

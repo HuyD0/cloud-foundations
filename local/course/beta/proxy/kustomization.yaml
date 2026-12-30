@@ -4,7 +4,7 @@ namespace: local-course-beta
 resources: [../../proxy]
 configMapGenerator:
   - name: beta-gateway
-    files: [nginx.conf]
+    files: [nginx.conf, upstream.conf]
 generatorOptions:
   disableNameSuffixHash: true
   annotations:
