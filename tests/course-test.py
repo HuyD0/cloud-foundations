@@ -7,6 +7,9 @@ import json
 from copy import deepcopy
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import tempfile
 from unittest.mock import patch
 
 import yaml
@@ -94,6 +97,58 @@ for name, path in [("postgres", "postgres"), ("login", "proxy")]:
     policy = app["spec"]["syncPolicy"]
     assert policy["automated"] == {"selfHeal": True, "prune": False, "allowEmpty": False}
     assert policy["syncOptions"] == ["FailOnSharedResource=true"]
+
+
+# Alpha alone tolerates two missed checks. Never change the underlying sign-in or database checks.
+assert course["readinessProbe"]["failureThreshold"] == 1
+assert course["readinessProbe"]["periodSeconds"] == course["readinessProbe"]["timeoutSeconds"] == 5
+assert course["readinessProbe"]["successThreshold"] == 2
+application = objects("application.yaml")
+key = ("Application", "local-course")
+overlay = objects("alpha-readiness.yaml")[key]
+patches = overlay["spec"]["source"]["kustomize"]["patches"]
+override, = patches
+assert override["target"] == {"group": "apps", "version": "v1", "kind": "Deployment", "name": "course"}
+container_path = "/spec/template/spec/containers/0"
+threshold = container_path + "/readinessProbe/failureThreshold"
+assert yaml.safe_load(override["patch"]) == [
+    {"op": "test", "path": container_path + "/name", "value": "course"},
+    {"op": "test", "path": threshold, "value": 1},
+    {"op": "replace", "path": threshold, "value": 3},
+]
+assert "patches" not in application[key]["spec"]["source"]["kustomize"]
+
+if shutil.which("kubectl"):
+    # Use the setup script's actual renderer without running its cluster commands.
+    shell = (here / "control.sh").read_text()
+    renderer = shell[shell.index("render() {"):shell.index("k() {")]
+
+    def render(namespace, name):
+        data = subprocess.check_output(["bash", "-eu", "-c", renderer + '\nns="$1"; render "$2"',
+                                        "check", namespace, name], cwd=here.parents[1], text=True)
+        return {(v["kind"], v["metadata"]["name"]): v for v in yaml.safe_load_all(data)}
+
+    expected = deepcopy(application)
+    expected[key]["spec"]["source"]["kustomize"]["patches"] = patches
+    alpha = render("local-course", "application")
+    assert alpha == expected
+    assert render("local-course", "foundation") == base
+    beta = render("local-course-beta", "application")["Application", "local-course-beta"]
+    assert beta["spec"]["source"]["kustomize"] == application[key]["spec"]["source"]["kustomize"]
+
+    # Apply the exact Argo override to a copy, then compare every field including the Service.
+    with tempfile.TemporaryDirectory() as folder:
+        directory = shutil.copytree(here / "workload", Path(folder) / "workload")
+        target = directory / "kustomization.yaml"
+        config = yaml.safe_load(target.read_text())
+        config["patches"] = alpha[key]["spec"]["source"]["kustomize"]["patches"]
+        target.write_text(yaml.safe_dump(config))
+        data = subprocess.check_output(["kubectl", "kustomize", str(directory)], text=True)
+        expected = deepcopy(web)
+        pod = expected["Deployment", "course"]["spec"]["template"]["spec"]
+        pod["containers"][0]["readinessProbe"]["failureThreshold"] = 3
+        assert {(v["kind"], v["metadata"]["name"]): v for v in yaml.safe_load_all(data)} == expected
+    print("ok   only Alpha course readiness changes, including the rendered Argo application")
 
 # Exercise the adoption guard without talking to Kubernetes.
 storage = runpy.run_path(str(here / "storage.py"))

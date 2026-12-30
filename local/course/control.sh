@@ -16,7 +16,13 @@ if [[ $action == beta-* ]]; then
   action=${action#beta-}
   case "$action" in prepare|init|restore|up|check|backup) ;; *) exit 2 ;; esac
 fi
-render() { sed "s/local-course/$ns/g" "local/course/$1.yaml"; }
+render() {
+  if [[ $ns == local-course && $1 == application ]]; then
+    kubectl kustomize local/course
+  else
+    sed "s/local-course/$ns/g" "local/course/$1.yaml"
+  fi
+}
 k() { kubectl -n "$ns" "$@"; }
 argo() { kubectl -n argocd "$@"; }
 

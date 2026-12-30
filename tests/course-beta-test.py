@@ -130,6 +130,9 @@ if shutil.which("kubectl"):
                 assert current.get(field) == old.get(field)
             assert all(item in current.get("env", []) for item in old.get("env", []))
         if role == "workload":
+            for deployment in (spec(original), spec(candidate)):
+                course, = deployment["containers"]
+                assert course["name"] == "course" and course["readinessProbe"]["failureThreshold"] == 1
             assert env["DRILL_IDENTITY"]["value"] == "drill.server.identity:entra_proxy"
             assert env["DRILL_HOME_ORIGIN"]["valueFrom"]["configMapKeyRef"] == {"name": "course-home", "key": "origin"}
             assert env["DRILL_ACCESS"]["value"] == "approval" and env["DRILL_USER_HEADER"]["value"] == "x-forwarded-email"
