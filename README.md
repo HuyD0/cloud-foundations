@@ -19,8 +19,10 @@ before it recorded, so nothing needs editing after a rebuild.
 **Running locally on a Mac?** [Set up k3d and Argo CD](local/README.md) with Docker Desktop. The [optional course alpha](local/course/README.md) uses local PostgreSQL and a separate Microsoft login. Its setup is independent of the hosted stacks. See [web releases on the Mac](local/course/RELEASES.md) to let passing builds update Alpha and promote the same image after owner approval.
 
 For an installed AI gateway, use [Mac gateway delivery](local/gateway/DELIVERY.md).
-GitHub checks the code. The Mac asks before any paid test or live switch and restores the
-previous version if verification fails. The Azure workflow stays separate.
+GitHub checks the code. On the Mac, `make gateway-review` prepares it without switching traffic.
+Normal delivery asks before switching and makes no model requests. Paid tests are available
+on demand. If a check fails during the switch, the Mac tries to restore the previous version.
+The Azure workflow stays separate.
 
 After deploying a web app, you can [give it a custom address](app-domains/README.md). The optional `app-domains/` folder checks Cloudflare DNS and connects HTTPS in Azure. Run it by name from your Mac. It stays out of bulk commands and GitHub deployments.
 

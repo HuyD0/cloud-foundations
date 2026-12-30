@@ -31,8 +31,10 @@ help:
 	@echo "make gateway-stage / gateway-check   see local/gateway/README.md for the separate approval steps"
 	@echo "make gateway-tester-check            validate staged tester settings offline"
 	@echo "make gateway-tester-send             confirm one paid provider check on the installed release"
-	@echo "make gateway-watch                   wait on this Mac for a passing gateway change on main"
-	@echo "make gateway-deliver                 review current main, approve each test and conditional switch"
+	@echo "make gateway-review                  stage main and run free checks only, without switching"
+	@echo "make gateway-watch                   wait for passing main, then offer the normal no-model switch"
+	@echo "make gateway-deliver                 check main and ask before switching, no model calls"
+	@echo "make gateway-deliver-tested          choose paid model tests and approve each before switching"
 	@echo "make gateway-rescue                  restore the prior gateway after an interrupted delivery"
 	@echo "make check    [WHAT=folder]            offline checks; without WHAT, all of them"
 	@echo "make plan     [WHAT=folder]            what a deploy would change"
@@ -169,8 +171,9 @@ settings-save settings-restore:
 	@./stack.sh settings $(@:settings-%=%)
 
 # Independent steps. Installing the worker never creates a DNS record.
-.PHONY: gateway-deliver gateway-rescue gateway-watch
-gateway-deliver gateway-rescue gateway-watch:
+DELIVERY_ACTIONS := gateway-review gateway-deliver gateway-deliver-tested gateway-rescue gateway-watch
+.PHONY: $(DELIVERY_ACTIONS)
+$(DELIVERY_ACTIONS):
 	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/delivery.py $(@:gateway-%=%)
 
 GATEWAY_ACTIONS := stage prepare renew bind revert-cert database recover backup install rollback

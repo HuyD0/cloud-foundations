@@ -102,7 +102,9 @@ Leave the setting absent to keep the existing behavior. An empty map, duplicate 
 with any phone model name, unknown price, missing provider configuration or missing tester
 experiment blocks validation. Keep these names out of phone and credit routes.
 
-On the Mac, `make gateway-tester-send` uses the installed release. The command checks the model
+On the Mac, normal [delivery](../../../local/gateway/DELIVERY.md) sends no model requests.
+Use `make gateway-deliver-tested` to request specific checks before reconnecting, or
+`make gateway-tester-send` for one check of the installed release. The command checks the model
 against its preview using `X-Gateway-Test-Model`. This optional header can only reject a
 mismatch. The server always selects the model from its own settings.
 With approval for **one paid call**, the signed-in tester sends this JSON to the existing

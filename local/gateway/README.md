@@ -5,9 +5,10 @@ until their builds change. Installing the Mac worker alone leaves their addresse
 There is no default site, identity, credit balance, tunnel ID or cluster credential in this repository.
 Use this guide from a full, reviewed checkout. Keep the private folder outside Git and cloud sync.
 
-**Already running with its own tunnel?** Use [Mac gateway delivery](DELIVERY.md) for code
-updates. It checks the proposed version privately before reconnecting and can recover the
-last working version. The individual install and rollback commands below are for setup or
+**Already running with its own tunnel?** Start with `make gateway-review` from the passing
+main checkout. It prepares the files privately and leaves the worker running. Follow
+[Mac gateway delivery](DELIVERY.md) to switch with free checks or request specific paid
+tests before the switch. The individual install and rollback commands below are for setup or
 maintenance. They require an explicit reconnect and do not perform those delivery checks.
 
 ## What runs where
@@ -166,6 +167,10 @@ review after the overlap. The migration guard intentionally refuses deletion.
 another. No phone setting, DNS record, tunnel, provider grant or Azure deployment needs to
 change. A computer check still leaves App Attest to verify on a signed phone build.
 
+If tester choices are already installed, go straight to step 5 to test the **running**
+version once. For a **candidate** use [delivery with optional tests](DELIVERY.md#from-merge-to-live-traffic).
+Configuring a choice never schedules a call.
+
 1. From the repository root run `make check WHAT=services/ai-gateway` for a free rehearsal
    with simulated sign-in, providers and spending. Look for `check: all passed`.
 2. Start with a working installation with [computer sign-in](../../services/ai-gateway/docs/GATEWAY.md#calling-it-from-a-computer)
@@ -288,7 +293,7 @@ still apply. Both versions use the same allowed models and new-install limit.
    as `GATEWAY_ALPHA_APPS`. Each key must already exist in `GATEWAY_APPS`. A wrong
    team, duplicate, wildcard, unknown name or reused identity stops setup. Leave
    `apps.json`, the normal sign-in, storage rows and MLflow experiments alone.
-   Each provider test and the switch need their own approval.
+   The switch needs approval. Live provider tests are optional and each needs its own approval.
 4. Test the signed Alpha on a real phone after release. With permission for one paid
    request, check one answer and the matching local trace. MLflow keeps the existing
    app and experiment. The gateway adds `app_channel=alpha` from the verified identity
