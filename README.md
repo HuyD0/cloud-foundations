@@ -4,6 +4,8 @@ What my projects share on Azure, Databricks and Google Cloud, all in Terraform. 
 destroyed and rebuilt. Each folder has its own state, and each is built from what the ones
 before it recorded, so nothing needs editing after a rebuild.
 
+[Family Hub on the Mac](local/family-hub/README.md) has a separate named tunnel and login agents. It stays outside bulk deployments and teardown.
+
 | Order | Folder | What it makes | Deployed by |
 |---|---|---|---|
 | Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipelines' identities, this repo's GitHub protections | You, from your machine |
