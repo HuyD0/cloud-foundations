@@ -94,6 +94,11 @@ check-all: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
 
 .PHONY: check/scripts $(addprefix check/,$(TERRAFORM) $(SERVICES))
 
+check/ci-jobs: check-ci-dispatch
+.PHONY: check-ci-dispatch
+check-ci-dispatch:
+	python3 -IB ci-jobs/tests/dispatch_test.py
+
 check/scripts:
 	docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK) $$(git ls-files --cached --others --exclude-standard '*.sh')
 	tests/stack-test.sh
