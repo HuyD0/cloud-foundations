@@ -1,5 +1,6 @@
 """Offline release rehearsal. No launchd, GitHub, model, cluster or operator account."""
 
+import fcntl
 import json
 import os
 import sys
@@ -56,31 +57,33 @@ def test_no_stale_or_missing_jobs(monkeypatch, change):
 
 
 def test_every_gate_must_be_approved_individually(monkeypatch, capsys):
-    answers = [f"pay {key} {NEW[:12]}" for key in CHOICES] + [f"promote {NEW[:12]}"]
+    answers = ["all"] + [f"pay {key} {NEW[:12]}" for key in CHOICES] + [f"promote {NEW[:12]}"]
     settings = SimpleNamespace(tester=SimpleNamespace(test_models=CHOICES), max_output_tokens=64)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    for i in range(3):
-        for bad in ("", "yes", "all", answers[i].replace(NEW[:12], OLD[:12])):
+    for i in range(len(answers)):
+        for bad in ("", "yes", "unknown", answers[i].replace(NEW[:12], OLD[:12]) if i else "*"):
             responses = iter(answers[:i] + [bad])
             monkeypatch.setattr("builtins.input", lambda _: next(responses))
             with pytest.raises(delivery.Hold):
-                delivery.approve(NEW, settings, lambda *_: ({}, 200))
+                delivery.approve(NEW, settings, lambda *_: ({}, 200), tested=True)
     responses = iter(answers)
-    assert delivery.approve(NEW, settings, lambda *_: ({}, 200)) == CHECKS
+    assert delivery.approve(NEW, settings, lambda *_: ({}, 200), tested=True) == CHECKS
     assert "US$0.000200" in capsys.readouterr().out
+    responses = iter(["all"])
     with pytest.raises(delivery.Hold, match="price"):
-        delivery.approve(NEW, settings, lambda *_: ({}, 10_000))
+        delivery.approve(NEW, settings, lambda *_: ({}, 10_000), tested=True)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
     with pytest.raises(delivery.Hold):
         delivery.confirm("pay")
 
 
 @pytest.mark.parametrize("env", ["GITHUB_ACTIONS", "CI"])
-def test_no_delivery_on_a_runner(monkeypatch, env):
+@pytest.mark.parametrize("action", ["deliver", "review", "deliver-tested"])
+def test_no_delivery_on_a_runner(monkeypatch, env, action):
     monkeypatch.setenv(env, "true")
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     with pytest.raises(delivery.Hold, match="interactive"):
-        delivery.main("deliver")
+        delivery.main(action)
 
 
 @pytest.fixture
@@ -286,8 +289,8 @@ def test_live_test_uses_private_socket_and_returns_id(monkeypatch, tmp_path, cap
     assert "fake" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("change", ["main", "attempt", "settings", "expiry", None])
-def test_full_delivery_rechecks_after_consent(monkeypatch, installed, tmp_path, change):
+@pytest.fixture
+def prepared(monkeypatch, installed, tmp_path):
     _, events = installed
     release = tmp_path / "releases" / NEW
     proof = [NEW, 7, 1]
@@ -301,11 +304,112 @@ def test_full_delivery_rechecks_after_consent(monkeypatch, installed, tmp_path, 
     monkeypatch.setattr(control, "stage", lambda *a, publish: None if publish else release)
     monkeypatch.setattr(control, "run", lambda *args, **kw: None)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    settings = SimpleNamespace(tester=SimpleNamespace(test_models=CHOICES), max_output_tokens=64)
     monkeypatch.setitem(sys.modules, "runtime", SimpleNamespace(
-        ROOT=tmp_path, RELEASE=release, check_tester=lambda: object()))
-    monkeypatch.setattr(try_provider, "send", lambda *args, **kw: args[-1])
+        ROOT=tmp_path, RELEASE=release, check_tester=lambda: settings))
+    monkeypatch.setattr(try_provider, "preview", lambda *_: ({}, 200))
+    monkeypatch.setattr(try_provider, "send", lambda *args, **kw: events.append("sent-" + args[-1]) or args[-1])
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    return events, proof, now
 
-    def approve(*_):
+
+def test_review_leaves_current_and_staged_untouched(prepared, monkeypatch, tmp_path, capsys):
+    events, _, _ = prepared
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("unexpected prompt"))
+    delivery.main("review")
+    assert events == ["worker-a", "health"]
+    assert "Review complete" in capsys.readouterr().out
+    assert control.release().name == OLD and not (tmp_path / "staged").exists()
+    assert not (tmp_path / delivery.PENDING).exists()
+
+
+@pytest.mark.parametrize("answer", ["", "yes", "all", "promote " + OLD[:12], "promote " + NEW[:12]])
+def test_normal_delivery_never_requests_a_model(prepared, monkeypatch, capsys, answer):
+    events, _, _ = prepared
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda message: prompts.append(message) or answer)
+    monkeypatch.setattr(try_provider, "preview", lambda *_: pytest.fail("unexpected quote"))
+    monkeypatch.setattr(try_provider, "send", lambda *_a, **_k: pytest.fail("unexpected request"))
+    if answer == "promote " + NEW[:12]:
+        delivery.main("deliver")
+        assert control.release().name == NEW
+        assert events.count("health") == 2 and events.count("worker-b") == 2
+        assert "No model requests sent" in capsys.readouterr().out
+    else:
+        with pytest.raises(delivery.Hold, match="No approval"):
+            delivery.main("deliver")
+        assert events == ["worker-a", "health"] and control.release().name == OLD
+    assert len(prompts) == 1 and "promote " + NEW[:12] in prompts[0]
+    assert not any(step.startswith("trace-") for step in events)
+
+
+@pytest.mark.parametrize("choice", CHOICES)
+def test_only_the_requested_model_runs_once(prepared, monkeypatch, choice):
+    events, _, _ = prepared
+    inputs = iter([choice, f"pay {choice} {NEW[:12]}", f"promote {NEW[:12]}"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    delivery.main("deliver-tested")
+    assert [e for e in events if e.startswith(("sent-", "trace-"))] == ["sent-" + choice, "trace-" + choice]
+    assert control.release().name == NEW
+
+
+def test_normal_delivery_restores_old_worker_if_public_check_fails(prepared, monkeypatch, tmp_path):
+    events, _, _ = prepared
+    monkeypatch.setattr("builtins.input", lambda _: "promote " + NEW[:12])
+    responses = iter([True, False, True])
+    monkeypatch.setattr(delivery, "public", lambda: delivery.require(next(responses), "unavailable"))
+    with pytest.raises(delivery.Hold, match="restored and checked"):
+        delivery.main("deliver")
+    assert events.count("connect") == 2 and control.release().name == OLD
+    assert not any(step.startswith(("sent-", "trace-")) for step in events)
+    assert not (tmp_path / delivery.PENDING).exists()
+
+
+@pytest.mark.parametrize("action,checks", [("deliver", CHECKS), ("deliver-tested", [])])
+def test_wrong_mode_never_reaches_the_switch(prepared, monkeypatch, action, checks):
+    events, _, _ = prepared
+    monkeypatch.setattr(delivery, "timed_approval", lambda *_: checks)
+    with pytest.raises(delivery.Hold, match="selection"):
+        delivery.main(action)
+    assert events == ["worker-a", "health"] and control.release().name == OLD
+
+
+@pytest.mark.parametrize("before_timeout", [[], ["all"], ["all", "pay test-gemini " + NEW[:12]],
+                                             ["test-openai", "pay test-openai " + NEW[:12]]])
+def test_unanswered_prompts_expire_and_unlock(prepared, monkeypatch, tmp_path, before_timeout):
+    events, _, _ = prepared
+    inputs = iter(before_timeout)
+    timers = []
+    alarm = delivery.signal.SIGALRM
+    previous = delivery.signal.getsignal(alarm)
+    monkeypatch.setattr(delivery.signal, "setitimer", lambda _, seconds: timers.append(seconds))
+
+    def idle(_):
+        answer = next(inputs, None)
+        if answer is None:
+            delivery.signal.getsignal(alarm)(alarm, None)
+        return answer
+
+    monkeypatch.setattr("builtins.input", idle)
+    with pytest.raises(delivery.Hold, match="expired"):
+        delivery.main("deliver-tested" if before_timeout else "deliver")
+    assert timers == [delivery.LIMIT, 0] and delivery.signal.getsignal(alarm) == previous
+    assert events == ["worker-a", "health"] and control.release().name == OLD
+    assert control.release("previous").name == PREVIOUS and (tmp_path / "releases" / NEW).is_dir()
+    assert not (tmp_path / delivery.PENDING).exists()
+    with (tmp_path / "control.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("action", ["deliver", "deliver-tested"])
+@pytest.mark.parametrize("change", ["main", "attempt", "settings", "expiry", None])
+def test_full_delivery_rechecks_after_consent(monkeypatch, prepared, tmp_path, change, action):
+    events, proof, now = prepared
+
+    def approve(*_, tested):
+        assert tested == (action == "deliver-tested")
         if change == "attempt":
             proof[2] += 1
         elif change == "main":
@@ -314,15 +418,16 @@ def test_full_delivery_rechecks_after_consent(monkeypatch, installed, tmp_path, 
             (tmp_path / "credits.json").write_text("different")
         elif change == "expiry":
             now[0] += delivery.LIMIT
-        return CHECKS
+        return CHECKS if tested else []
 
     monkeypatch.setattr(delivery, "approve", approve)
     if change is None:
-        delivery.deliver()
-        assert control.release().name == NEW and "trace-test-openai" in events
+        delivery.deliver(action)
+        assert control.release().name == NEW
+        assert ("trace-test-openai" in events) == (action == "deliver-tested")
     else:
         with pytest.raises(delivery.Hold):
-            delivery.deliver()
+            delivery.deliver(action)
         assert "stop-connector" not in events and control.release().name == OLD
 
 

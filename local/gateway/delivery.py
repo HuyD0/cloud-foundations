@@ -212,20 +212,46 @@ def confirm(words):
             "No approval. Nothing switched.")
 
 
-def approve(sha, settings, preview):
+def approve(sha, settings, preview, *, tested):
+    if not tested:
+        print("No model calls. Live replies, spending and new traces will be untested.")
+        print("Interrupt this gateway and switch the existing tunnel only after free checks pass.")
+        confirm("promote " + sha[:12])
+        return []
+
+    choices = settings.tester.test_models
+    require(choices, "Configure at least one tester choice.")
+    print("Available provider checks:", ", ".join(sorted(choices)))
+    selected = input("Choose one test name or all. Return cancels the release. ")
+    require(selected == "all" or selected in choices, "No valid selection. Nothing switched.")
     checks = []
-    for name, model in sorted(settings.tester.test_models.items()):
+    for name, model in sorted(choices.items()):
+        if selected not in ("all", name):
+            continue
         _, maximum = preview(name, model, settings.max_output_tokens)
         require(0 < maximum < 10_000, "Review the test price before delivery.")
         print(f"One {model} request. Gateway reservation US$" + f"{maximum/1_000_000:.6f}."
               " Storage usage may also apply. No automatic retry.")
         confirm(f"pay {name} {sha[:12]}")
         checks.append((name, model, maximum))
-    require(checks, "Configure at least one tester choice.")
     print("Interrupt this gateway, run only those checks privately, then switch the existing"
           " tunnel if all pass. On failure restore the previous release.")
     confirm("promote " + sha[:12])
     return checks
+
+
+def timed_approval(sha, settings, preview, tested):
+    """Release the maintenance lock even if the operator walks away mid-prompt."""
+    def expired(*_):
+        raise Hold("Approval expired. Nothing switched.")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, LIMIT)
+        return approve(sha, settings, preview, tested=tested)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def query(sql):
@@ -324,7 +350,8 @@ def transition(record, checks, send, recheck):
         raise Hold(reason + " Previous release restored and checked. Review spending before retrying.") from None
 
 
-def deliver():
+def deliver(action):
+    require(action in ("review", "deliver", "deliver-tested"), "Unknown delivery operation.")
     proof = evidence()
     sha = proof[0]
     clean_source(sha)
@@ -353,9 +380,17 @@ def deliver():
             "Local reporting is unavailable.")
     record = dict(before=old.name, previous=optional_pointer("previous"),
                   staged=optional_pointer("staged"), after=sha, settings=settings_hash)
-    print("Checked main", sha, "and the current gateway. Approvals expire in 15 minutes.")
+    print("Checked main", sha, "and the current gateway.")
+    if action == "review":
+        require(fingerprint() == settings_hash and evidence() == proof,
+                "Settings or main checks changed. Review again.")
+        clean_source(sha)
+        print("Review complete. No model calls or switch. Run delivery for fresh checks and approval.")
+        return
+    print("Approvals expire in 15 minutes.")
     expires = time.monotonic() + LIMIT
-    checks = approve(sha, settings, try_provider.preview)
+    checks = timed_approval(sha, settings, try_provider.preview, action == "deliver-tested")
+    require(bool(checks) == (action == "deliver-tested"), "Unexpected model test selection.")
 
     def recheck():
         require(time.monotonic() < expires and fingerprint() == settings_hash
@@ -377,6 +412,8 @@ def deliver():
 
     transition(record, checks, send, recheck)
     print("Live and checked", sha)
+    if not checks:
+        print("No model requests sent. Live replies, spending and new traces were not tested.")
 
 
 def main(action):
@@ -397,9 +434,9 @@ def main(action):
             confirm("restore " + record["before"][:12])
             restore(record)
             print("Previous release restored and checked.")
-        elif action == "deliver":
+        elif action in ("review", "deliver", "deliver-tested"):
             require(not os.path.lexists(pending), "Resolve the pending delivery first.")
-            deliver()
+            deliver(action)
         else:
             raise Hold("Unknown delivery operation.")
 
