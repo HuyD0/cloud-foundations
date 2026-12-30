@@ -3,6 +3,9 @@
 Each change is one or two lines in one file. Make it in a pull request. Once merged, update your
 copy of `main` and run the command.
 
+For an optional [one-run Linux CI worker](../ci-jobs/README.md), start with the offline check.
+A separate named deployment and a separate approval for each run are required.
+
 For a web address, follow [Connect and maintain an app domain](../app-domains/README.md). Those commands run on the Mac and keep the private list of domains out of settings backups.
 
 Every deploy below of an Azure or Databricks folder can also be the `infrastructure` workflow: merge and approve, or

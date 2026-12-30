@@ -15,6 +15,7 @@ before it recorded, so nothing needs editing after a rebuild.
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | `infrastructure` workflow, or you. The first time after the console steps |
 | 7 | [`app-hosting/`](app-hosting/README.md) | Kept: the environment where web apps run behind Azure's built-in sign-in. The apps are not here | You, once |
 | 8 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
+| Optional | [Container CI](ci-jobs/README.md) | One isolated Linux test worker with a manual trigger | Trusted Mac, by name only |
 
 **Running locally on a Mac?** [Set up k3d and Argo CD](local/README.md) with Docker Desktop. The [optional course alpha](local/course/README.md) uses local PostgreSQL and a separate Microsoft login. Its setup is independent of the hosted stacks. See [web releases on the Mac](local/course/RELEASES.md) to let passing builds update Alpha and promote the same image after owner approval.
 

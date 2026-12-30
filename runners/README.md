@@ -13,6 +13,10 @@ No active job is interrupted. The separate native Mac runners can work at the sa
 The controller itself never deploys. A manual release workflow may publish packages,
 change cloud resources or incur costs. Review its target and cost before starting it.
 
+For the separately authorized [Azure Container Apps pilot](../ci-jobs/README.md),
+only a manual private main test uses the Azure label. The Mac VM and Docker
+controllers never pick it up. Normal routes below stay unchanged.
+
 ## Which job goes where?
 
 | Job | Machine |
