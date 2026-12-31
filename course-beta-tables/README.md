@@ -69,6 +69,14 @@ backup count first. Never run two deployments at once.
 
 ## Move a private copy
 
+Use the original Alpha commit and full image ID for every step. A phone or guide
+change can advance main without changing the website. Before a copy, switch or
+reopening, the tools check [both revisions and the website files](../local/course/RELEASES.md#when-main-has-moved).
+Alpha and Beta must still match the approved build and the original promotion
+records. During reopening, only the recorded switch to the new storage and
+sign-in profile can differ. A new website build or a changed receipt stops the
+operation. Keep the private copy closed and review recovery before retrying.
+
 1. Follow the [release gate](../local/course/RELEASES.md#promote-the-exact-alpha).
    Test Alpha, obtain approval of the matching commit and image ID and promote
    that exact image to the original Beta. Confirm both have the shared files.

@@ -128,10 +128,12 @@ of an already matching Beta makes no change.
 
 ### When main has moved
 
-This exception applies only to an owner-approved private web Beta image update.
-It leaves automatic Alpha builds, the separate Beta storage switch and phone
-releases under their existing rules. Review and reinstall the controller before
-using it. Merging this code alone leaves the installed Mac job unchanged.
+This rule covers owner-approved private web Beta promotions. The separate
+[Beta storage procedure](../../course-beta-tables/README.md#move-a-private-copy)
+checks the same evidence before copying, switching and opening access. Each
+operation still needs its own approval. Automatic Alpha builds and phone releases
+keep their existing rules. Review and reinstall the controller before using it.
+Merging this code alone leaves the installed Mac job unchanged.
 
 1. The original main push must still pass every required check, including its
    image job. The job number, attempt, image ID, commit and running Alpha must
