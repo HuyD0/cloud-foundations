@@ -16,6 +16,13 @@ Existing cloud resources named dev can serve beta. Never assume that name means 
 The phone's alpha label still builds a phone app. It does not deploy this website.
 Switching on this setup does not move the live domain or transfer any users' progress.
 
+## Separate Table Storage rehearsal
+
+The [Alpha storage guide](../../course-tables/README.md) covers the independent
+Azure tables and fictional progress test. It leaves the Mac PostgreSQL databases
+and the existing public site in place. Keep using the current backup and health
+checks until the application switch is separately approved and verified.
+
 ## The parts and the reason for each
 
 1. The private repo owns the Dockerfile, course, server and storage contract. The build uses

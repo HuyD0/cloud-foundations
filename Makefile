@@ -49,6 +49,7 @@ help:
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
+	@echo "make course-tables-rehearse          test private Alpha code in Azurite (see course-tables/README.md)"
 	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
 	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
 	@echo "make family-hub-prices                install the approved local flyer check (prices-stop to remove)"
@@ -70,6 +71,15 @@ help:
 	@echo
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
+
+COURSE_TABLE_COMMANDS := course-tables-keys course-tables-plan course-tables-apply course-tables-configure
+.PHONY: $(COURSE_TABLE_COMMANDS) course-tables-rehearse course-tables-probe
+$(COURSE_TABLE_COMMANDS):
+	@python3 -IB local/course/tables/setup.py $(@:course-tables-%=%)
+course-tables-rehearse:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/course-tables-rehearsal.py "$$COURSE_REPO" "$$COURSE_REVISION"
+course-tables-probe:
+	@$(UV) run --offline --script local/course/tables/records.py probe --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION"
 
 TABLE_COMMANDS := family-tables-keys family-tables-plan family-tables-apply family-tables-configure
 .PHONY: $(TABLE_COMMANDS)
@@ -121,6 +131,7 @@ check/scripts:
 	$(UV) run -q --script tests/course-tunnel-test.py
 	$(UV) run -q --script tests/course-beta-test.py
 	python3 -IB tests/course-release-test.py
+	python3 -IB tests/course-tables-test.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(MAKE) --no-print-directory gateway-billing-test
