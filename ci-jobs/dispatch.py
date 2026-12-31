@@ -103,6 +103,77 @@ def reserve(folder, label, available, now):
         os.fsync(f.fileno())
 
 
+def cancel_failed_run(repo, run_id, sha, label, runner_id):
+    """Only a terminal Azure failure can strand this exact manual attempt."""
+    path = f"repos/{repo}/actions/runs/{run_id}"
+    info = api(path)
+    if info["status"] == "completed":
+        return
+    attempt = info["run_attempt"]
+    require(trusted["eligible"](info, repo, "test.yml") and info["event"] == "workflow_dispatch"
+            and info["head_branch"] == "main" and info["head_sha"] == sha
+            and label == f"ci-aca-{run_id}-{attempt}", "Manual attempt changed. Check GitHub.")
+    page = api(f"{path}/attempts/{attempt}/jobs?per_page=100")
+    active = [job for job in page["jobs"] if job["status"] != "completed"]
+    require(len(page["jobs"]) == page["total_count"] and len(active) == 1
+            and active[0]["name"] == "test" and set(active[0]["labels"]) == {"self-hosted", label}
+            and (active[0].get("runner_id") == runner_id or
+                 (active[0]["status"] == "queued" and not active[0].get("runner_id"))),
+            "Could not isolate the failed test. Check GitHub.")
+    try:
+        api(path + "/cancel", "POST")
+    except RuntimeError:
+        # Completion can race the request. Never cancel a replacement attempt.
+        if api(path)["status"] != "completed":
+            raise
+
+
+def remove_runner(repo, runner_id, label):
+    """GitHub can still report a disconnected runner busy for several minutes."""
+    base = f"repos/{repo}/actions/runners"
+    for poll in range(28):
+        if poll:
+            time.sleep(15)
+        page = api(base + "?per_page=100")
+        require(len(page["runners"]) == page["total_count"], "Incomplete runner list.")
+        registered = [r for r in page["runners"] if r["id"] == runner_id]
+        if not registered:
+            return
+        runner, = registered
+        require(runner["name"] == label, "Runner ownership changed.")
+        if runner["status"] != "offline" or runner["busy"] is not False:
+            continue
+        try:
+            api(f"{base}/{runner_id}", "DELETE")
+        except RuntimeError as error:
+            if "HTTP 422" not in str(error):
+                raise
+            # Verify ownership and idleness again before retrying a busy response.
+    raise RuntimeError("Check the one-use registration in GitHub. Never delete a busy runner.")
+
+
+def cleanup(repo, run_id, sha, label, runner_id, state):
+    # Attempt each independent cleanup even if a service is temporarily unavailable.
+    pending = []
+    try:
+        az("secret", "set", "--secrets", "@-", secret="jit=disabled")
+        require(az("secret", "show", "--secret-name", "jit").get("value") == "disabled",
+                "Unverified credential reset.")
+    except Exception:
+        pending.append("credential reset")
+    if state in {"Failed", "Stopped"}:
+        try:
+            cancel_failed_run(repo, run_id, sha, label, runner_id)
+        except Exception:
+            pending.append("manual cancellation")
+    try:
+        remove_runner(repo, runner_id, label)
+    except Exception:
+        pending.append("runner removal")
+    if pending:
+        raise RuntimeError("Check " + ", ".join(pending) + " before another launch.")
+
+
 def launch(repo, run_id, sha, available):
     label = queued(repo, run_id, sha)
     validate(az("show"), az("execution", "list"))
@@ -110,7 +181,8 @@ def launch(repo, run_id, sha, available):
     base = f"repos/{repo}/actions/runners"
     jit = api(base + "/generate-jitconfig", "POST", {
         "name": label, "runner_group_id": 1, "labels": ["self-hosted", label], "work_folder": "_work"})
-    runner = base + "/" + str(int(jit["runner"]["id"]))
+    runner_id = int(jit["runner"]["id"])
+    state = None
     try:
         az("secret", "set", "--secrets", "@-", secret="jit=" + jit["encoded_jit_config"])
         require(queued(repo, run_id, sha) == label, "The approved attempt changed before startup.")
@@ -122,14 +194,18 @@ def launch(repo, run_id, sha, available):
             time.sleep(15)
             state = az("execution", "show", "--job-execution-name", execution["name"])["properties"]["status"]
             if state in {"Succeeded", "Failed", "Stopped"}:
-                require(state == "Succeeded", "The container did not finish successfully. Check GitHub.")
+                require(state == "Succeeded", f"Azure execution {state}. Check the manual test in GitHub.")
                 return
         raise RuntimeError("Execution status uncertain. Check Azure and GitHub before any retry.")
     finally:
+        failed = sys.exc_info()[0] is not None
         try:
-            az("secret", "set", "--secrets", "@-", secret="jit=disabled")
-        finally:
-            api(runner, "DELETE")
+            cleanup(repo, run_id, sha, label, runner_id, state)
+        except RuntimeError as error:
+            if not failed:
+                raise
+            # Retain the original error as the cause of this failed comparison.
+            print(f"Cleanup incomplete. {error}", file=sys.stderr)
 
 
 def main():

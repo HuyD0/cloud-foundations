@@ -76,7 +76,8 @@ An owner can request a [single full check](../ci-jobs/README.md) on private main
 The trusted Mac verifies GitHub and hands a one-use registration to a manual
 Container Apps job. Its isolated environment has no application identity, database
 or inbound route. GitHub receives the test result. The job exits and the Mac
-clears the registration. No CI process can promote an app through this path.
+verifies the credential reset and registration removal. If Azure stops early,
+the Mac checks ownership before cancelling a stranded manual test. No CI process can promote an app through this path.
 
 ## From a change to the cloud
 
