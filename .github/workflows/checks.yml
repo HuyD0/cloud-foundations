@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A merge to main checks every folder, in case picking them ever misses one.
+  # Main also needs the gateway service result for the Mac delivery gate.
   changes:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
@@ -26,12 +26,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2 # a pull request is checked out merged; the commit before it is main
+          # A push may contain several commits. A PR needs only its merge parents.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
       - id: pick
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
-          folders="$(tools/changed-folders.sh "$BASE")"
+          test -n "$BASE"
+          folders="$(tools/changed-folders.sh "$BASE" "$GITHUB_EVENT_NAME")"
           echo "folders=$folders" | tee -a "$GITHUB_OUTPUT"
 
   check:

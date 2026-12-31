@@ -86,14 +86,17 @@ Pick from the names in [`prices.py`](../services/ai-gateway/service/prices.py):
    Google model, wait a few minutes: a new permission needs them to be passed on.
 4. To go back, undo the line and run the same command.
 
-## Which checks run on a pull request
+## Which checks run on a pull request and on main
 
 The scripts job runs on every change. It covers the local course, the Alpha
 controller and the runner scripts. A local gateway change also needs the
 gateway service tests, which import its code. A mixed change combines all
-affected folders. The selector checks both sides of a move. An empty diff,
-an unrecognized shared input or a push to main selects every folder. A Git
-error fails the selector. Add a case to `tests/make-test.sh` when changing
+affected folders. The selector checks both sides of a move. Shared infrastructure
+inputs such as settings, backend configuration or Terraform outside a known
+stack select every folder. On main, compare all commits in the push and expand
+any stack change to every folder. Other pushes still check the gateway service
+for the Mac delivery gate. Documentation and CI edits alone do not trigger
+Terraform. A missing revision or failed comparison stops CI. Add a case to `tests/make-test.sh` when changing
 these rules. Keep the required final check and the scripts job in place.
 
 ## Adding a service
