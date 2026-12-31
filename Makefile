@@ -72,6 +72,10 @@ help:
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
 
+.PHONY: course-tables-inspect course-tables-move course-tables-open course-tables-undo
+course-tables-inspect course-tables-move course-tables-open course-tables-undo:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/cutover.py $(@:course-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--owner-approved)
+
 COURSE_TABLE_COMMANDS := course-tables-keys course-tables-plan course-tables-apply course-tables-configure
 .PHONY: $(COURSE_TABLE_COMMANDS) course-tables-rehearse course-tables-probe
 $(COURSE_TABLE_COMMANDS):
@@ -132,6 +136,7 @@ check/scripts:
 	$(UV) run -q --script tests/course-beta-test.py
 	python3 -IB tests/course-release-test.py
 	python3 -IB tests/course-tables-test.py
+	$(UV) run -q --script tests/course-tables-switch.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(MAKE) --no-print-directory gateway-billing-test

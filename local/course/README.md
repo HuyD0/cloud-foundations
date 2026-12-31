@@ -16,12 +16,17 @@ Existing cloud resources named dev can serve beta. Never assume that name means 
 The phone's alpha label still builds a phone app. It does not deploy this website.
 Switching on this setup does not move the live domain or transfer any users' progress.
 
-## Separate Table Storage rehearsal
+## Optional Alpha storage switch
 
 The [Alpha storage guide](../../course-tables/README.md) covers the independent
-Azure tables and fictional progress test. It leaves the Mac PostgreSQL databases
-and the existing public site in place. Keep using the current backup and health
-checks until the application switch is separately approved and verified.
+Azure tables, rehearsal and separately approved move. The default installation
+below uses PostgreSQL. Check the Alpha source path in Argo CD to identify the
+active store. With `local/course/tables/workload`, the web app runs on the Mac
+but saves in Azure. Internet access is then required for lessons. The local
+database stays available for recovery. The login, public site and Beta are unchanged.
+Use `make course-check` and `make course-backup` from the matching reviewed version.
+The optional profile tests storage directly and keeps the three-failure threshold.
+Do not use the initial PostgreSQL provisioning instructions for a switched site.
 
 ## The parts and the reason for each
 
