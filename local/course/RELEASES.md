@@ -10,7 +10,8 @@ access, uploads to TestFlight or sends an image to a registry.
 For example, a new lesson merges on Monday. The Mac checks the successful test and
 image jobs, loads that tested image and changes only Alpha's Argo CD image selection.
 After the owner tries the lesson, Beta can use the same bytes with its own database
-and login. A newer main commit invalidates that decision.
+and login. If a phone change lands on Tuesday, the Mac can still use Monday's Alpha
+after it [verifies that the website stayed the same](#when-main-has-moved).
 
 The [Alpha readiness setting](README.md#if-alpha-briefly-goes-offline-during-a-build)
 belongs to the web application in Argo CD. An image update preserves it. A Beta
@@ -44,7 +45,9 @@ python3 -IB "$WEB/release.py" plan
 GitHub and the live cluster without deploying. A new install can have an existing
 healthy Alpha with no recorded handoff. It cannot approve Beta. A missing job,
 changing main or missing receipt holds the rollout. Check the main push in GitHub
-Actions. Never substitute a PR check, manual workflow or older green revision.
+Actions. Never substitute a PR check, manual workflow or older green result for a
+required check. Plan describes Alpha builds. A report of no web changes does
+not establish Beta eligibility.
 
 ## Install once
 
@@ -84,13 +87,15 @@ to resume. Pausing leaves the installed release safeguards and data in place.
    credentials belong in Actions.
 2. The [controller](release.py) compares web build inputs with the running version.
    Unrelated changes alone do not restart the site. If work accumulated across
-   merges, the exact current revision still needs the image job. A large or diverged
-   comparison needs a manual review. The controller takes the shared heavy slot
-   only for a verified candidate. Alpha joins the shared queue for up to 30 minutes.
+   merges, a new Alpha still needs the image job for the exact current revision.
+   A large or diverged comparison needs a manual review. The controller takes the
+   shared heavy slot only for a verified candidate. Alpha and approved private
+   Beta promotions join the shared queue for up to 30 minutes.
    Later jobs using this queue wait behind it. One controller holds its place across
-   timer ticks. A timeout or low resources defer the build to a later poll. After admission
-   it checks main, the successful CI attempt and the live selection again before import.
-   Interactive Beta and recovery still require an immediately available slot.
+   timer ticks. A timeout or low resources defer Alpha to a later poll. Beta stops
+   and needs a manual retry. Recovery still requires an immediately available slot.
+   After admission the controller checks main, the successful CI attempt and the
+   live selection again before import or promotion.
 3. It verifies the local copy against the job receipt and imports it into k3d without
    rebuilding. A conflicting tag is a stop. Standard setup commands cannot replace
    a managed image. Keep older manual scripts and raw cluster edits out of the workflow.
@@ -117,8 +122,37 @@ python3 -IB "$WEB/release.py" promote FULL_COMMIT sha256:FULL_IMAGE_ID --owner-a
 
 The flag records the operator's assertion of consent. It cannot authenticate the
 owner. The controller compares the running Alpha, its successful rollout record,
-current main and the current CI attempt again. Promotion never imports or rebuilds
-an image. Repeat promotion of an already matching Beta makes no change.
+current main and the current CI attempt again. Use the original Alpha commit even
+if main has advanced. Promotion never imports or rebuilds an image. Repeat promotion
+of an already matching Beta makes no change.
+
+### When main has moved
+
+This exception applies only to an owner-approved private web Beta image update.
+It leaves automatic Alpha builds, the separate Beta storage switch and phone
+releases under their existing rules. Review and reinstall the controller before
+using it. Merging this code alone leaves the installed Mac job unchanged.
+
+1. The original main push must still pass every required check, including its
+   image job. The job number, attempt, image ID, commit and running Alpha must
+   match the saved release record. A replacement image needs a new owner test.
+2. Current main must descend from the tested commit. The Mac checks the entire
+   difference, including both sides of renames. It permits only phone files under
+   `ios/`, `releases/drill.json`, Markdown under `docs/`, the root `README.md`,
+   `AGENTS.md` and `CLAUDE.md`, Python tests under `tests/`, and the two check
+   scripts `scripts/pr_checks.py` and `scripts/test_ci.py`. Unknown paths, empty
+   comparisons or 300 or more changed files stop the promotion.
+3. The Mac also compares Git's content identifiers for the source, deployment
+   files, course packs, bundled skill, workflows and locked dependencies.
+   These cover nested files, so an incomplete path report cannot hide a changed
+   website in those folders. Review this list whenever the image build changes.
+4. Current main must pass its own required self-hosted push checks. A newer
+   web image job requires a fresh Alpha. Missing or pending evidence means wait.
+5. After queueing and again after the backup, the Mac rechecks the pinned
+   revisions, job attempts, running images and Alpha record. If main moves
+   during this operation, let its checks finish and retry with the original
+   approval only if the same Alpha is still running. A website change needs
+   a new build, owner test and approval. Never edit the saved record.
 
 ## Shared website releases
 
@@ -196,7 +230,7 @@ Recheck sign-in, saved work and the backup before allowing another update.
 
 ## Recover safely
 
-- While Alpha waits for the shared Mac slot, use **status** to see the last update.
+- While Alpha or Beta waits for the shared Mac slot, use **status** to see the last update.
   A busy controller already holds its own lock. Let it finish before using **plan** or
   reinstalling. If the wait ends without a rollout, check memory, disk and other jobs.
 - If the image is missing, inspect the matching job and Docker context. A new

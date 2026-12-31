@@ -21,7 +21,7 @@ def module(name):
 
 web = module("release")
 setup = module("install_release")
-SHA, OLD = "a" * 40, "b" * 40
+SHA, OLD, NEW = "a" * 40, "b" * 40, "c" * 40
 DIGEST, LAST = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 CONFIG = {"repo": "sample/course", "foundation": "https://example.invalid/source"}
 JOB = dict(commit=SHA, run=42, job=91, attempt=2)
@@ -81,6 +81,70 @@ class Release(unittest.TestCase):
         job["labels"] = ["self-hosted"]
         with self.assertRaisesRegex(web.Hold, "test missing"):
             web.evidence("sample/course", SHA, verify)
+
+    def comparison(self, *paths):
+        diff = dict(status="ahead", ahead_by=2, behind_by=0, base_commit={"sha": SHA},
+                    merge_base_commit={"sha": SHA}, files=[dict(filename=p, status="modified") for p in paths])
+        def tree():
+            return dict(truncated=False, tree=[
+                dict(path=name, type="tree", mode="040000", sha=OLD)
+                for name in ("src", "deploy", ".github", ".claude", "content-packs", "uv.lock", "pyproject.toml")])
+        values = {f"compare/{SHA}...{NEW}?per_page=1": diff,
+                  "git/trees/" + SHA: tree(), "git/trees/" + NEW: tree()}
+        self.fake("gh", side_effect=lambda repo, path: values[path])
+        return diff, values["git/trees/" + NEW]
+
+    def test_website_change_hidden_among_unrelated_files_stops_promotion(self):
+        diff, tree = self.comparison("ios/Screen.swift", "releases/drill.json", "docs/Guide.md")
+        web.same_website(CONFIG["repo"], SHA, NEW)
+        for name in ("src/drill/lesson.py", "deploy/app/check.sh", ".github/workflows/test.yml",
+                     "scripts/premerge.py", "scripts/mac_job.py", "uv.lock", "content-packs/topic",
+                     ".claude/skills/vet-ai-use-case/rule", "pyproject.toml", "new-tool"):
+            with self.subTest(name=name), self.assertRaisesRegex(web.Hold, "reviewed paths"):
+                diff["files"][-1]["filename"] = name
+                web.same_website(CONFIG["repo"], SHA, NEW)
+        diff["files"][-1] = dict(status="renamed", filename="docs/old.md", previous_filename="src/old.md")
+        with self.assertRaises(web.Hold):
+            web.same_website(CONFIG["repo"], SHA, NEW)
+        diff["files"].pop()
+        tree["tree"][0]["sha"] = NEW
+        with self.assertRaisesRegex(web.Hold, "sources differ"):
+            web.same_website(CONFIG["repo"], SHA, NEW)
+        tree["truncated"] = True
+        with self.assertRaisesRegex(web.Hold, "Incomplete"):
+            web.same_website(CONFIG["repo"], SHA, NEW)
+
+    def test_uncertain_comparisons_never_qualify(self):
+        diff, _ = self.comparison("README.md")
+        original = diff.copy()
+        for change in (dict(status="diverged"), dict(behind_by=1), dict(merge_base_commit={"sha": OLD}),
+                       dict(files=[]), dict(files=original["files"] * 300),
+                       dict(files=[dict(filename="docs/new.md", status="renamed")])):
+            diff.update(original)
+            diff.update(change)
+            with self.assertRaises(web.Hold):
+                web.same_website(CONFIG["repo"], SHA, NEW)
+
+    def test_newer_push_needs_its_own_successful_checks_without_inventing_an_image_job(self):
+        run = dict(head_sha=NEW, event="push", head_branch="main", path=".github/workflows/test.yml",
+                   id=17, run_attempt=2, status="completed", conclusion="success", actor=dict(id=2),
+                   triggering_actor=dict(id=2), repository=dict(private=True, full_name=CONFIG["repo"], owner=dict(id=2)))
+        runs = [run]
+        self.fake("gh", return_value=dict(workflow_runs=runs))
+        self.fake("files", return_value={"ios/Screen.swift"})
+        def verify(api, sha, number, base, changed):
+            self.assertEqual((sha, number, base, changed), (NEW, None, NEW, {"ios/Screen.swift"}))
+            api("runs")
+        self.assertEqual(web.main_checks(CONFIG["repo"], NEW, verify), (17, 2))
+        for change in (dict(id=18, conclusion=None, status="queued"), dict(id=18, conclusion="failure"),
+                       dict(id=18, triggering_actor=dict(id=3)), dict(path=".github/workflows/app-image.yml")):
+            runs[:] = [run, dict(run, **change)]
+            with self.assertRaises(web.Hold):
+                web.main_checks(CONFIG["repo"], NEW, verify)
+        for change in (dict(head_sha=OLD), dict(event="pull_request"), dict(head_branch="feature")):
+            runs[:] = [dict(run, **change)]
+            with self.assertRaisesRegex(web.Hold, "Missing"):
+                web.main_checks(CONFIG["repo"], NEW, verify)
 
     def test_only_one_full_matching_receipt(self):
         proof = f"2026-01-01T01:01:01Z Verified web image {SHA} {DIGEST}\n"
@@ -222,7 +286,8 @@ class Release(unittest.TestCase):
     def test_shared_promotion_rechecks_candidate_before_patch(self):
         transition = self.ready()
         web.save(web.ALPHA + ".json", dict(candidate=CANDIDATE, after=AFTER))
-        web.live.side_effect = [AFTER, dict(BEFORE, shared_home=True), web.Hold("missing bundle")]
+        target = dict(BEFORE, shared_home=True)
+        web.live.side_effect = [AFTER, target, AFTER, target, web.Hold("missing bundle")]
         transition.side_effect = lambda ns, config, target, candidate, check: check()
         with self.assertRaisesRegex(web.Hold, "missing bundle"):
             web.process(CONFIG, "promote", (SHA, DIGEST))
@@ -293,35 +358,41 @@ class Release(unittest.TestCase):
             web.process(CONFIG, "poll")
         self.assertEqual(web.read("pending.json")["environment"], web.BETA)
 
-    def ready(self):
+    def ready(self, *, real_recheck=False):
         self.fake("check_node")
         self.fake("head", return_value=SHA)
         self.fake("changed", return_value=True)
-        self.fake("live", side_effect=lambda ns, config: AFTER if ns == web.ALPHA else BEFORE)
+        self.fake("live", side_effect=lambda ns, config, **kwargs: AFTER if ns == web.ALPHA else BEFORE)
         self.fake("evidence", return_value=JOB)
         self.fake("image_proof", return_value=CANDIDATE)
         self.fake("slot", side_effect=contextlib.nullcontext)
-        self.fake("alpha_slot", side_effect=contextlib.nullcontext)
+        self.fake("queued_slot", side_effect=contextlib.nullcontext)
         self.fake("health")
-        self.fake("check_source")
+        if not real_recheck:
+            self.fake("check_source")
         (self.base / "premerge.py").write_text("verify = None")
         return self.fake("transition")
 
-    def test_alpha_waits_once_and_releases_its_slot_on_error(self):
+    def test_alpha_and_beta_wait_once_and_release_their_slot_on_error(self):
+        for label in ("Alpha", "Beta"):
+            with self.subTest(label=label):
+                self.check_slot(label)
+
+    def check_slot(self, label):
         stats = Mock()
         guard = dict(directory=lambda: self.base, RunStats=Mock(return_value=stats), WAIT=1800)
         self.fake("message")
         with patch.object(web.runpy, "run_path", return_value=guard), patch.object(web.os, "close") as close:
             stats.acquire.return_value = 17
             with self.assertRaisesRegex(web.Hold, "changed"):
-                with web.alpha_slot():
+                with web.queued_slot(label):
                     raise web.Hold("changed")
             stats.acquire.assert_called_once_with(self.base, seconds=1800, nested=False)
             close.assert_called_once_with(17)
             stats.finish.assert_called_once_with("controller_error")
             stats.acquire.side_effect = SystemExit("pressure")
             with self.assertRaisesRegex(web.Hold, "resources"):
-                with web.alpha_slot():
+                with web.queued_slot(label):
                     self.fail("started without a slot")
             close.assert_called_once_with(17)
 
@@ -333,7 +404,7 @@ class Release(unittest.TestCase):
         web.check_source.side_effect = web.Hold("new push")
         with self.assertRaisesRegex(web.Hold, "new push"):
             web.process(CONFIG, "poll")
-        web.alpha_slot.assert_called_once_with()
+        web.queued_slot.assert_called_once_with("Alpha")
         web.slot.assert_not_called()
         web.check_source.side_effect = None
         web.live.side_effect = [BEFORE, AFTER]
@@ -366,11 +437,106 @@ class Release(unittest.TestCase):
         apply.assert_not_called()
         web.process(CONFIG, "promote", (SHA, DIGEST))
         self.assertEqual(apply.call_args.args[:4], (web.BETA, CONFIG, BEFORE, CANDIDATE))
-        web.alpha_slot.assert_not_called()
+        web.queued_slot.assert_called_once_with("Beta")
+        web.slot.assert_not_called()
         stage.assert_not_called()
         web.image_proof.return_value = dict(CANDIDATE, attempt=3)
         with self.assertRaises(web.Hold):
             web.process(CONFIG, "promote", (SHA, DIGEST))
+
+    def promotion(self):
+        transition = web.transition
+        self.ready(real_recheck=True).side_effect = transition
+        web.head.return_value = NEW
+        web.save(web.ALPHA + ".json", dict(candidate=CANDIDATE, after=AFTER))
+        self.comparison("AGENTS.md", "docs/Guide.md", "scripts/pr_checks.py",
+                        "scripts/test_ci.py", "tests/test_checks.py")
+        self.fake("main_checks", return_value=(77, 1))
+        self.fake("backup", return_value="dump")
+        self.fake("wait_for")
+        self.fake("stage")
+        return self.fake("replace")
+
+    def test_non_web_merge_promotes_only_the_original_image_and_records_its_proof(self):
+        update = self.promotion()
+        result = web.process(CONFIG, "promote", (SHA, DIGEST))
+        self.assertEqual(result, f"Beta verified. {SHA} {DIGEST}")
+        web.queued_slot.assert_called_once_with("Beta")
+        web.slot.assert_not_called()
+        web.stage.assert_not_called()
+        web.backup.assert_called_once_with(web.BETA)
+        update.assert_called_once_with(web.BETA, CONFIG, BEFORE, AFTER)
+        self.assertEqual(web.read(web.BETA + ".json")["candidate"], CANDIDATE)
+        self.assertEqual([call.args[1] for call in web.evidence.call_args_list], [SHA] * 3)
+        self.assertEqual([call.args[1] for call in web.main_checks.call_args_list], [NEW] * 3)
+
+    def test_newer_revision_cannot_supply_approval_or_skip_failing_checks(self):
+        update = self.promotion()
+        with self.assertRaisesRegex(web.Hold, "Approval"):
+            web.process(CONFIG, "promote", (NEW, DIGEST))
+        web.main_checks.side_effect = web.Hold("test failed")
+        with self.assertRaisesRegex(web.Hold, "test failed"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.queued_slot.assert_not_called()
+        web.backup.assert_not_called()
+        update.assert_not_called()
+
+    def test_changes_during_beta_wait_stop_before_health_or_backup(self):
+        update = self.promotion()
+        web.queued_slot.side_effect = web.Hold("queue timed out")
+        with self.assertRaisesRegex(web.Hold, "timed out"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.queued_slot.side_effect = contextlib.nullcontext
+        web.main_checks.side_effect = [(77, 1), (77, 2)]
+        with self.assertRaisesRegex(web.Hold, "rerun"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.main_checks.side_effect = None
+        web.evidence.side_effect = [JOB, dict(JOB, attempt=3)]
+        with self.assertRaisesRegex(web.Hold, "rerun"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.evidence.side_effect = None
+        for states, reason in (([AFTER, BEFORE, BEFORE], "Alpha changed"),
+                               ([AFTER, BEFORE, AFTER, AFTER], "Beta moved")):
+            web.live.side_effect = states
+            with self.assertRaisesRegex(web.Hold, reason):
+                web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.health.assert_not_called()
+        web.backup.assert_not_called()
+        update.assert_not_called()
+        self.assertFalse(web.read("pending.json"))
+
+    def test_moving_main_or_changed_receipt_after_backup_blocks_beta_patch(self):
+        update = self.promotion()
+        web.head.side_effect = [NEW, NEW, NEW, NEW, OLD]
+        with self.assertRaisesRegex(web.Hold, "advanced"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        web.backup.assert_called_once_with(web.BETA)
+        web.head.side_effect = None
+        web.backup.side_effect = lambda ns: web.save(web.ALPHA + ".json", {})
+        with self.assertRaisesRegex(web.Hold, "records changed"):
+            web.process(CONFIG, "promote", (SHA, DIGEST))
+        update.assert_not_called()
+        self.assertFalse(web.read("pending.json"))
+
+    def test_unrelated_push_never_triggers_automatic_beta(self):
+        update = self.promotion()
+        web.changed.return_value = False
+        for mode in ("poll", "plan"):
+            self.assertIn("No web build inputs changed", web.process(CONFIG, mode))
+        web.queued_slot.assert_not_called()
+        update.assert_not_called()
+
+    def test_manual_queue_failure_updates_status_and_exits_unsuccessfully(self):
+        web.save("config.json", CONFIG)
+        self.change("HERE", self.base)
+        status = self.fake("message")
+        self.fake("process", side_effect=web.Hold("queue timed out"))
+        args = ["release.py", "promote", SHA, DIGEST, "--owner-approved"]
+        with patch.object(web.sys, "argv", args), patch.object(web.sys, "platform", "darwin"), \
+                patch.dict(web.os.environ, {}, clear=True), patch.object(web.sys, "stdin", Mock(isatty=lambda: True)):
+            with self.assertRaisesRegex(web.Hold, "queue timed out"):
+                web.main()
+        status.assert_called_once_with("HOLD. queue timed out")
 
 
 if __name__ == "__main__":
