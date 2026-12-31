@@ -1,0 +1,76 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["azure-identity==1.27.1", "azure-data-tables==12.7.0"]
+# ///
+"""Private local rehearsal. No Azure account, live cluster, personal files or downloaded images."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from azure.core.exceptions import ServiceRequestError, ServiceResponseError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/course/tables"))
+import records
+
+IMAGE = "mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec"
+
+
+def docker(*args):
+    return subprocess.run(["docker", *args], capture_output=True, check=True, text=True, timeout=45).stdout.strip()
+
+
+@contextmanager
+def emulator():
+    assert not os.getenv("DOCKER_HOST") and docker(
+        "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").startswith("unix:")
+    job = docker("run", "--rm", "-d", "--pull=never", "-p", "127.0.0.1::10002", IMAGE, "azurite-table",
+                 "--silent", "--inMemoryPersistence", "--tableHost", "0.0.0.0")
+    try:
+        address = docker("port", job, "10002/tcp")
+        assert address.startswith("127.0.0.1:")
+        os.environ["AZURITE_KEY"] = docker("exec", job, "node", "-p",
+            "require('./dist/src/common/utils/constants').EMULATOR_ACCOUNT_KEY.toString('base64')")
+        yield "http://" + address + "/devstoreaccount1"
+    finally:
+        os.environ.pop("AZURITE_KEY", None)
+        docker("stop", "-t", "2", job)
+        assert not docker("ps", "-aq", "--filter", "id=" + job)
+
+
+def rehearsal(repo, revision):
+    assert not os.getenv("GITHUB_ACTIONS") and __debug__
+    with records.adapter(repo, revision) as module, emulator() as url:
+        with module._client(url) as service:
+            for i in range(40):
+                try:
+                    list(service.list_tables())
+                    break
+                except (ServiceRequestError, ServiceResponseError):
+                    if i == 39:
+                        raise
+                    time.sleep(.25)
+        def connect():
+            return module.TableStore(url, prefix="drill")
+        records.probe(module, connect)
+        store = connect()
+        assert not any(records.read(store).values())
+        data = records.sample("example")
+        data["events"] += [dict(data["events"][0], id="entry" + str(i), at=float(i)) for i in range(105)]
+        data["docs"][0]["body"] = '{"progress":"é"}'
+        records.copy_empty(module, store, data)
+        try:
+            records.copy_empty(module, store, data)
+        except SystemExit as exc:
+            assert "Nonempty" in str(exc)
+        else:
+            raise AssertionError("A second import would overwrite data.")
+        assert records.read(store) == records.ordered(data)
+        store.service.close()
+        print("Five-collection copy, multiple batches, exact reread and overwrite refusal verified.")
+
+
+if __name__ == "__main__":
+    rehearsal(*sys.argv[1:])
