@@ -364,6 +364,10 @@ run "storage_without_keys" {
 
 run "traces_in_unity_catalog" {
   assert {
+    condition     = databricks_schema.traces.enable_predictive_optimization == "DISABLE"
+    error_message = "The gateway trace schema must opt out of paid automatic maintenance."
+  }
+  assert {
     condition     = keys(databricks_mlflow_experiment.traces) == ["app-one", "app-two"] && databricks_mlflow_experiment.traces["app-two"].name == "/ai-gateway-traces/app-two" && databricks_mlflow_experiment.traces["app-two"].trace_location[0].uc_trace_location[0].table_prefix == "app_two"
     error_message = "Every traced app has its own experiment and tables, outside /Shared."
   }
