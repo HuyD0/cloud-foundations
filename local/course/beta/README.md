@@ -1,5 +1,9 @@
 # Protected beta rehearsal on the Mac
 
+For the optional shared Beta on Azure Tables, follow the [separate move and recovery guide](../../../course-beta-tables/README.md). The owner-only PostgreSQL installation below stays available for recovery.
+
+For a website with an existing app list and saved progress, start with the [shared website rehearsal](../home/README.md).
+
 Use beta to test the future host without redirecting the public site. The Mac runs a
 second copy of the reviewed course image, a fresh PostgreSQL database and a separate
 login. Signing in to the existing public address still goes to the current host until
@@ -40,6 +44,16 @@ and the correct Entra client, tests a wrong host, fake identity headers and a de
 callback, then checks both rules in the running connector. It never follows the
 redirect to the public host. `make course-tunnel-check` detects the active connector
 mode. Use `make local-dashboard` to view Argo CD Core locally.
+
+## Update an existing Beta
+
+Use [web release promotion](../RELEASES.md#promote-the-exact-alpha) after the owner
+approves the matching healthy web Alpha. This reuses the exact tested image and keeps
+the separate Beta database, identity and route. The setup commands below are for the
+initial installation.
+
+For the shared move, [compare both administrators and the restored learner records](../home/README.md#preserve-both-administrators-and-existing-learners).
+Leave this standard one-owner bootstrap in place for recovery.
 
 ## Reproduce the setup
 

@@ -24,9 +24,11 @@ os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
 os.environ["MLFLOW_MODEL_CATALOG_URI"] = ""
 
 FIELDS = (
-    "request_id", "lab_request_id", "app", "install", "feature", "logical_model",
+    "request_id", "lab_request_id", "app", "app_channel", "install", "feature", "logical_model",
     "provider", "model", "outcome", "status", "stop_reason", "input_tokens", "cache_read_tokens",
     "cache_write_tokens", "output_tokens", "cost_micros", "cost_basis", "first_event_ms",
+    "first_text_ms", "first_chunk_us", "provider_offset_us", "provider_us", "requested_model",
+    "prompt_cache", "image_count", "input_kind", "output_format",
     "total_ms", "app_version", "build", "cap", "source", "verdict", "os_version", "route",
 )  # fmt: skip
 
@@ -44,17 +46,60 @@ def only_listed(record: dict[str, Any]) -> dict[str, Any]:
 
 
 # What traces can be filtered by in MLflow. Every copy of the gateway uses the same names.
-TAGS = ("app", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap",
-        "source", "verdict", "os_version")  # fmt: skip
+TAGS = ("app", "app_channel", "feature", "logical_model", "model", "outcome", "app_version", "build", "cap",
+        "source", "verdict", "os_version", "provider", "route", "prompt_cache",
+        "input_kind", "output_format")  # fmt: skip
 
 
 def tags(record: dict[str, Any]) -> dict[str, str]:
     """From a record that went through only_listed. MLflow takes text only."""
+    deployment = os.environ.get("GATEWAY_DEPLOYMENT", "azure")
     return {
         **{name: str(record[name]) for name in TAGS if name in record},
+        "gateway_host": deployment if deployment in ("local", "azure") else "other",
         "environment": os.environ.get("TRACE_ENVIRONMENT", "dev"),
         "edition": os.environ.get("TRACE_EDITION", "personal"),
     }
+
+
+# OpenTelemetry GenAI registry. Use the actual provider model, without
+# the gateway's routing prefix. A cache read only reuses part of a prompt.
+PROVIDERS = {"anthropic": "anthropic", "openai": "openai",
+             "foundry": "azure.ai.openai", "google": "gcp.vertex_ai"}
+
+
+def model_attributes(record: dict[str, Any]) -> dict[str, Any]:
+    provider = record.get("provider", "unknown")
+    attrs: dict[str, Any] = {
+        "mlflow.llm.provider": provider,
+        "mlflow.llm.model": record.get("model") or "unknown",
+    }
+    if provider in PROVIDERS:
+        attrs.update({
+            "gen_ai.operation.name": "generate_content" if provider == "google" else "chat",
+            "gen_ai.provider.name": PROVIDERS[provider],
+            "gen_ai.request.stream": True,
+        })
+        if "requested_model" in record:
+            attrs["gen_ai.request.model"] = record["requested_model"]
+        if "first_chunk_us" in record:
+            attrs["gen_ai.response.time_to_first_chunk"] = record["first_chunk_us"] / 1_000_000
+    counts = {}
+    for field, mlflow_name, otel_name in (
+        ("input_tokens", "input_tokens", "input_tokens"),
+        ("output_tokens", "output_tokens", "output_tokens"),
+        ("cache_read_tokens", "cache_read_input_tokens", "cache_read.input_tokens"),
+        ("cache_write_tokens", "cache_creation_input_tokens", "cache_write.input_tokens"),
+    ):
+        if field in record:
+            counts[mlflow_name] = record[field]
+            if provider in PROVIDERS:
+                attrs[f"gen_ai.usage.{otel_name}"] = record[field]
+    if "input_tokens" in counts and "output_tokens" in counts:
+        # Cached input is already included in the prompt count.
+        counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+        attrs["mlflow.chat.tokenUsage"] = counts
+    return attrs
 
 
 class Traces(Protocol):
@@ -115,29 +160,40 @@ class MlflowTraces:
         os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "1")
         import mlflow
 
-        usage = {}
-        if "input_tokens" in record and "output_tokens" in record:
-            counts = {name: record[name] for name in ("input_tokens", "output_tokens")}
-            usage = {"mlflow.chat.tokenUsage": {**counts, "total_tokens": sum(counts.values())}}
         if self._experiment != experiment:
             mlflow.set_tracking_uri("databricks" if self._local == "databricks" else "postgresql:///gateway_traces")
             mlflow.set_experiment(experiment_id=experiment)
             self._experiment = experiment
-        span = mlflow.start_span_no_context(
-            # A call answered on the phone is only reported here (usage.py).
-            name="device.call" if record.get("source") == "on_device" else "gateway.call",
-            span_type="CHAT_MODEL",
+        device = record.get("source") == "on_device"
+        status = "OK" if record.get("outcome") == "ok" else "ERROR"
+        # One row in the spending view per root. Put native token usage on
+        # exactly one span or MLflow will add the same tokens twice.
+        root = mlflow.start_span_no_context(
+            name="device.call" if device else "gateway.call",
+            span_type="CHAT_MODEL" if device else "CHAIN",
             start_time_ns=start_ns,
             tags=tags(record),
             # MLflow's own field for "who". A scrambled device ID, not a person.
             metadata={"mlflow.trace.user": record.get("install", "unknown")},
             attributes={
                 **{f"gw.{name}": value for name, value in record.items()},
-                # MLflow's own names, so its token charts work.
-                "mlflow.llm.model": record.get("model") or "unknown",
-                "mlflow.llm.provider": record.get("provider") or "unknown",
-                **usage,
+                **(model_attributes(record) if device else {}),
             },
         )
-        span.end(status="OK" if record.get("outcome") == "ok" else "ERROR", end_time_ns=end_ns)
-        mlflow.flush_trace_async_logging()
+        try:
+            if not device and "provider_us" in record:
+                began = min(start_ns + record["provider_offset_us"] * 1000, end_ns)
+                attrs = model_attributes(record)
+                if status == "ERROR":
+                    attrs["error.type"] = record.get("outcome", "unknown")
+                child = mlflow.start_span_no_context(
+                    name=f"{attrs['gen_ai.operation.name']} {record['requested_model']}",
+                    span_type="CHAT_MODEL",
+                    parent_span=root,
+                    start_time_ns=began,
+                    attributes=attrs,
+                )
+                child.end(status=status, end_time_ns=min(began + record["provider_us"] * 1000, end_ns))
+        finally:
+            root.end(status=status, end_time_ns=end_ns)
+            mlflow.flush_trace_async_logging()

@@ -276,6 +276,17 @@ fi
 
 named="$*"
 
+# Manual CI capacity has no bulk, workflow, settings backup or destroy path.
+if [ "$named" = ci-jobs ]; then
+  if on_github; then fail "Manage ci-jobs from the trusted Mac."; fi
+  case "$command" in plan|up) ;; *) fail "Review ci-jobs/README.md before retirement." ;; esac
+  [ -f ci-jobs/terraform.tfvars ] || fail "Review ci-jobs/README.md and opt in locally first."
+  check_sign_in
+  connect ci-jobs
+  if [ "$command" = plan ]; then tf ci-jobs plan; else tf ci-jobs apply; fi
+  exit
+fi
+
 # Domain names and proof values stay with the owner. Keep them out of bulk
 # deploys, tear-downs, settings backups and public workflow logs.
 if [ "$named" = app-domains ]; then

@@ -7,7 +7,7 @@ import logging
 import time
 
 import pytest
-from test_gateway import MARKER, apple, make, problem, w  # noqa: F401 - fixtures
+from test_gateway import MARKER, PLAY, apple, make, problem, w  # noqa: F401 - fixtures
 
 from service import usage
 
@@ -45,6 +45,18 @@ async def test_a_report_is_recorded_and_costs_nothing(w):  # noqa: F811
         "cost_basis": "real", "build": "20261226.279", "os_version": "27.3.1",
     }  # fmt: skip
     assert w.spent() == 0 and not w.fakes.requests_to("anthropic_call")
+
+
+async def test_device_reports_use_the_signed_channel_only(make):  # noqa: F811
+    alpha = PLAY + ".dev"
+    world = make(settings={"GATEWAY_ALPHA_APPS": json.dumps({"play": alpha})})
+    for identity, channel in [(alpha, "alpha"), (PLAY, None)]:
+        _, token = await world.signed_in(identity)
+        assert (await send(world, token, event(app_channel="alpha"))).status_code == 204
+        experiment, record = world.traces.written[-1]
+        assert experiment == "4242" and record["app"] == "play"
+        assert record.get("app_channel") == channel
+    assert world.spent() == 0 and not world.fakes.requests_to("anthropic_call")
 
 
 async def test_text_has_no_way_in(w, caplog):  # noqa: F811

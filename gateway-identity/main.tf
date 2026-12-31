@@ -1,5 +1,7 @@
 locals {
   settings = jsondecode(file("${path.module}/../settings.json"))
+  # The role is available in this resource group. Only the assignment grants access.
+  spending_group = replace(var.spending_table_id, "/(?i)/providers/.*$/", "")
 }
 
 variable "name" {
@@ -48,14 +50,32 @@ resource "azuread_application_certificate" "gateway" {
   type           = "AsymmetricX509Cert"
   encoding       = "pem"
   value          = each.value.pem
-  end_date       = each.value.expires
+  # Entra returns UTC as Z. Preserve the exact instant for older +00:00 inputs.
+  end_date = replace(each.value.expires, "/[+]00:00$/", "Z")
+}
+
+resource "azurerm_role_definition" "rows" {
+  name              = "${var.name}-spending-records"
+  scope             = local.spending_group
+  assignable_scopes = [local.spending_group]
+  description       = "Read and save device and spending records. No delete or table administration."
+
+  permissions {
+    actions = []
+    data_actions = [
+      "Microsoft.Storage/storageAccounts/tableServices/tables/entities/read",
+      "Microsoft.Storage/storageAccounts/tableServices/tables/entities/add/action",
+      "Microsoft.Storage/storageAccounts/tableServices/tables/entities/update/action",
+      "Microsoft.Storage/storageAccounts/tableServices/tables/entities/write",
+    ]
+  }
 }
 
 resource "azurerm_role_assignment" "spend" {
-  scope                = var.spending_table_id
-  role_definition_name = "Storage Table Data Contributor"
-  principal_id         = azuread_service_principal.gateway.object_id
-  principal_type       = "ServicePrincipal"
+  scope              = var.spending_table_id
+  role_definition_id = azurerm_role_definition.rows.role_definition_resource_id
+  principal_id       = azuread_service_principal.gateway.object_id
+  principal_type     = "ServicePrincipal"
 }
 
 output "client_id" {

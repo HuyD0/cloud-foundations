@@ -505,3 +505,17 @@ async def test_a_paid_reading_uses_up_the_same_openai_credit():
     with pytest.raises(CapReached) as full:
         await ledger.reserve("again", app, "phone", "openai", 1, voice_month_cap=70_000)
     assert full.value.which == "voice_month"
+
+
+@pytest.mark.parametrize("alpha", [False, True])
+async def test_only_an_alpha_reading_is_marked_as_one(enabled, monkeypatch, caplog, alpha):
+    known = enabled.gateway.caller
+
+    async def caller(*args, **kwargs):
+        who = await known(*args, **kwargs)
+        return replace(who, app=replace(who.app, is_alpha=alpha))
+
+    monkeypatch.setattr(enabled.gateway, "caller", caller)
+    assert (await ask(enabled, PAID, await offer(enabled))).status_code == 200
+    line, = lines(caplog, "call")
+    assert line.get("app_channel") == ("alpha" if alpha else None)

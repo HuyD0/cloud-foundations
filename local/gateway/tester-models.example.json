@@ -1,0 +1,4 @@
+{
+  "test-gemini": "google/gemini-3.5-flash-lite",
+  "test-openai": "openai/gpt-6-luna"
+}

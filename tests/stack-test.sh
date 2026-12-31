@@ -56,6 +56,14 @@ check() { # name, expected log, then the stack.sh arguments
   echo "ok   $name"
 }
 
+mkdir -p "$work/repo/ci-jobs"
+check "CI requires explicit local setup" "exit" up ci-jobs
+touch "$work/repo/ci-jobs/terraform.tfvars"
+check "CI preview runs alone" "plan ci-jobs" plan ci-jobs
+check "CI provisioning requires the named target" "apply ci-jobs" up ci-jobs
+check "no mixed CI provisioning" "exit" up azure ci-jobs
+check "no accidental CI deletion" "exit" down ci-jobs
+GITHUB_ACTIONS=true check "no CI deployment from public workflows" "exit" up ci-jobs
 mkdir -p "$work/repo/app-domains"
 check "domains require local settings" "exit" plan app-domains
 touch "$work/repo/app-domains/terraform.tfvars"

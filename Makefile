@@ -27,7 +27,15 @@ include scripts/issues.mk
 
 help:
 	@echo "make gateway-billing-mcp             on-demand read-only billing tools over stdio"
+	@echo "make gateway-retention TRACE_RETENTION_DAYS=90   preview local trace expiry"
 	@echo "make gateway-stage / gateway-check   see local/gateway/README.md for the separate approval steps"
+	@echo "make gateway-tester-check            validate staged tester settings offline"
+	@echo "make gateway-tester-send             confirm one paid provider check on the installed release"
+	@echo "make gateway-review                  stage main and run free checks only, without switching"
+	@echo "make gateway-watch                   wait for passing main, then offer the normal no-model switch"
+	@echo "make gateway-deliver                 check main and ask before switching, no model calls"
+	@echo "make gateway-deliver-tested          choose paid model tests and approve each before switching"
+	@echo "make gateway-rescue                  restore the prior gateway after an interrupted delivery"
 	@echo "make check    [WHAT=folder]            offline checks; without WHAT, all of them"
 	@echo "make plan     [WHAT=folder]            what a deploy would change"
 	@echo "make deploy    WHAT=folder             make it live; asks first"
@@ -41,8 +49,13 @@ help:
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
+	@echo "make course-beta-tables-plan         check the isolated Beta plan (see course-beta-tables/README.md)"
+	@echo "make course-tables-rehearse          test private Alpha code in Azurite (see course-tables/README.md)"
 	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
 	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
+	@echo "make family-hub-prices                install the approved local flyer check (prices-stop to remove)"
+	@echo "make family-tables-plan               review separate storage (see family-tables/README.md)"
+	@echo "make family-hub-check                 check the authenticated Mac origin and public discovery"
 	@echo "make course-beta-verify                check beta TLS, sign-in, isolation and tunnel rules"
 	@echo "make course-tunnel-check              verify the isolated connector and its default 404"
 	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
@@ -59,6 +72,43 @@ help:
 	@echo
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
+
+.PHONY: course-tables-inspect course-tables-move course-tables-open course-tables-undo
+course-tables-inspect course-tables-move course-tables-open course-tables-undo:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/cutover.py $(@:course-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--owner-approved)
+
+BETA_MOVE := $(addprefix course-beta-tables-,move undo open)
+.PHONY: course-beta-tables-copy $(BETA_MOVE)
+course-beta-tables-copy:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_copy.py --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--approved-snapshot)
+$(BETA_MOVE):
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_move.py $(@:course-beta-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" --digest "$$COURSE_DIGEST" $(if $(filter yes,$(APPROVED)),--owner-approved)
+
+BETA_TABLE_COMMANDS := $(addprefix course-beta-tables-,keys plan apply configure)
+.PHONY: $(BETA_TABLE_COMMANDS) course-beta-tables-probe
+$(BETA_TABLE_COMMANDS):
+	@python3 -IB local/course/tables/setup.py --beta $(@:course-beta-tables-%=%)
+course-beta-tables-probe:
+	@$(UV) run --offline --script local/course/tables/records.py probe --beta --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION"
+
+COURSE_TABLE_COMMANDS := course-tables-keys course-tables-plan course-tables-apply course-tables-configure
+.PHONY: $(COURSE_TABLE_COMMANDS) course-tables-rehearse course-tables-probe
+$(COURSE_TABLE_COMMANDS):
+	@python3 -IB local/course/tables/setup.py $(@:course-tables-%=%)
+course-tables-rehearse:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/course-tables-rehearsal.py "$$COURSE_REPO" "$$COURSE_REVISION"
+course-tables-probe:
+	@$(UV) run --offline --script local/course/tables/records.py probe --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION"
+
+TABLE_COMMANDS := family-tables-keys family-tables-plan family-tables-apply family-tables-configure
+.PHONY: $(TABLE_COMMANDS)
+$(TABLE_COMMANDS):
+	@python3 -B local/family-hub/table_setup.py $(@:family-tables-%=%)
+
+FAMILY_COMMANDS := family-hub-tables-probe family-hub-tables-switch family-hub-prices family-hub-prices-stop family-hub-prepare family-hub-migrate family-hub-install family-hub-route family-hub-check family-hub-stop family-hub-backup
+.PHONY: $(FAMILY_COMMANDS)
+$(FAMILY_COMMANDS):
+	@python3 -B local/family-hub/control.py $(@:family-hub-%=%)
 
 COURSE_COMMANDS := course-init course-restore course-prepare course-build course-up course-check course-open course-backup
 COURSE_COMMANDS += course-tunnel-prepare course-tunnel-stage course-tunnel-up course-tunnel-check
@@ -78,9 +128,18 @@ folders:
 
 # --- Checks: no sign-in, and nothing is changed ---
 
-check: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
+# Keep one Mac reservation across all selected folders, including recursive makes.
+.PHONY: check-all
+check:
+	@python3 -IB tools/mac_job.py $(MAKE) --no-print-directory -j1 check-all
+check-all: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
 
 .PHONY: check/scripts $(addprefix check/,$(TERRAFORM) $(SERVICES))
+
+check/ci-jobs: check-ci-dispatch
+.PHONY: check-ci-dispatch
+check-ci-dispatch:
+	python3 -IB ci-jobs/tests/dispatch_test.py
 
 check/scripts:
 	docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK) $$(git ls-files --cached --others --exclude-standard '*.sh')
@@ -90,11 +149,15 @@ check/scripts:
 	$(UV) run -q --script tests/course-test.py
 	$(UV) run -q --script tests/course-tunnel-test.py
 	$(UV) run -q --script tests/course-beta-test.py
+	python3 -IB tests/course-release-test.py
+	python3 -IB tests/course-tables-test.py
+	$(UV) run -q --script tests/course-tables-switch.py
 	$(MAKE) --no-print-directory issues-check
 	$(UV) run -q --script tests/traces-test.py
 	$(MAKE) --no-print-directory gateway-billing-test
 	$(UV) run -q --script tests/alpha-test.py
 	python3 -B tests/runner-test.py
+	python3 -B tests/family-hub-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*
@@ -158,13 +221,18 @@ settings-save settings-restore:
 	@./stack.sh settings $(@:settings-%=%)
 
 # Independent steps. Installing the worker never creates a DNS record.
+DELIVERY_ACTIONS := gateway-review gateway-deliver gateway-deliver-tested gateway-rescue gateway-watch
+.PHONY: $(DELIVERY_ACTIONS)
+$(DELIVERY_ACTIONS):
+	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/delivery.py $(@:gateway-%=%)
+
 GATEWAY_ACTIONS := stage prepare renew bind revert-cert database recover backup install rollback
-GATEWAY_ACTIONS += check logs stop uninstall create connect dns
+GATEWAY_ACTIONS += check tester-check tester-send logs stop uninstall create connect dns retention expire
 .PHONY: $(addprefix gateway-,$(GATEWAY_ACTIONS)) gateway-db-test
 $(addprefix gateway-,$(GATEWAY_ACTIONS)):
 	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB local/gateway/control.py $(@:gateway-%=%)
 gateway-db-test:
-	@$(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB tests/gateway-database.py
+	@python3 -IB tools/mac_job.py $(UV) run --offline --no-project --python 3.12 --with-requirements local/gateway/requirements.txt python -IB tests/gateway-database.py
 
 .PHONY: gateway-credits
 gateway-credits:
@@ -177,6 +245,6 @@ BILLING_PY := $(UV) run -q --no-project --python 3.12 --with-requirements $(BILL
 gateway-billing-mcp:
 	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/server.py
 gateway-billing-test:
-	@$(BILLING_PY) tests/gateway-billing.py
+	@python3 -IB tools/mac_job.py $(BILLING_PY) tests/gateway-billing.py
 gateway-billing-pin gateway-billing-observe:
 	@UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never $(BILLING_PY) $(BILLING)/prepare.py $(@:gateway-billing-%=%)

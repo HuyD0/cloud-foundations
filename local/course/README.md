@@ -1,18 +1,35 @@
 # Course alpha on the Mac
 
-This is a personal rehearsal for a private web app. The course and **PostgreSQL 17** run
-in the [local k3d cluster](../README.md). The Mac can sleep when you are done. No public
+See the [enterprise handoff](ENTERPRISE.md) for Daily Drill and BotLane Play. The [isolated Beta tables guide](../../course-beta-tables/README.md) covers existing learners.
+
+For a website with an existing app list and saved progress, start with the [shared website rehearsal](home/README.md).
+
+The default setup runs the course and **PostgreSQL 17** in a
+[local k3d cluster](../README.md). The optional Tables profiles keep the web app
+on the Mac and store progress in separate Azure accounts. The Mac can sleep when you are done. No public
 address, model calls, hosted registry, paid worker, or scheduled cloud job is needed.
 
 | Stage | Who uses it | Where it runs | What happens when the Mac sleeps |
 |---|---|---|---|
-| Alpha | The owner | Mac, local database, separate Microsoft web login | Offline |
-| Beta today | Invited users | Azure Container Apps with its own identity and data | Stays available |
-| Proposed beta | Invited users | A separate hardened Mac deployment behind Cloudflare Tunnel | Offline without a second host |
+| Web Alpha | The owner | Mac, separate Microsoft web login, PostgreSQL or Alpha Tables | Offline |
+| Public website | Signed-in users, subject to course rules | Azure Container Apps and the original tables | Stays available |
+| Mac web Beta | Owner by default, known accounts after reviewed migration | Separate sign-in, PostgreSQL or Beta Tables | Offline without a second host |
 
 Existing cloud resources named dev can serve beta. Never assume that name means disposable.
 The phone's alpha label still builds a phone app. It does not deploy this website.
 Switching on this setup does not move the live domain or transfer any users' progress.
+
+## Optional Alpha storage switch
+
+The [Alpha storage guide](../../course-tables/README.md) covers the independent
+Azure tables, rehearsal and separately approved move. The default installation
+below uses PostgreSQL. Check the Alpha source path in Argo CD to identify the
+active store. With `local/course/tables/workload`, the web app runs on the Mac
+but saves in Azure. Internet access is then required for lessons. The local
+database stays available for recovery. The login, public site and Beta are unchanged.
+Use `make course-check` and `make course-backup` from the matching reviewed version.
+The optional profile tests storage directly and keeps the three-failure threshold.
+Do not use the initial PostgreSQL provisioning instructions for a switched site.
 
 ## The parts and the reason for each
 
@@ -37,6 +54,70 @@ Switching on this setup does not move the live domain or transfer any users' pro
    can bypass network policy with port forwarding or read runtime secrets. Keep untrusted
    builds off the host. Never forward the raw app, database or Kubernetes API to a tunnel.
 
+## Routine updates
+
+Once installed, use the [managed web release guide](RELEASES.md) for automatic Alpha,
+approved Beta and image recovery. The build and setup commands below are for initial
+provisioning. Argo CD tracks the deployment configuration separately from the app image.
+A healthy, synchronized selection may be older than the latest app commit. A verified
+Alpha waits in the Mac build queue and checks for a newer version when its turn arrives.
+
+For shared Beta, follow the [separate sign-in and approval checks](home/README.md#preserve-both-administrators-and-existing-learners).
+Never add learners to the rehearsal owner setting.
+
+## If Alpha briefly goes offline during a build
+
+The web pod checks the database and the signed-out health response every five seconds.
+Each check has a five-second deadline. On Alpha, three **consecutive** failures take
+the pod out of service. Two misses followed by a pass keep it available and reset
+the count. Three immediate failures spaced five seconds apart take about ten seconds
+from the first check. Three timeouts can take about fifteen seconds. Scheduling delays
+can add time. A real outage can still cause errors while the pod is receiving traffic.
+
+After removal, two consecutive successes restore service. A readiness failure does
+not restart the app. The restart rule, login checks and database permissions stay
+the same. Both Beta profiles keep the stricter one-failure rule. A stalled Mac or
+a failed login service can still interrupt any local site.
+
+From the repository root, check the configuration offline with `kubectl` and `uv` installed
+and the pinned test packages cached.
+
+```sh
+kubectl kustomize local/course
+uv run --offline --script tests/course-test.py
+uv run --offline --script tests/course-beta-test.py
+```
+
+The first command prints the Alpha Argo CD resources. The tests check the rendered
+Deployment against the original, including the database command and both Beta profiles.
+Look for the message that only Alpha course readiness changes. Run `make course-check`
+on the Mac to verify the actual site. Check the course Deployment in Argo CD for
+`readinessProbe.failureThreshold` set to `3`. Review the pod's **Events** and **Ready**
+condition alongside the login and PostgreSQL pods. A missed check can leave a warning
+even when the site stays ready. Keep credentials and visitor details out of reports.
+
+### Apply or undo just the Alpha setting
+
+The [Alpha setup](kustomization.yaml) combines the standard application with
+[its readiness override](alpha-readiness.yaml). Beta uses the standard application
+directly. Normal web releases update only the image, preserving this setting.
+An existing installation needs a separate configuration update. Merging this file
+alone does not change the running application.
+
+For an existing site, wait for any release to finish, take a private backup and
+verify the current image and all three application pins. In the local Argo CD
+application `local-course`, compare the active source with the rendered Alpha source.
+Keep the existing repository, path, revision and image. Apply only the reviewed
+`spec.source.kustomize.patches` entry after approval. Stop if there are other
+patches or the starting threshold differs from one. Never apply the placeholder
+image or change the shared workload to update Alpha. Expect a brief interruption
+while the single web pod is replaced.
+
+To roll back, remove only that exact entry after checking the image and revision
+again. Confirm that the course returns to one failure, all three applications are
+Synced and Healthy, and `make course-check` passes. Keep the disk in place. For a
+permanent rollback also revert the setup change before rebuilding the site.
+
 ## What Argo CD owns
 
 The browser goes through the login proxy to the course. The course reads and writes
@@ -58,6 +139,20 @@ The Mac prepares the namespace, quota, network policies, [disk claim](claim.yaml
 storage identity record and runtime secrets separately. Argo cannot manage those secrets,
 claims or cluster resources through these projects. A deployment can still mount secrets
 in its namespace. Review every Git pin as trusted code. Keep private settings out of Git.
+
+## Which site should I open?
+
+* **On the Mac**, use the localhost address below for the private course Alpha.
+  On an iPhone, localhost means the phone itself. Safari can report that it cannot
+  connect even when the Mac is healthy. Keep the Mac listener on loopback.
+* **On a phone**, if Browser Alpha is installed, open its separate approved HTTPS
+  address in Safari. Choose Google on the Microsoft sign-in page. Check for **ALPHA**
+  and the expected seven-character version on **Your apps**, then choose **Daily Drill**.
+  This preview has its own tunnel, test profiles and database. Use fictional data.
+  Its sign-in can share the Mac registration. Preserve both callback addresses and
+  the private Terraform override when reviewing any login change.
+* **For regular lessons**, use the live website. Neither preview displays live
+  progress. Checking a phone preview alone cannot confirm a data migration.
 
 ## Use it after setup
 

@@ -8,6 +8,7 @@ import os
 import socket
 import stat
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -23,6 +24,41 @@ import origin
 
 def read(name):
     return json.loads(authority.private(ROOT / name).read_bytes())
+
+
+def worker_settings():
+    """Use the same private inputs at startup and in the offline check."""
+    env = {"GATEWAY_APPS": json.dumps(read("apps.json"))}
+    if (ROOT / "credits.json").exists():
+        env["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
+    for filename, key in (("tester-models.json", "GATEWAY_TESTER_MODELS"),
+                          ("alpha-apps.json", "GATEWAY_ALPHA_APPS")):
+        path = ROOT / filename
+        if path.exists() or path.is_symlink():
+            # Preserve duplicate keys so the service can reject ambiguous choices.
+            env[key] = authority.private(path).read_text()
+    # A launch environment alone must never grant an extra phone access.
+    env.setdefault("GATEWAY_ALPHA_APPS", "{}")
+    return env
+
+
+def check_tester():
+    from service import credits
+    from service.settings import Settings
+
+    profile = read("profile.json")["env"]
+    env = profile | worker_settings()
+    # Installation regenerates the app records. Never validate stale permissions.
+    apps = json.loads(env["GATEWAY_APPS"])
+    for app in apps.values():
+        app.pop("trace_experiment", None)
+    if apps != json.loads(profile["GATEWAY_APPS"]):
+        raise ValueError("Install the app settings before enabling provider checks")
+    settings = Settings.from_env(env)
+    if not settings or not settings.tester or not settings.tester.test_models:
+        raise ValueError("No provider checks configured")
+    credits.read(env.get("GATEWAY_CREDITS", ""), settings.models)
+    return settings
 
 
 def allowed(env):
@@ -107,11 +143,10 @@ def serve(profile):
         socket.socket(socket.AF_UNIX) as sock,
     ):
         os.environ.update(
-            env, GATEWAY_CLIENT_ADDRESS="cloudflare", GATEWAY_TRACE_STORE="postgresql"
+            env, GATEWAY_CLIENT_ADDRESS="cloudflare", GATEWAY_TRACE_STORE="postgresql",
+            GATEWAY_DEPLOYMENT="local",
         )
-        os.environ["GATEWAY_APPS"] = json.dumps(read("apps.json"))
-        if (ROOT / "credits.json").exists():
-            os.environ["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
+        os.environ.update(worker_settings())
         if gateway._get(app) is None:
             raise ValueError("Gateway settings missing")
         sock.bind(str(path))
@@ -135,12 +170,35 @@ def run(action):
     path, home = os.environ["PATH"], Path.home()
     os.environ.clear()
     os.environ.update(PATH=path, HOME=str(ROOT), MLFLOW_DISABLE_AGENT_HINT="true")
-    if action in ("bridge", "database", "recover", "backup"):
+    if action in ("bridge", "database", "recover", "backup", "retention", "expire"):
         # Only cluster utilities need the operator's local Docker context.
         os.environ["HOME"] = str(home)
-    if action == "bridge":
+    if action == "check-tester":
+        settings = check_tester()
+        print("Valid tester choices:", ", ".join(sorted(settings.tester.test_models)))
+    elif action == "tester-send":
+        import try_provider
+
+        try_provider.confirm(check_tester(), origin.hostname(read("profile.json")["host"]), home)
+    elif action == "bridge":
         with bridge.listen(ROOT) as server:
             server.serve_forever()
+    elif action in ("retention", "expire"):
+        os.environ.update(database.environment(ROOT))
+        days = sys.argv[2]
+        if action == "retention" and sys.argv[3] == "running":
+            print(database.retention(ROOT, days))
+            return
+        with bridge.listen(ROOT) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                if action == "expire":
+                    with database.admin(ROOT) as execute:
+                        print(database.retention(ROOT, days, execute=execute))
+                else:
+                    print(database.retention(ROOT, days))
+            finally:
+                server.shutdown()
     elif action in ("database", "recover", "backup"):
         with database.admin(ROOT) as execute:
             if action == "database":

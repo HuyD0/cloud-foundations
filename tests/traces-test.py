@@ -7,6 +7,7 @@
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import threading
@@ -18,6 +19,8 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import traces
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/gateway"))
+import receipt
 
 GATEWAY, DRILL = traces.SCHEMAS
 SPANS = [(GATEWAY, "a_otel_spans"), (GATEWAY, "b_otel_spans"), (DRILL, "c_otel_spans")]
@@ -39,6 +42,8 @@ class Traces(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name) / "it's here"
+        # The local gateway is discovered under the user's home, separately from the archive.
+        self.enterContext(mock.patch.object(Path, "home", return_value=self.home))
         for name, value in {
             "HOME": self.home,
             "COPY": self.home / "traces.duckdb",
@@ -96,6 +101,20 @@ class Traces(unittest.TestCase):
             self.assertIn("0.008", result)
         self.assertIn("n3", self.query("select 'n' || count(*) as n from calls"))
 
+    def test_provider_span_is_never_a_second_call(self):
+        rows = [
+            (1, "gateway.call", '{"gw.prompt_cache":"hit","gw.input_tokens":10,"gw.cache_read_tokens":4,'
+             '"gw.provider_us":23000,"gw.first_text_ms":21,"gw.first_chunk_us":5000,"gw.cost_micros":3000}'),
+            (2, "chat sample", '{"gw.cost_micros":3000}'),
+        ]
+        db = duckdb.connect()
+        with mock.patch.object(traces, "gateway_rows", return_value=rows):
+            traces.combined(db)
+            self.assertEqual(db.execute("""select prompt_cache, cache_read_tokens, provider_ms,
+                             first_text_ms, first_chunk_ms, usd from calls""").fetchall(),
+                             [("hit", 4, 23, 21, 5, 0.003)])
+        db.close()
+
     def test_credit_report_is_offline_and_conservative(self):
         db = duckdb.connect()
         db.execute("""create table calls as select 'google' provider, 'gateway' as source,
@@ -137,6 +156,40 @@ class Traces(unittest.TestCase):
         self.assertIn("Unassigned provider 0.012000", out.getvalue())
         self.assertIn("remaining unknown", out.getvalue())
         self.assertNotIn("allowance left", out.getvalue())
+
+    def test_delivery_accepts_exactly_one_settled_local_request(self):
+        key = "gw_" + "b" * 32
+        sql = receipt.statement(key, "test-openai", "openai/example", 300)
+        attrs = {"gw.app": "tester", "gw.feature": "test", "gw.provider": "openai",
+                 "gw.model": "openai/example", "gw.outcome": "ok", "gw.request_id": key,
+                 "gw.logical_model": "test-openai", "gw.stop_reason": "end_turn",
+                 "gw.input_tokens": 6, "gw.output_tokens": 1, "gw.cost_basis": "real",
+                 "gw.cost_micros": 5, "gw.first_text_ms": 40, "gw.total_ms": 100}
+        with duckdb.connect() as db:
+            traces.combined(db)
+
+            def insert(values):
+                db.execute("insert into local_spans values (now(), 'gateway.call', ?::json::variant)",
+                           [json.dumps(values)])
+
+            def result():
+                return db.execute(sql).fetchone()[0]
+
+            self.assertEqual(result(), "missing")
+            for field, bad in [("request_id", "other"), ("provider", "google"), ("feature", "other"),
+                               ("outcome", "error"), ("cost_basis", "reserved"), ("cost_micros", 301),
+                               ("logical_model", "other"), ("app", "phone"), ("stop_reason", "limit"),
+                               ("first_text_ms", None), ("output_tokens", 0)]:
+                insert(attrs | {"gw." + field: bad})
+                self.assertEqual(result(), "missing", field)
+                db.execute("delete from local_spans")
+            insert(attrs)
+            self.assertEqual(result(), "delivery_verified")
+            insert(attrs)
+            self.assertEqual(result(), "missing")
+        for value in (None, "unknown", "gw_'", "gw_" + "x" * 32):
+            with self.assertRaises(ValueError):
+                receipt.statement(value, "test-openai", "openai/example", 300)
 
     def test_a_query_cannot_change_the_copy(self):
         traces.copy(source(), SPANS)
@@ -224,6 +277,16 @@ class Traces(unittest.TestCase):
             self.assertEqual([t for _, t in traces.tables("", "")], ["first", "second"] * 2)
         with mock.patch.object(traces, "ask", lambda *a, **k: {}), self.assertRaisesRegex(traces.Stop, "External"):
             traces.tables("", "")
+
+    def test_local_gateway_without_an_archive(self):
+        apps = self.home / "Library/Application Support/Gateway/apps.json"
+        apps.parent.mkdir(parents=True)
+        apps.write_text("{}")
+        rows = [(1, "gateway.call", '{"gw.cost_micros":3000}')]
+        with mock.patch.object(traces, "gateway_rows", return_value=rows):
+            result = self.query("select origin || ':' || count(*) as total from calls group by origin")
+        self.assertIn("local:1", result)
+        self.assertFalse(traces.COPY.exists())
 
     def test_no_copy_and_no_sign_in_are_said_plainly(self):
         with self.assertRaisesRegex(traces.Stop, "make sync"):

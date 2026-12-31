@@ -271,10 +271,11 @@ class Gateway:
         }
         _log("refused", **{name: value for name, value in line.items() if value is not None})
 
-    async def _reserve_route(self, checked, caller, record):
+    async def _reserve_route(self, checked, caller, record, *, test_model=None):
         # Only try a different lab *before* dispatch. An uncertain write or response
         # must never lead to a second charge or a second delivery of the prompt.
-        default = self.settings.models[checked.logical]
+        # A provider check has one destination. Credit routes accept only phone names.
+        default = test_model or self.settings.models[checked.logical]
         offers, fallback = self.routes.get(checked.logical, ([], True))
         for offer in [*offers, *([None] if fallback else [])]:
             model = offer.model if offer else default
@@ -301,9 +302,7 @@ class Gateway:
                     continue
                 raise
             amount = prices.worst_case(model, tokens, checked.max_tokens)
-            record.update(provider=lab, model=model)
-            if checked.logical in self.routes:
-                record["route"] = "credit_estimate" if offer else "standard"
+            record.update(provider=lab, model=model, route="credit_estimate" if offer else "standard")
             try:
                 args = (uuid.uuid4().hex, caller.app, caller.install, lab, amount)
                 held = await self.ledger.reserve(*args, **({"offer": offer} if offer else {}))
@@ -320,34 +319,50 @@ class Gateway:
         raw = await _body(request, self.settings.max_body_bytes)
         try:
             checked = messages.check(raw, self.settings.max_output_tokens)
-            if checked.logical not in caller.app.models:
+            signed_tester = self.settings.tester
+            test_model = None
+            if signed_tester and caller.app is signed_tester.app:
+                test_model = signed_tester.test_models.get(checked.logical)
+            if test_model:
+                _check_test_message(checked)
+                # The installed client may have previewed a different configuration.
+                if request.headers.get("x-gateway-test-model", test_model) != test_model:
+                    raise messages.BadRequest("the test choice changed, check the installed settings")
+            elif checked.logical not in caller.app.models:
                 raise Problem(
                     404,
                     "not_found_error",
                     "this app has no model of that name",
                     reason="model_not_allowed",
                 )
-            model = self.settings.models[checked.logical]
+            model = test_model or self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
 
-        feature = request.headers.get("x-gateway-feature", "")
+        feature = "test" if test_model else request.headers.get("x-gateway-feature", "")
         record: dict[str, Any] = {
             "request_id": request_id,
             "app": caller.app.name,
             "install": caller.install[:12],
             "feature": feature if feature in FEATURES else "unknown",
             "logical_model": checked.logical,
+            "input_kind": "image" if checked.pictures else "no_image",
+            "image_count": len(checked.pictures),
+            "output_format": "json_schema" if "format" in checked.body.get("output_config", {}) else "default",
             "provider": lab,
             "model": model,
             "build": _build(request.headers.get("x-gateway-build", "")),
             "app_version": _app_version(request.headers.get("user-agent", "")),
         }
+        if caller.app.is_alpha:
+            record["app_channel"] = "alpha"
 
         try:
-            model, lab, body, held = await self._reserve_route(checked, caller, record)
+            model, lab, body, held = await self._reserve_route(
+                checked, caller, record, test_model=test_model
+            )
         except messages.BadRequest as exc:
             raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
         except CapReached as exc:
@@ -369,11 +384,28 @@ class Gateway:
             raise
 
         call: messages.Call | None = None
+        # Time the logical provider operation, including its sign-in. The
+        # gateway's own approval and spending checks finished before this.
+        provider_start = time.perf_counter()
+        record["provider_offset_us"] = round((provider_start - began) * 1_000_000)
+        record["requested_model"] = providers.split_model(model)[1]
+
+        def provider_done() -> None:
+            if "provider_us" in record:
+                return
+            record["provider_us"] = round((time.perf_counter() - provider_start) * 1_000_000)
+            if call is not None:
+                if (chunk := call.reply.first_chunk) is not None:
+                    record["first_chunk_us"] = round((chunk - provider_start) * 1_000_000)
+                if (text := call.reply.first_text) is not None:
+                    record["first_text_ms"] = round((text - began) * 1000)
+
         try:
             async with self._until(deadline):
                 call = await self._call(model, body)
                 await call.start()
         except BaseException as exc:
+            provider_done()
             # Nothing was billed when we never got as far as calling, or when
             # the lab plainly refused. Otherwise the reservation stays.
             free = not exc.billed if isinstance(exc, messages.Refused) else call is None
@@ -383,7 +415,7 @@ class Gateway:
                 await call.close()
             if not isinstance(exc, Exception):
                 raise  # the request was cancelled
-            problem = self._refusal(exc, lab)
+            problem = self._refusal(exc, lab, pause_routes=test_model is None)
             record |= {
                 "outcome": _reason(exc),
                 "status": problem.status,
@@ -404,9 +436,10 @@ class Gateway:
         # What stands if the phone goes away in the middle. The reserved amount is
         # never recorded: it is a ceiling, not a price.
         record |= {"outcome": "phone_left", "status": 200, "cost_basis": "reserved"}
-        frames = self._relay(call, held, model, record, deadline, request_id)
+        frames = self._relay(call, held, model, record, deadline, request_id, provider_done)
 
         async def after() -> None:
+            provider_done()
             await frames.aclose()
             await call.close()
             if record["cost_basis"] == "reserved":
@@ -452,6 +485,7 @@ class Gateway:
         record: dict[str, Any],
         deadline: float,
         request_id: str,
+        provider_done: Callable[[], None],
     ) -> AsyncGenerator[bytes]:
         events = call.frames()
         try:
@@ -464,6 +498,7 @@ class Gateway:
                     return
                 kind, frame = item
                 if kind == "message_stop":
+                    provider_done()
                     # Settled before the last event goes out: the phone may
                     # hang up the moment it has it.
                     record["outcome"] = "no_count"
@@ -475,6 +510,7 @@ class Gateway:
                         await asyncio.shield(self.spawn(self._settle(held, cost)))
                 yield frame
         except (messages.Cut, TimeoutError) as exc:
+            provider_done()
             # Never just end: the app would take a short answer for a whole one.
             stopping = asyncio.get_running_loop().time() >= self._stop_at
             limit = "stopping" if stopping else "time_limit"
@@ -482,6 +518,7 @@ class Gateway:
             error = _envelope("api_error", f"{MARK_CUT}: the answer stopped early", request_id)
             yield b"event: error\ndata: " + json.dumps(error).encode() + b"\n\n"
         except Exception as exc:  # noqa: BLE001 - the server would log its message
+            provider_done()
             _log("internal_error", request_id=request_id, error=type(exc).__name__)
             record["outcome"] = "internal_error"
             error = _envelope("api_error", f"{MARK_CUT}: the answer stopped early", request_id)
@@ -542,7 +579,7 @@ class Gateway:
         except Exception as exc:  # noqa: BLE001
             _log("trace_failed", error=type(exc).__name__)
 
-    def _refusal(self, exc: Exception, lab: str) -> Problem:
+    def _refusal(self, exc: Exception, lab: str, *, pause_routes: bool) -> Problem:
         if isinstance(exc, TimeoutError):
             return _unavailable("the model did not answer in time", 504)
         if not isinstance(exc, messages.Refused):
@@ -554,7 +591,7 @@ class Gateway:
             busy = False
         if busy:
             retry = exc.retry_after or ""
-            if self.routes:
+            if self.routes and pause_routes:
                 # Future requests only. Bound the wait and never retry the failed prompt.
                 seconds = int(retry) if re.fullmatch(r"[0-9]{1,5}", retry) else 60
                 until = self.clock() + timedelta(seconds=max(1, min(3600, seconds)))
@@ -606,11 +643,14 @@ def _facts(reply: messages.Reply, model: str) -> dict[str, Any]:
     }
     # A count that did not come is left out: a 0 would look like a real one.
     if tokens.prompt:
-        facts |= {
-            "input_tokens": tokens.prompt,
-            "cache_read_tokens": tokens.cache_read,
-            "cache_write_tokens": tokens.cache_write_5m + tokens.cache_write_1h,
-        }
+        facts["input_tokens"] = tokens.prompt
+        for key, field in (("cache_read_input_tokens", "cache_read_tokens"),
+                           ("cache_creation_input_tokens", "cache_write_tokens")):
+            count = reply.usage.get(key)
+            if type(count) is int and count >= 0:
+                facts[field] = count
+        if "cache_read_tokens" in facts:
+            facts["prompt_cache"] = "hit" if tokens.cache_read else "miss"
     if reply.counted:
         facts["output_tokens"] = tokens.output
     return facts
@@ -655,6 +695,22 @@ def _address(request: Request) -> str:
         raise _unavailable("the gateway is not set up")
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
     return forwarded[:64] or (request.client.host if request.client else "")
+
+
+def _check_test_message(checked: messages.Checked) -> None:
+    """Keep a provider check to one small text request on the usual paid path."""
+    body = checked.body
+    turns = body["messages"]
+    text = turns[0].get("content")
+    if (
+        set(body) != {"model", "stream", "messages", "max_tokens"}
+        or not 16 <= checked.max_tokens <= 128
+        or len(turns) != 1
+        or turns[0] != {"role": "user", "content": text}
+        or not isinstance(text, str)
+        or not 1 <= len(text) <= 256
+    ):
+        raise messages.BadRequest("use one short user message and 16 to 128 output tokens")
 
 
 def _app_version(agent: str) -> str | None:
@@ -848,6 +904,8 @@ async def _usage(gateway: Gateway, request: Request, request_id: str) -> Respons
     build = _build(request.headers.get("x-gateway-build", ""))
     for record, _, _ in reports:
         record |= {"app": caller.app.name, "install": caller.install[:12], "build": build}
+        if caller.app.is_alpha:
+            record["app_channel"] = "alpha"
     if reports and caller.app.experiment is not None:
         gateway.spawn(gateway.reports(caller.app.experiment, reports))
     _log("usage", request_id=request_id, app=caller.app.name, taken=len(reports),
@@ -960,6 +1018,8 @@ async def _read_realtime(gateway: Gateway, request: Request, request_id: str) ->
         "cost_micros": 0,
         "cost_basis": "real",
     }
+    if caller.app.is_alpha:
+        record["app_channel"] = "alpha"
 
     def note(outcome: str, status: int, event: str = "call") -> None:
         """One line and one trace for each accepted offer. Never the words or the offer."""

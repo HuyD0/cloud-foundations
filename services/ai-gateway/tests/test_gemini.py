@@ -16,6 +16,7 @@ from test_gateway import (  # noqa: F401 - apple and make are fixtures
     apple,
     body,
     make,
+    photo_question,
     problem,
     stream,
 )
@@ -84,6 +85,26 @@ def ready(model: str = FLASH, **change) -> dict:
 
 
 # --------------------------------------------------------------- a good call
+
+
+async def test_photo_and_json_together(ask):
+    question = photo_question()
+    w, reply, sent = await ask(**question)
+    assert reply.status_code == 200 and w.spent() == COST
+    assert sent["contents"][0]["parts"][-1]["inlineData"] == {"data": "QUJD", "mimeType": "image/png"}
+    assert sent["generationConfig"]["responseFormat"]["text"]["schema"] == question["output_format"]["schema"]
+    [(_, record)] = w.traces.written
+    assert record["prompt_cache"] == "hit" and record["first_chunk_us"] <= record["provider_us"]
+    assert "first_text_ms" in record and MARKER not in str(record)
+
+
+async def test_hidden_thought_is_a_chunk_but_never_visible_text(ask):
+    count = {"promptTokenCount": 10, "totalTokenCount": 20}
+    w, reply, _ = await ask(reply=stream(sse(piece({"thought": True, "text": MARKER}), last(usage=count))))
+    [(_, record)] = w.traces.written
+    assert "first_chunk_us" in record and "first_text_ms" not in record
+    assert "prompt_cache" not in record and "cache_read_tokens" not in record
+    assert MARKER not in reply.text + str(record)
 
 
 async def test_the_app_gets_claudes_events(ask):

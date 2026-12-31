@@ -1,6 +1,7 @@
 # Finding out what went wrong
 
-From the top folder:
+For a Mac gateway update, start with [delivery recovery](../../../local/gateway/DELIVERY.md#when-a-check-fails)
+and `make gateway-logs`. For Azure, use these commands from the top folder.
 
 ```shell
 make logs                     # what went wrong in the last day
@@ -39,6 +40,17 @@ A `call` line with `feature=read_aloud` is one reply the learner agreed to have 
 | `time_limit` | It took too long |
 | `provider_error` | OpenAI sent an error, or something unexpected |
 | `free_again`, `phone_left`, `not_set_up` | Stopped before OpenAI was asked. Nothing was counted |
+
+## An answer arrived but its trace is missing
+
+For a local release, use `make gateway-check` and `make gateway-logs`. Local rotating logs keep
+event names only. Check the app has a trace experiment, the private database bridge is up and the
+release uses the intended store. For an Azure release check the experiment and writer permissions.
+A successful provider sign-in says nothing about trace delivery. A trace failure never resends
+the question. Use [the local reporting guide](../../../docs/TRACES.md) for checks without a warehouse.
+
+The first event can be empty. Use `first_text_ms` for the wait for visible text. Tool-only answers
+can lack this measurement. A missing `prompt_cache` label means no usable count was reported.
 
 ## Why a request was refused
 

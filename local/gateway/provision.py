@@ -97,7 +97,7 @@ def renew(root):
     certificate, _ = pair(folder)
     data.setdefault("certificates", {})[name] = {
         "pem": (folder / "public.pem").read_text(),
-        "expires": certificate.not_valid_after_utc.isoformat(),
+        "expires": certificate.not_valid_after_utc.isoformat().replace("+00:00", "Z"),
     }
     save(path, json.dumps(data).encode(), replace=True)
     save(root / "candidate", name.encode(), replace=True)

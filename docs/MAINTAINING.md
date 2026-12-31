@@ -3,6 +3,12 @@
 Each change is one or two lines in one file. Make it in a pull request. Once merged, update your
 copy of `main` and run the command.
 
+For an optional [one-run Linux CI worker](../ci-jobs/README.md), start with the offline check.
+Check the application’s local privacy command and single-job workflow together.
+A separate named deployment and a separate approval for each run are required.
+After a timeout, follow [Check and recover](../ci-jobs/README.md#check-and-recover).
+Confirm the job has stopped and its one-use registration is gone before another trial.
+
 For a web address, follow [Connect and maintain an app domain](../app-domains/README.md). Those commands run on the Mac and keep the private list of domains out of settings backups.
 
 Every deploy below of an Azure or Databricks folder can also be the `infrastructure` workflow: merge and approve, or
@@ -79,6 +85,19 @@ Pick from the names in [`prices.py`](../services/ai-gateway/service/prices.py):
 3. `make deploy WHAT=ai-gateway`, then use that feature on a phone. After the first Foundry or
    Google model, wait a few minutes: a new permission needs them to be passed on.
 4. To go back, undo the line and run the same command.
+
+## Which checks run on a pull request and on main
+
+The scripts job runs on every change. It covers the local course, the Alpha
+controller and the runner scripts. A local gateway change also needs the
+gateway service tests, which import its code. A mixed change combines all
+affected folders. The selector checks both sides of a move. Shared infrastructure
+inputs such as settings, backend configuration or Terraform outside a known
+stack select every folder. On main, compare all commits in the push and expand
+any stack change to every folder. Other pushes still check the gateway service
+for the Mac delivery gate. Documentation and CI edits alone do not trigger
+Terraform. A missing revision or failed comparison stops CI. Add a case to `tests/make-test.sh` when changing
+these rules. Keep the required final check and the scripts job in place.
 
 ## Adding a service
 

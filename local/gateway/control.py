@@ -49,7 +49,7 @@ def release(which="current"):
     return private(ROOT / "releases" / rev, True)
 
 
-def stage(repo, root):
+def stage(repo, root, *, publish=True):
     def git(*args):
         return run("git", "-C", repo, *args)
 
@@ -63,8 +63,9 @@ def stage(repo, root):
         private(dest, True)
         if private(dest / "complete").read_text() != rev:
             raise ValueError("Incomplete release. Inspect before trying again.")
-        save(root / "staged", rev.encode(), replace=True)
-        return
+        if publish:
+            save(root / "staged", rev.encode(), replace=True)
+        return dest
     dest.mkdir(mode=0o700)
     # A virtual environment cannot be moved after creation. Publish the pointer last.
     for base, where in (
@@ -99,7 +100,9 @@ def stage(repo, root):
             file.chmod(0o700 if file.is_dir() or file.stat().st_mode & 0o100 else 0o600)
     run(dest / "venv/bin/python", "-IB", "-c", "import mlflow, psycopg, uvicorn, jwt")
     save(dest / "complete", rev.encode())
-    save(root / "staged", rev.encode(), replace=True)
+    if publish:
+        save(root / "staged", rev.encode(), replace=True)
+    return dest
 
 
 def command(folder, action, *args):
@@ -135,8 +138,25 @@ def loaded(job):
 
 
 def stop(job):
+    service = f"{DOMAIN}/{LABEL}{job}"
     if loaded(job)[0]:
-        run("launchctl", "bootout", f"{DOMAIN}/{LABEL}{job}")
+        info = run("launchctl", "print", service)
+        pid = re.search(rb"(?m)^\s*pid = ([1-9][0-9]*)\s*$", info)
+        run("launchctl", "bootout", service)
+        # launchd can return while the old worker is still draining requests.
+        end = time.monotonic() + 45
+        while True:
+            alive = bool(pid)
+            if pid:
+                try:
+                    os.kill(int(pid[1]), 0)
+                except ProcessLookupError:
+                    alive = False
+            if not alive and not loaded(job)[0]:
+                break
+            if time.monotonic() >= end:
+                raise RuntimeError("Previous job has not stopped")
+            time.sleep(0.25)
     (AGENTS / (LABEL + job + ".plist")).unlink(missing_ok=True)
 
 
@@ -181,6 +201,10 @@ def ready(folder, wait=60):
 def activate(which):
     target = release(which)
     old = release() if (ROOT / "current").exists() else None
+    config = ROOT / "tester-models.json"
+    if config.exists() or config.is_symlink():
+        # A typo or an incompatible release must not take down a working host.
+        run(*command(target, "check-tester"), env=clean())
     # Stop ingress while changing releases. Reconnecting is always explicit.
     stop("connector")
     stop("serve")
@@ -255,6 +279,13 @@ def connector(action):
 
 def main(action):
     os.umask(0o077)
+    if os.path.lexists(ROOT / "delivery-pending.json") and action not in ("logs", "check"):
+        raise RuntimeError("Review the interrupted delivery first")
+    if action == "tester-send":
+        # Use the installed client. Never hold the maintenance lock at a prompt.
+        private(ROOT, True)
+        subprocess.run(command(release(), "tester-send"), env=clean(), check=True)
+        return
     ROOT.mkdir(mode=0o700, exist_ok=True)
     private(ROOT, True)
     for name in ("certificates", "releases", "backups"):
@@ -262,8 +293,13 @@ def main(action):
         private(ROOT / name, True)
     with (ROOT / "control.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(ROOT / "delivery-pending.json") and action not in ("logs", "check"):
+            raise RuntimeError("Review the interrupted delivery first")
         if action == "stage":
             stage(REPO, ROOT)
+        elif action == "tester-check":
+            reply = run(*command(release("staged"), "check-tester"), env=clean())
+            print(reply.decode().strip())
         elif action == "prepare":
             provision.prepare(ROOT, REPO, os.environ["GATEWAY_HOST"])
         elif action == "renew":
@@ -272,6 +308,15 @@ def main(action):
             provision.bind(ROOT, REPO)
         elif action == "revert-cert":
             provision.revert_certificate(ROOT)
+        elif action in ("retention", "expire"):
+            days = os.environ.get("TRACE_RETENTION_DAYS", "0")
+            if action == "expire" and any(loaded(job)[0] for job in JOBS):
+                raise ValueError("Stop this gateway first")
+            state = "running" if loaded("bridge")[0] else "stopped"
+            reply = run(
+                *command(release("staged"), action, days, state), env=clean(), timeout=600
+            )
+            print(reply.decode().strip())
         elif action in ("database", "recover", "backup"):
             if loaded("serve")[0]:
                 raise ValueError("Stop this gateway first")

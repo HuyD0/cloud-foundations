@@ -6,7 +6,8 @@ when that is switched on, enforces spending limits, calls the model chosen for t
 records the numbers of each call. It does not record what was asked or answered. The model can be Claude, one of
 OpenAI's, one in Microsoft Foundry, or one of Google's Gemini models.
 
-This folder is the code. What it runs on is Terraform, in two other folders:
+For the local installation see [Mac gateway delivery](../../local/gateway/DELIVERY.md).
+It uses the same service code and separate release controls. The Azure installation uses these folders.
 
 | Folder | What it is |
 |---|---|
