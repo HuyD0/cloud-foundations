@@ -1,4 +1,4 @@
-# Alpha only. Keep the original access settings and image override.
+# Base profile. Only the reviewed Beta overlay changes the access settings.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: course}
@@ -18,12 +18,12 @@ spec:
             - {name: DRILL_TABLES_PREFIX, value: drill}
             - {name: AZURE_CLIENT_ID, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: client}}}
             - {name: AZURE_TENANT_ID, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: tenant}}}
-            - {name: AZURE_CLIENT_CERTIFICATE_PATH, value: /run/alpha/identity.pem}
+            - {name: AZURE_CLIENT_CERTIFICATE_PATH, value: /run/course/identity.pem}
             - {name: AZURE_TOKEN_CREDENTIALS, value: EnvironmentCredential}
             - {name: HTTPS_PROXY, value: "http://course-route:8128"}
             - {name: NO_PROXY, value: "127.0.0.1,localhost"}
           volumeMounts:
-            - {name: certificate, mountPath: /run/alpha, readOnly: true}
+            - {name: certificate, mountPath: /run/course, readOnly: true}
           readinessProbe:
             exec:
               command:
@@ -48,7 +48,7 @@ spec:
           imagePullPolicy: Never
           env: *tableEnv
           volumeMounts:
-            - {name: certificate, mountPath: /run/alpha, readOnly: true}
+            - {name: certificate, mountPath: /run/course, readOnly: true}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

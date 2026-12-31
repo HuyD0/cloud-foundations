@@ -18,7 +18,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from setup import CLIENT, KEY, ROOT, REPO, TABLES, expected, private, require, write_once
+from setup import ALPHA, BETA, REPO, TABLES, expected, private, require, write_once
 
 KEYS = {"docs": ("owner", "path"), "events": ("id",), "lessons": ("id",),
         "board": ("owner",), "summaries": ("owner", "week")}
@@ -184,17 +184,17 @@ def probe(module, connect):
     print("All five tables passed. Two owners, conditional progress, reconnect and cleanup verified.")
 
 
-def live_url():
-    private(ROOT)
-    values = json.loads(private(CLIENT).read_bytes())
+def live_url(target=ALPHA):
+    private(target.root)
+    values = json.loads(private(target.client).read_bytes())
     config = json.loads((REPO / "settings.json").read_bytes())
-    require(values["account"] == expected(config)[1] and values["tenant"] == config["tenant_id"],
+    require(values["account"] == expected(config, target)[1] and values["tenant"] == config["tenant_id"],
             "Refuse any other account.")
-    require(not (ROOT / "active").exists(), "This command is for an isolated first rehearsal.")
+    require(not (target.root / "active").exists(), "This command is for an isolated first rehearsal.")
     require(not any(os.environ.get(k) for k in ("AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PASSWORD",
-            "AZURE_AUTHORITY_HOST", "AZURE_FEDERATED_TOKEN_FILE")), "Use the isolated Alpha credential.")
+            "AZURE_AUTHORITY_HOST", "AZURE_FEDERATED_TOKEN_FILE")), "Use the isolated course credential.")
     os.environ.update(AZURE_TENANT_ID=values["tenant"], AZURE_CLIENT_ID=str(uuid.UUID(values["client"])),
-                      AZURE_CLIENT_CERTIFICATE_PATH=str(private(KEY)), AZURE_TOKEN_CREDENTIALS="EnvironmentCredential")
+                      AZURE_CLIENT_CERTIFICATE_PATH=str(private(target.key)), AZURE_TOKEN_CREDENTIALS="EnvironmentCredential")
     return "https://" + values["account"] + ".table.core.windows.net"
 
 
@@ -203,12 +203,13 @@ def main():
     parser.add_argument("command", choices=["probe"])
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--beta", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     logging.disable(logging.CRITICAL)
     require(not os.getenv("GITHUB_ACTIONS"), "Use the private Mac operator account.")
     with adapter(args.repo, args.revision) as module:
-        url = live_url()
+        url = live_url(BETA if args.beta else ALPHA)
         probe(module, lambda: module.TableStore(url, prefix="drill"))
 
 

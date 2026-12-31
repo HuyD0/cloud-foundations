@@ -17,6 +17,7 @@ import yaml
 HERE = Path(__file__).resolve().parents[1] / "local/course/tables"
 sys.path.insert(0, str(HERE))
 import cutover as op
+import beta_move as beta
 import runtime
 
 REV, OLD = "b" * 40, "a" * 40
@@ -120,6 +121,60 @@ class Switch(unittest.TestCase):
         with self.assertRaises(ValueError):
             runtime.snapshot(store)
 
+    def test_beta_paths_cannot_change_the_approved_image_or_alpha(self):
+        from copy import deepcopy
+        course = deepcopy(self.before)
+        course.update(project=beta.NS, destination=dict(namespace=beta.NS, server="https://kubernetes.default.svc"))
+        course["source"].update(path="local/course/beta/workload", kustomize={"images": [IMAGE]})
+        login = deepcopy(course)
+        login["project"] = beta.LOGIN
+        login["source"].pop("kustomize")
+        login["source"]["path"] = "local/course/beta/proxy"
+        login["syncPolicy"]["automated"]["prune"] = False
+        after, proxy = beta.profiles(course, login, REV, REPO)
+        for spec in (after, proxy):
+            self.assertFalse(spec["syncPolicy"]["automated"]["prune"])
+            self.assertEqual(spec["source"]["targetRevision"], REV)
+            self.assertEqual(spec["destination"]["namespace"], beta.NS)
+        self.assertEqual(after["source"]["kustomize"], {"images": [IMAGE]})
+        self.assertEqual(after["source"]["path"], op.web.BETA_TABLES_PATH)
+        self.assertEqual(proxy["source"]["path"], "local/course/home/proxy")
+        self.assertEqual(beta.stopped(after)["source"]["kustomize"]["replicas"], [{"name":"course","count":0}])
+        self.assertNotIn("replicas", after["source"]["kustomize"])
+        for target, change in ((course["destination"], {"namespace": op.NS}),
+                               (course["source"], {"repoURL": "other"}),
+                               (course["source"]["kustomize"], {"patches": []}),
+                               (login["source"], {"targetRevision": REV}),
+                               (login["syncPolicy"]["automated"], {"prune": True})):
+            with patch.dict(target, change), self.assertRaises(SystemExit):
+                beta.profiles(course, login, REV, REPO)
+
+    def test_beta_requires_two_matching_release_receipts(self):
+        image = dict(commit=OLD, digest="sha256:" + "a"*64)
+        record = {"after": image, "candidate": image}
+        with patch.object(op.web, "live", return_value=image), patch.object(op.web, "read", return_value=record), \
+                patch.object(op.web, "check_source") as source:
+            self.assertEqual(beta.confirmed(CONFIG, **image), image)
+            source.assert_called_once()
+            with self.assertRaises(SystemExit):
+                beta.confirmed(CONFIG, REV, image["digest"])
+            record["after"] = {}
+            with self.assertRaises(SystemExit):
+                beta.confirmed(CONFIG, **image)
+
+    def test_beta_recovery_never_reverts_new_writes(self):
+        with patch.object(beta, "ROOT", self.base), patch.object(beta, "JOURNAL", self.base / "journal"), \
+                patch.object(op, "get") as get, patch.object(beta, "profiles", return_value=({}, {})), \
+                patch.object(op, "change") as change:
+            (self.base / "active").touch()
+            journal = {name: {"spec": {}, "uid": "one"} for name in (beta.NS, beta.LOGIN)}
+            beta.JOURNAL.write_text(json.dumps({**journal, "revision": REV}))
+            beta.JOURNAL.chmod(0o600)
+            get.return_value = {"metadata":{"uid":"one"}, "spec":{"egress":[op.ROUTE]}}
+            with self.assertRaises(SystemExit):
+                beta.finish(CONFIG, False)
+            change.assert_not_called()
+
     def test_private_route(self):
         route = list(yaml.safe_load_all((HERE / "workload/route.yaml").read_text()))[1]
         pod = route["spec"]["template"]["spec"]
@@ -172,6 +227,28 @@ class Switch(unittest.TestCase):
         beta = subprocess.check_output(["kubectl", "kustomize", HERE.parent / "beta/workload"])
         self.assertNotIn(b"course-tables-runtime", beta)
         self.assertIn(b"psycopg.connect", beta)
+
+        shared = subprocess.check_output(["kubectl", "kustomize", HERE / "beta"])
+        docs = {o["metadata"]["name"]: o for o in yaml.safe_load_all(shared) if o["kind"] == "Deployment"}
+        self.assertEqual(set(docs), {"course", "course-route"})
+        for obj in docs.values():
+            self.assertEqual(obj["metadata"]["namespace"], "local-course-beta")
+        course, probe = docs["course"]["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(course["readinessProbe"]["failureThreshold"], 1)
+        env = {e["name"]: e for e in course["env"]}
+        self.assertEqual(env["DRILL_ACCESS"]["value"], "approval")
+        self.assertEqual(env["DRILL_COURSE_DEFAULT"]["value"], "lessons")
+        self.assertEqual(env["DRILL_ADMINS"]["valueFrom"]["secretKeyRef"],
+                         {"name": "course-home-access", "key": "admins"})
+        self.assertEqual(env["DRILL_DATABASE_URL"]["valueFrom"]["secretKeyRef"]["name"], "course-tables-runtime")
+        self.assertEqual(env["DRILL_IDENTITY"]["value"], "drill.server.identity:entra_proxy")
+        route, = docs["course-route"]["spec"]["template"]["spec"]["containers"]
+        self.assertIn({"name": "COURSE_TIER", "value": "beta"}, route["env"])
+        code = route["command"][-1].split("async def relay")[0].replace("logging.disable(logging.CRITICAL)", "")
+        for tier, other in [("beta", "stca"), ("alpha", "stcb")]:
+            endpoint = "https://" + other + "a" * 20 + ".table.core.windows.net"
+            with patch.dict(os.environ, ENDPOINT=endpoint, COURSE_TIER=tier), self.assertRaises(ValueError):
+                exec(code, {})
 
 
 if __name__ == "__main__":

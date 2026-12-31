@@ -1,5 +1,8 @@
 """Private app code and credentials are never required by public CI."""
 from contextlib import redirect_stdout
+import hashlib
+import json
+import uuid
 from copy import deepcopy
 import io
 import os
@@ -11,6 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/course/tables"))
 import setup as operator
 import records
+import beta_copy as beta
 
 SETTINGS = dict(subscription_id="example", location_short="test", location="example", environment="test")
 
@@ -81,6 +85,78 @@ class Isolation(unittest.TestCase):
         del data["summaries"]
         with self.assertRaises(SystemExit):
             records.ordered(data)
+
+    def test_beta_has_separate_identity_and_state(self):
+        old = operator.ALPHA
+        new = operator.BETA
+        self.assertNotEqual(old.root, new.root)
+        self.assertNotEqual(old.stack, new.stack)
+        for file in ("main.tf", "versions.tf", "tests/access.tftest.hcl"):
+            alpha = (old.stack / file).read_text()
+            expected = alpha.replace("alpha", "beta").replace("Alpha", "Beta").replace("stca", "stcb")
+            expected = expected.replace("state from Beta", "state from Alpha")
+            self.assertEqual((new.stack / file).read_text(), expected)
+        name, account = operator.expected(SETTINGS, new)
+        self.assertTrue(account.startswith("stcb"))
+        base = json.dumps(fixture()).replace("alpha", "beta")
+        plan = json.loads(base.replace(operator.expected(SETTINGS)[1], account))
+        with redirect_stdout(io.StringIO()):
+            operator.audit(plan, SETTINGS, "public", new)
+        with self.assertRaises(SystemExit):
+            operator.audit(fixture(), SETTINGS, "public", new)
+        with self.assertRaises(SystemExit):
+            self.audit(plan)
+        plan["resource_changes"][5]["change"]["actions"] = ["update"]
+        with self.assertRaises(SystemExit):
+            operator.audit(plan, SETTINGS, "public", new)
+
+    def test_beta_source_is_the_sibling_public_site_only(self):
+        policy = dict(hostname="course.example.invalid", admins=["one", "two"])
+        endpoint = "https://source.table.core.windows.net"
+        env = dict(DRILL_HOME_ORIGIN="https://example.invalid", DRILL_DATABASE_URL=endpoint,
+                   DRILL_USER_HEADER="x-ms-client-principal-id", DRILL_ACCESS="approval",
+                   DRILL_ADMINS="two,one", DRILL_COURSE_DEFAULT="lessons")
+
+        def check(values):
+            app = dict(hosts=[policy["hostname"]], env=[dict(name=k, value=v) for k, v in values.items()])
+            return beta.source_info([app], policy, SETTINGS)
+
+        self.assertEqual(check(env)[:2], (endpoint, "drill"))
+        for tier in (operator.ALPHA, operator.BETA):
+            account = operator.expected(SETTINGS, tier)[1]
+            with self.assertRaises(SystemExit):
+                check(dict(env, DRILL_DATABASE_URL=f"https://{account}.table.core.windows.net"))
+        for key in env:
+            with self.assertRaises(SystemExit):
+                check({**env, key: "different"})
+
+    def test_full_beta_access_comparison(self):
+        one, two, visitor, waiting, removed, learner = [str(uuid.UUID(int=i)) for i in range(1, 7)]
+        admins = {one, two}
+        data = {name: [] for name in operator.TABLES}
+        for who, fields in ((visitor, {}), (waiting, {"out": 1}), (removed, {"state": "removed"}),
+                            (learner, {"state": "approved", "ai": 7})):
+            short = hashlib.sha1(who.encode(), usedforsecurity=False).hexdigest()[:16]
+            data["docs"].append(dict(owner="local", path="/people/" + short,
+                                     body=json.dumps(dict(key=who, **fields)), updated_at=1.0))
+        data["docs"].append(dict(owner=learner, path="progress", body='{"step":2}', updated_at=2.0))
+        original = deepcopy(data)
+        after = deepcopy(data)
+        after["docs"].reverse()
+        result = beta.compare(data, after, admins)["stringData"]
+        self.assertEqual(set(result["admins"].split(",")), admins)
+        self.assertEqual(set(result["allowed"].splitlines()), admins | {visitor, waiting, learner})
+        self.assertEqual([x[2] for x in beta.roster(data, admins)], ["approved", "waiting", "removed", "approved"])
+        self.assertEqual(data, original)
+        for index, change in [(3, {"ai": 8}), (2, {"state": "approved"}), (4, {"step": 1})]:
+            changed = deepcopy(data)
+            row = changed["docs"][index]
+            row["body"] = json.dumps({**json.loads(row["body"]), **change})
+            with self.assertRaises(SystemExit):
+                beta.compare(data, changed, admins)
+        data["docs"].pop(3)
+        with self.assertRaises(SystemExit):
+            beta.roster(data, admins)
 
     def test_private_output_refuses_replacement(self):
         with tempfile.TemporaryDirectory() as temp:

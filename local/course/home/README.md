@@ -1,5 +1,7 @@
 # Prepare the shared website on a Mac
 
+For a website offering signed-in lessons by default, use the [Beta Tables procedure](../../../course-beta-tables/README.md). The PostgreSQL example below assumes approval is required and cannot infer a lesson-only decision from a missing state.
+
 This optional profile keeps the existing public homepage links and app approvals while
 moving the course server behind its own sign-in proxy. The normal Alpha and Beta do not
 select it. Keep the original host, login, domain verification, storage and recovery route
@@ -41,8 +43,9 @@ Do not apply the rendered example or put real settings in a pull request.
    [The gateway](../beta/proxy/upstream.conf) strips browser identity headers. The course
    needs its new `drill.server.identity:entra_proxy` provider. Never expose its raw port.
 3. The app's own approval records decide who gets lessons. An approved learner should
-   see previous progress. A signed-in visitor without approval must be able to request
-   access without reading lessons. A removed account stays blocked. The current owner-only
+   see previous progress. In the approval-only profile a visitor must be able to request
+   access without reading lessons. The Tables profile preserves the website’s
+   lesson-only default for known visitors with no prior decision or removal. A removed account stays blocked. The standard owner-only
    login cannot admit other learners. Keep the login list separate from the admin list.
    Adding an administrator to admit a learner would give that person control of the site.
 4. Signing out clears the proxy cookie and returns to the configured homepage.
@@ -50,6 +53,104 @@ Do not apply the rendered example or put real settings in a pull request.
    The [proxy endpoints](https://oauth2-proxy.github.io/oauth2-proxy/features/endpoints/)
    and [API route options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/)
    describe this distinction. A signed-out app list gets a 401 with a fixed allowed origin.
+
+## Preserve both administrators and existing learners
+
+Only the shared profile uses this procedure. Standard Beta and Alpha keep their own
+settings. The shared site has two decisions to make. The proxy checks who can sign
+in. The course checks what that person can do. A learner may open their saved lesson
+without gaining the power to approve another person.
+
+| Account when the copy is taken | Sign in | Lessons | Manage people |
+|---|---|---|---|
+| Either named administrator | Yes | Yes | Yes |
+| Approved learner | Yes | Yes, under the same directory ID | No |
+| Explicitly waiting for approval | Yes | Only after approval | No |
+| Known visitor without a decision or prior removal | Yes | Only on the lesson-default profile | No |
+| Removed or unlisted account | No | No | No |
+
+This is a migration of existing accounts. A new visitor who has never signed in
+cannot request access through this list. Resolve new registrations separately before
+replacing a site that accepts them. A later removal in the app still blocks lessons,
+but a signed-in user may have other apps. Review the proxy list as well when revoking
+site access. Never grant admin rights to add someone to the sign-in list.
+
+### Prepare privately
+
+Use Python 3.11 or newer from the infrastructure repository. Store inputs outside Git
+in a private folder on the Mac (mode 700, files 600). Keep them away from Actions,
+Terraform state, logs and Drive. The existing Beta settings stay in their protected
+location. Set `BETA` to that file if it lives in a different checkout.
+
+The private `policy.json` contains exactly three fields. Copy `directory` from the
+source app's `sign_in.tenant_id`, `hostname` from `custom_hostname` and `admins` from
+the two explicitly reviewed source administrator object IDs. Match the source settings
+again before the move. The original Beta owner must be one of the two. Stop if
+group-based admins, a different directory or another access policy are in use.
+An email, display name or saved course record cannot add an administrator.
+
+```sh
+umask 077
+ACCESS="$HOME/Library/Application Support/foundations-course-access"
+BETA="local/course/beta/private.json"
+python3 -IB local/course/home/access.py --beta "$BETA" --policy "$ACCESS/policy.json"
+```
+
+This first check reads local files only. It should confirm the two administrators
+and say that the learners still need comparison. It cannot prove who is in a live
+directory. The private policy is a reviewed input. Keep an independent copy under
+the same access controls as the source configuration.
+
+### Compare two independent copies
+
+Only after a separately approved transfer, use the verified source copy and the
+independently restored destination, with writes paused. Follow the app's migration
+guide for the full data comparison. Both isolated PostgreSQL databases must already
+contain the course in the `drill` schema with the default app owner. The application
+rehearsal's temporary schema and the reporting copy are unsuitable as direct inputs.
+The example uses two operator-selected local Docker containers with the database
+named `course`. Check their identities first. Never point these commands at Azure,
+the active cluster or a real learner database without approval.
+
+```sh
+# SOURCE_COPY and RESTORED_COPY identify separate, verified local containers.
+(
+  set -eu
+  umask 077
+  test "${SOURCE_COPY:?}" != "${RESTORED_COPY:?}"
+  run=$(mktemp -d "$ACCESS/check.XXXXXXXX")
+  docker exec -i "$SOURCE_COPY" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d course -f - \
+    < local/course/home/people.sql > "$run/source.json"
+  docker exec -i "$RESTORED_COPY" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d course -f - \
+    < local/course/home/people.sql > "$run/restored.json"
+  python3 -IB local/course/home/access.py --beta "$BETA" --policy "$ACCESS/policy.json" \
+    --source "$run/source.json" --restored "$run/restored.json" --write "$run/access.json"
+)
+```
+
+[The read-only query](people.sql) extracts each People path, directory ID and
+decision. On this PostgreSQL profile a first visit without a decision means waiting. [The comparison](access.py)
+checks each path against the app's short ID and compares the full IDs and states in
+both directions, regardless of order. An empty list, a duplicate, more than 10,000
+rows, an unexpected state, a removed admin or a mismatch stops preparation.
+Investigate the source or repeat the restore. Never repair this by discarding rows.
+Two equal files alone cannot prove that the right databases were selected.
+
+Without `--write`, comparison prints counts only. With it, the command creates one
+new private file and refuses to overwrite an old result. It never applies it.
+Treat this file as sensitive. Before a separately approved rollout, create the
+immutable `course-home-access` Secret from that reviewed file in the local Beta
+namespace only. Use `kubectl create` in the verified local context. Avoid logging
+the manifest. The proxy mounts only the allowed IDs. The course reads only the
+administrator field and keeps its original database credential. Without the Secret
+the shared pods cannot start. Leave the existing owner-only Secrets intact.
+
+Keep the site private during the change. Test both admins and an ordinary learner
+against the restored database. Check waiting, removed and unlisted accounts too.
+For a later roster revision, compare new copies and use a fresh versioned Secret
+name in both reviewed overlays before rolling them together. Preserve the old
+selection for rollback. Do not overwrite a live list or delete a mounted Secret.
+Return to the standard pair of paths to recover the owner-only rehearsal.
 
 ## Before any switch
 
@@ -61,7 +162,8 @@ Do not apply the rendered example or put real settings in a pull request.
   applications. The ordinary course template enables it for the workload.
 * After review, use the matching pinned infrastructure revision for the existing course
   and login Argo applications. Their candidate paths are `local/course/home/workload`
-  and `local/course/home/proxy`. Supply the privately rendered ConfigMap first and
+  and `local/course/home/proxy`. Supply the private homepage ConfigMap and reviewed
+  access Secret first and
   preserve the exact image override. Review the difference before sync. The profile
   inherits the retained disk, database settings, restricted network and login rules.
   It creates no database, tunnel or public record. A change to the configuration requires

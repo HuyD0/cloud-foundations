@@ -14,5 +14,6 @@ patches:
             containers:
               - name: course
                 env:
+                  - {name: DRILL_ADMINS, valueFrom: {secretKeyRef: {name: course-home-access, key: admins}}}
                   - {name: DRILL_IDENTITY, value: "drill.server.identity:entra_proxy"}
                   - {name: DRILL_HOME_ORIGIN, valueFrom: {configMapKeyRef: {name: course-home, key: origin}}}

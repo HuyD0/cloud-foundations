@@ -158,6 +158,17 @@ class Release(unittest.TestCase):
         changes = json.loads(kube.call_args.args[-1])
         self.assertEqual([c["path"] for c in changes if c["op"] != "test"], ["/spec/source/kustomize/images/0"])
 
+        course["spec"]["source"]["path"] = web.BETA_TABLES_PATH
+        with self.assertRaises(web.Hold):
+            web.selected(web.BETA, CONFIG)
+        web.save("beta-tables.json", {"revision": BEFORE["config"], "support": OLD})
+        self.assertEqual(web.selected(web.BETA, CONFIG)[1], OLD)
+        with self.assertRaises(web.Hold):
+            web.replace(web.BETA, CONFIG, dict(BEFORE, shared_home=True), AFTER)
+        web.save("shared-home.json", {"revision": OLD})
+        with self.assertRaises(web.Hold):
+            web.selected(web.BETA, CONFIG)
+
     def test_shared_image_probe_requires_both_apps_and_engine(self):
         shop = self.base / "shopping"
         shop.mkdir()

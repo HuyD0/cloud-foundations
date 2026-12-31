@@ -27,7 +27,7 @@ import install_release as installer
 import records
 import release as web
 import restore
-from setup import CLIENT, KEY, REPO, ROOT, TABLES, private, require, write_once
+from setup import KEY, REPO, ROOT, TABLES, private, require, write_once
 
 NS = web.ALPHA
 CHOICE = web.BASE / "alpha-tables.json"
@@ -49,28 +49,28 @@ def k(*args, data=None, ns=NS):
     return run("kubectl", "--request-timeout=60s", "-n", ns, *args, data=data)
 
 
-def get(kind, name):
-    return json.loads(k("get", kind, name, "-o", "json", ns="argocd" if kind == "application" else NS))
+def get(kind, name, *, ns=NS):
+    return json.loads(k("get", kind, name, "-o", "json", ns="argocd" if kind == "application" else ns))
 
 
-def change(kind, obj, changes):
+def change(kind, obj, changes, *, ns=NS):
     metadata = obj["metadata"]
     tests = [{"op": "test", "path": "/metadata/" + key, "value": metadata[key]}
              for key in ("uid", "resourceVersion")]
     k("patch", kind, metadata["name"], "--type=json", "--patch-file=/dev/stdin",
-      data=json.dumps(tests + changes).encode(), ns="argocd" if kind == "application" else NS)
+      data=json.dumps(tests + changes).encode(), ns="argocd" if kind == "application" else ns)
 
 
-def policy(old, new, was_open, open_now):
-    obj = get("networkpolicy", "course")
+def policy(old, new, was_open, open_now, *, ns=NS):
+    obj = get("networkpolicy", "course", ns=ns)
     spec = obj["spec"]
     require(spec["podSelector"] == {"matchLabels": {"app": "course"}}
             and set(spec["policyTypes"]) == {"Ingress", "Egress"}
             and spec.get("ingress", []) == (LOGIN if was_open else []) and spec["egress"] == [old],
-            "Unexpected source policy. Inspect Alpha.")
+            "Unexpected source policy. Inspect the course.")
     change("networkpolicy", obj, [
         {"op": "add", "path": "/spec/ingress", "value": LOGIN if open_now else []},
-        {"op": "replace", "path": "/spec/egress", "value": [new]}])
+        {"op": "replace", "path": "/spec/egress", "value": [new]}], ns=ns)
 
 
 def profiles(before, revision):
@@ -95,45 +95,49 @@ def select(journal, old, new):
     change("application", app, [{"op": "replace", "path": "/spec", "value": new}])
 
 
-def wait(spec, *, stopped=False):
+def wait(spec, *, stopped=False, ns=NS):
     for _ in range(90):
-        app = get("application", NS)
-        require(app["spec"] == spec, "Alpha changed during rollout.")
+        app = get("application", ns)
+        require(app["spec"] == spec, "Course changed during rollout.")
         sync = app.get("status", {}).get("sync", {})
         if sync.get("status") == "Synced" and sync.get("comparedTo", {}).get("source") == spec["source"]:
             if stopped:
-                if (get("deploy", "course")["spec"]["replicas"] == 0
-                        and not k("get", "pods", "-l", "app=course", "-o", "name").strip()):
+                if (get("deploy", "course", ns=ns)["spec"]["replicas"] == 0
+                        and not k("get", "pods", "-l", "app=course", "-o", "name", ns=ns).strip()):
                     return
             elif (app["status"]["health"]["status"] == "Healthy"
-                  and get("deploy", "course")["status"].get("readyReplicas") == 1):
+                  and get("deploy", "course", ns=ns)["status"].get("readyReplicas") == 1):
                 return
         time.sleep(3)
     raise SystemExit("Timed out. Keep access closed and inspect the migration journal.")
 
 
-def bootstrap(url):
-    client = json.loads(private(CLIENT).read_bytes())
-    values = {"identity": private(KEY).read_bytes(), "client": client["client"].encode(),
+def bootstrap(url, *, ns=NS):
+    from setup import ALPHA, BETA
+    target = {web.ALPHA: ALPHA, web.BETA: BETA}[ns]
+    client = json.loads(private(target.client).read_bytes())
+    values = {"identity": private(target.key).read_bytes(), "client": client["client"].encode(),
               "tenant": client["tenant"].encode(), "endpoint": url.encode()}
     secret = dict(apiVersion="v1", kind="Secret", type="Opaque", immutable=True,
-                  metadata=dict(name="course-tables-runtime", namespace=NS),
+                  metadata=dict(name="course-tables-runtime", namespace=ns),
                   data={name: base64.b64encode(data).decode() for name, data in values.items()})
-    k("create", "-f", "-", data=json.dumps(secret).encode())
-    k("create", "-f", str(HERE / "route-policy.yaml"))
+    rule = yaml.safe_load((HERE / "route-policy.yaml").read_bytes())
+    rule["metadata"]["namespace"] = ns
+    for obj in (secret, rule):
+        k("create", "-f", "-", data=json.dumps(obj).encode(), ns=ns)
 
 
-def pg_archive():
+def pg_archive(*, ns=NS, root=ROOT):
     def sql(query):
-        return k("exec", "-i", "deploy/postgres", "--", *restore.PSQL, data=query)
+        return k("exec", "-i", "deploy/postgres", "--", *restore.PSQL, data=query, ns=ns)
 
     require(not sql(b"SELECT 1 FROM pg_stat_activity WHERE datname=current_database() "
                     b"AND pid<>pg_backend_pid() AND backend_type='client backend';").strip(),
             "Other database sessions are present.")
     actual = sql(b"SELECT tablename FROM pg_tables WHERE schemaname='drill' ORDER BY tablename;")
     require(actual.decode().splitlines() == sorted(TABLES), "Unexpected source tables.")
-    archive = k("exec", "deploy/postgres", "--", *restore.DUMP)
-    write_once(ROOT / "before.dump", archive)
+    archive = k("exec", "deploy/postgres", "--", *restore.DUMP, ns=ns)
+    write_once(root / "before.dump", archive)
     rows = restore.restored(archive)
     require(rows == records.ordered(json.loads(sql(restore.EXPORT))), "Source and restored dump differ.")
     return rows, archive
