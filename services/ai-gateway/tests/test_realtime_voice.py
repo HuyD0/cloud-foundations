@@ -519,3 +519,34 @@ async def test_only_an_alpha_reading_is_marked_as_one(enabled, monkeypatch, capl
     assert (await ask(enabled, PAID, await offer(enabled))).status_code == 200
     line, = lines(caplog, "call")
     assert line.get("app_channel") == ("alpha" if alpha else None)
+
+
+@pytest.mark.parametrize("case", ["free_share", "reserving", "uncertain_hold"])
+async def test_a_storage_failure_after_a_yes_still_leaves_one_record(enabled, monkeypatch, caplog, case):
+    w = enabled
+    yes = await offer(w)
+    reserve = w.gateway.ledger.reserve
+    traced = []
+
+    async def trace(experiment, record, start):
+        traced.append(record["outcome"])
+
+    async def fail(*args, **kwargs):
+        if case == "uncertain_hold":
+            raise Unsure(await reserve(*args, **kwargs))
+        raise StoreError
+
+    if case == "free_share":
+        monkeypatch.setattr(w.gateway.speech, "shared_limit_reached", fail)
+    else:
+        monkeypatch.setattr(w.gateway.ledger, "reserve", fail)
+    monkeypatch.setattr(w.gateway, "_trace", trace)
+    assert (await ask(w, PAID, yes)).status_code == 503
+    await w.quiet()
+    line, = lines(caplog, "call")
+    assert (line["feature"], line["outcome"], line["status"]) == ("read_aloud", "store_failed", 503)
+    assert line["cost_micros"] == 0 and traced == ["store_failed"]
+    assert len(lines(caplog, "store_failed")) == 1 and not w.sent
+    held = [r["spent"] for (part, key), (r, _) in w.store.rows.items()
+            if part == "spend" and key.startswith("voice_openai_")]
+    assert held == ([0] if case == "uncertain_hold" else [])

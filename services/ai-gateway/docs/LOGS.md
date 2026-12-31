@@ -40,6 +40,7 @@ A `call` line with `feature=read_aloud` is one reply the learner agreed to have 
 | `time_limit` | It took too long |
 | `provider_error` | OpenAI sent an error, or something unexpected |
 | `free_again`, `phone_left`, `not_set_up` | Stopped before OpenAI was asked. Nothing was counted |
+| `store_failed` | The spending records could not be reached, so OpenAI was not asked. If an `unsettled` line follows, the full US$0.16 may still be held |
 
 ## An answer arrived but its trace is missing
 

@@ -1036,6 +1036,9 @@ async def _read_realtime(gateway: Gateway, request: Request, request_id: str) ->
             httpx.HTTPError) as exc:
         note("not_set_up" if isinstance(exc, providers.ConfigError) else _reason(exc), 503)
         raise _unavailable("speech is unavailable") from None
+    except StoreError:
+        note("store_failed", 503)
+        raise
     if not spent:
         note("free_again", 409)
         raise Problem(409, "invalid_request_error", "the free voice is available again")
@@ -1057,6 +1060,10 @@ async def _read_realtime(gateway: Gateway, request: Request, request_id: str) ->
     except Unsure as exc:
         # Storage may have written the hold. No request went to the model.
         gateway.spawn(gateway._settle(exc.reservation, 0))
+        note("store_failed", 503)
+        raise
+    except StoreError:
+        note("store_failed", 503)
         raise
 
     reading = realtime_voice.Reading()
