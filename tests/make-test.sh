@@ -76,9 +76,16 @@ picks "the gateway without its service" '["ai-gateway"]' ai-gateway/main.tf
 picks "the service without the gateway" '["services/ai-gateway"]' services/ai-gateway/service/app.py
 picks "the chosen models matter to both" '["ai-gateway","services/ai-gateway"]' ai-gateway/models.auto.tfvars
 picks "docs need no folder" '[]' README.md docs/a.md
+picks "course and runner checks run in scripts" '[]' local/course/application.yaml runners/runner.py
+picks "alpha checks run in scripts" '[]' tests/alpha-test.py tools/alpha.py
+picks "local gateway keeps the service tests" '["services/ai-gateway"]' local/gateway/delivery.py
+picks "mixed paths are a union" '["azure","services/ai-gateway"]' local/gateway/runtime.py azure/main.tf
+picks "newline stays inside a single service path" '["services/ai-gateway"]' $'local/gateway/one\nazure/fake.py'
+picks "new shared runner inputs need a review" "$every" runners/new.py
 picks "shared settings matter to all" "$every" settings.json
 picks "the checks themselves matter to all" "$every" .github/workflows/checks.yml azure/main.tf
 picks "an unknown place matters to all" "$every" somewhere/new.txt
+if [ "$(tools/changed-folders.sh HEAD)" != "$every" ]; then echo "FAIL empty comparison"; exit 1; fi
 if [ "$(tools/changed-folders.sh)" != "$every" ]; then echo "FAIL no base means every folder"; exit 1; fi
 if tools/changed-folders.sh no-such-commit >/dev/null 2>&1; then echo "FAIL an unknown base was accepted"; exit 1; fi
 echo "ok   no base means every folder, and an unknown one is an error"

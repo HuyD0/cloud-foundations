@@ -13,11 +13,20 @@ all="$(make --silent --no-print-directory folders)"
 if [ -z "$base" ]; then
   picked="$all"
 else
-  changed="$(git diff --name-only --no-renames "$base" HEAD)"
+  # Keep odd filenames intact, and let a failed diff stop the job before reading its output.
+  changed="$(mktemp)"
+  trap 'rm -f "$changed"' EXIT
+  git diff --name-only --no-renames --no-ext-diff -z "$base" HEAD -- >"$changed"
   picked=""
-  while IFS= read -r file; do
+  if [ ! -s "$changed" ]; then picked="$all"; fi
+  while IFS= read -r -d '' file; do
     case "$file" in
-      "" | docs/*) continue ;;
+      docs/*.md) continue ;;
+      # The mandatory scripts job tests the course, Mac runners and Alpha controller.
+      local/course/* | tests/course*-test.py | tools/alpha.py | tools/alpha_replay.py | tests/alpha-test.py | \
+      runners/runner.py | runners/manage.py | runners/README.md | tests/runner-test.py) continue ;;
+      # The service suite also imports the local gateway and reads its fixtures.
+      local/gateway/*) picked="$picked services/ai-gateway"; continue ;;
       ai-gateway/models.auto.tfvars) picked="$picked services/ai-gateway" ;; # its tests read this file
     esac
     case "$file" in
@@ -30,7 +39,7 @@ else
     done
     if [ -z "$found" ]; then picked="$all"; break; fi
     picked="$picked $found"
-  done <<<"$changed"
+  done <"$changed"
 fi
 
 list=""
