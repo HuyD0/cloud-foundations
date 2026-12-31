@@ -8,6 +8,7 @@ import time
 import uuid
 
 from records import ordered
+from runtime import validate_receipts
 from setup import TABLES, require
 
 POSTGRES = "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -63,11 +64,18 @@ def restored(dump):
 
 
 def recover_snapshot(archive, dump):
-    """Rebuild all five collections on a scratch copy of the original schema only."""
+    """Rebuild all five collections in an isolated scratch database."""
     rows = ordered(json.loads(gzip.decompress(archive)))
+    for name, group in rows.items():
+        for row in group:
+            validate_receipts(name, row)
+    receipts = any("saves" in row for row in rows["docs"])
     with isolated() as run:
         run("pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--schema-only",
             "-U", "postgres", "-d", "course", data=dump)
+        if receipts:
+            # json_populate_recordset would silently skip this Tables-only field.
+            run(*PSQL, data=b"ALTER TABLE drill.docs ADD COLUMN saves text;")
         for name in TABLES:
             for group in range(0, len(rows[name]), 100):
                 # Only hex enters the SQL syntax. Never interpolate learner text.
@@ -75,5 +83,20 @@ def recover_snapshot(archive, dump):
                 sql = (f"INSERT INTO drill.{name} SELECT * FROM json_populate_recordset(NULL::drill.{name},"
                        f"convert_from(decode('{encoded}', 'hex'), 'UTF8')::json);")
                 run(*PSQL, data=sql.encode())
-        require(ordered(json.loads(run(*PSQL, data=EXPORT))) == rows, "Restored rows differ.")
-    return rows
+        recovered = ordered(json.loads(run(*PSQL, data=EXPORT)))
+        if receipts:
+            # An absent property becomes SQL NULL. Explicit nulls were rejected above.
+            for row in recovered["docs"]:
+                if row["saves"] is None:
+                    del row["saves"]
+        require(recovered == rows, "Restored rows differ.")
+        # PostgreSQL exports whole seconds as 2 even for a double stored as 2.0.
+        # Equality above must hold before restoring the archived number type.
+        for name in TABLES:
+            for original, actual in zip(rows[name], recovered[name], strict=True):
+                for field, value in actual.items():
+                    if type(value) is int and type(original[field]) is float:
+                        actual[field] = float(value)
+        require(json.dumps(recovered, sort_keys=True, allow_nan=False) ==
+                json.dumps(rows, sort_keys=True, allow_nan=False), "Restored types differ.")
+    return recovered

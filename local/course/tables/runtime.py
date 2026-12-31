@@ -2,17 +2,86 @@
 import gzip
 import json
 import logging
+import math
 import os
 import re
 import sys
 import urllib.request
 
 
+# This file also runs by itself inside the web image. Keep the copy and backup
+# on the same encoding, including fields omitted by the app's every_row view.
+def validate_receipts(name, row):
+    if "saves" not in row:
+        return
+    text = row["saves"]
+    if name != "docs" or type(text) is not str or len(text) > 50 * 33 - 1:
+        raise ValueError("Unexpected save receipts.")
+    # The writer appends uuid4().hex and retains the last 50 in order.
+    items = text.split(" ")
+    if (not 1 <= len(items) <= 50 or len(set(items)) != len(items)
+            or not all(re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", item) for item in items)):
+        raise ValueError("Malformed save receipts.")
+
+
+def entity(module, name, row):
+    validate_receipts(name, row)
+    expected = set(module.TABLES[name])
+    if "saves" in row:
+        expected.add("saves")
+    if set(row) != expected:
+        raise ValueError("Unexpected columns.")
+    for key, kind in module.TABLES[name].items():
+        value = row[key]
+        if kind == "text" and type(value) is str:
+            continue
+        if kind == "number" and type(value) in (int, float) and math.isfinite(value):
+            continue
+        if kind == "whole" and type(value) is int:
+            continue
+        raise ValueError("Unexpected column type.")
+    data = dict(row)
+    if name == "lessons":
+        partition, key = "lessons", module.key(row["id"])
+    elif name == "board":
+        partition, key = "board", module.key(row["owner"])
+    else:
+        partition = module.key(row["owner"])
+        if name == "events":
+            key = module._moment(row["at"]) + "-" + module.key(row["id"])
+        else:
+            key = module.key(row["week" if name == "summaries" else "path"])
+    for field in ("body", "detail", "summary", "facts"):
+        if field in data:
+            data.update(module._pack(field, data.pop(field)))
+    for field, kind in module.TABLES[name].items():
+        if kind == "number":
+            data[field] = float(row[field])
+    return {"PartitionKey": partition, "RowKey": key, **data}
+
+
+def decode_entity(module, name, item):
+    row = {k: item[k] if k in item else module._unpack(k, item) for k in module.TABLES[name]}
+    if "saves" in item:
+        row["saves"] = item["saves"]
+    # Rebuild keys and packed fields. Never silently drop an unfamiliar property.
+    if entity(module, name, row) != dict(item):
+        raise ValueError("Noncanonical table row.")
+    return row
+
+
+def table_rows(store, name):
+    from drill.server import table_store
+
+    for item in store._tables[name].list_entities(results_per_page=1000):
+        yield decode_entity(table_store, name, item)
+
+
 def snapshot(store):
     # Concurrent updates are possible while the site is online. Fail rather than
     # promoting an image after two different views of the current database.
     def read():
-        return {name: sorted(store.every_row(name), key=lambda row: json.dumps(row, sort_keys=True))
+        return {name: sorted(table_rows(store, name), key=lambda row: json.dumps(row, sort_keys=True))
                 for name in ("docs", "events", "lessons", "board", "summaries")}
 
     first = read()
