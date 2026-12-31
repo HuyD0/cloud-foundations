@@ -51,7 +51,7 @@ def private(path):
 
 def save(path, content):
     tmp = path.with_suffix(".tmp")
-    with tmp.open("xb") as f:
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
         f.write(content)
     tmp.replace(path)
 

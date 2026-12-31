@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import plistlib
 from contextlib import ExitStack
@@ -163,6 +164,23 @@ class HomeTunnelTests(unittest.TestCase):
             scratch = restores[0][-1]
             self.assertRegex(scratch, r"^family_restore_[a-f0-9]{16}$")
             self.assertEqual(commands[-1][1], f"DROP DATABASE {scratch};".encode())
+
+    def test_atomic_save_is_private_even_with_permissive_umask(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            previous = os.umask(0o022)
+            try:
+                ctl.save(path, b"one")
+                self.assertEqual(ctl.private(path).stat().st_mode & 0o777, 0o600)
+                ctl.save(path, b"two")
+                self.assertEqual(ctl.private(path).read_bytes(), b"two")
+                temp = path.with_suffix(".tmp")
+                temp.symlink_to(path)
+                with self.assertRaises(FileExistsError):
+                    ctl.save(path, b"three")
+                self.assertEqual(path.read_bytes(), b"two")
+            finally:
+                os.umask(previous)
 
     def test_private_settings(self):
         with tempfile.TemporaryDirectory() as folder:
