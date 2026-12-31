@@ -51,6 +51,9 @@ help:
 	@echo
 	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
 	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
+	@echo "make family-hub-prices                install the approved local flyer check (prices-stop to remove)"
+	@echo "make family-tables-plan               review separate storage (see family-tables/README.md)"
+	@echo "make family-hub-check                 check the authenticated Mac origin and public discovery"
 	@echo "make course-beta-verify                check beta TLS, sign-in, isolation and tunnel rules"
 	@echo "make course-tunnel-check              verify the isolated connector and its default 404"
 	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
@@ -67,6 +70,16 @@ help:
 	@echo
 	@echo "Infrastructure: all $(TERRAFORM)"
 	@echo "Services:       $(SERVICES)"
+
+TABLE_COMMANDS := family-tables-keys family-tables-plan family-tables-apply family-tables-configure
+.PHONY: $(TABLE_COMMANDS)
+$(TABLE_COMMANDS):
+	@python3 -B local/family-hub/table_setup.py $(@:family-tables-%=%)
+
+FAMILY_COMMANDS := family-hub-tables-probe family-hub-tables-switch family-hub-prices family-hub-prices-stop family-hub-prepare family-hub-migrate family-hub-install family-hub-route family-hub-check family-hub-stop family-hub-backup
+.PHONY: $(FAMILY_COMMANDS)
+$(FAMILY_COMMANDS):
+	@python3 -B local/family-hub/control.py $(@:family-hub-%=%)
 
 COURSE_COMMANDS := course-init course-restore course-prepare course-build course-up course-check course-open course-backup
 COURSE_COMMANDS += course-tunnel-prepare course-tunnel-stage course-tunnel-up course-tunnel-check
@@ -113,6 +126,7 @@ check/scripts:
 	$(MAKE) --no-print-directory gateway-billing-test
 	$(UV) run -q --script tests/alpha-test.py
 	python3 -B tests/runner-test.py
+	python3 -B tests/family-hub-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*
