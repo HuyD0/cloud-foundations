@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "apps": {
+    "scripts": [
+      "runners", "scripts", "tests", "tools", "local/family-hub", "local/course", "docs"
+    ],
+    "infra": [
+      "ai-gateway",
+      "ai-gateway-foundation",
+      "app-domains",
+      "app-hosting",
+      "azure",
+      "bootstrap",
+      "ci-jobs",
+      "course-beta-tables",
+      "course-tables",
+      "databricks",
+      "databricks-gateway",
+      "family-tables",
+      "foundry",
+      "gateway-identity",
+      "gcp",
+      "ai-gateway/models.auto.tfvars",
+      "settings.json",
+      "backend.json"
+    ],
+    "gateway": [
+      "services/ai-gateway",
+      "local/gateway",
+      "ai-gateway/models.auto.tfvars",
+      "settings.json",
+      "backend.json"
+    ]
+  },
+  "always": [
+    "ci:required-route"
+  ],
+  "inputs": [
+    "Makefile",
+    ".ci/routes.py",
+    ".ci/review.py",
+    ".ci/selection.py",
+    ".ci/ci.py",
+    "tools/changed-folders.sh"
+  ]
+}

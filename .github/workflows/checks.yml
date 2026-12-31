@@ -69,6 +69,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify CI routing
+        run: make ci-review
       - run: make check WHAT=scripts
 
   # The one result main waits for (bootstrap/github.tf), so a new folder needs no change there.
