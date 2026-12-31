@@ -1,16 +1,19 @@
 # Course alpha on the Mac
 
+See the [enterprise handoff](ENTERPRISE.md) for Daily Drill and BotLane Play. The [isolated Beta tables guide](../../course-beta-tables/README.md) covers existing learners.
+
 For a website with an existing app list and saved progress, start with the [shared website rehearsal](home/README.md).
 
-This is a personal rehearsal for a private web app. The course and **PostgreSQL 17** run
-in the [local k3d cluster](../README.md). The Mac can sleep when you are done. No public
+The default setup runs the course and **PostgreSQL 17** in a
+[local k3d cluster](../README.md). The optional Tables profiles keep the web app
+on the Mac and store progress in separate Azure accounts. The Mac can sleep when you are done. No public
 address, model calls, hosted registry, paid worker, or scheduled cloud job is needed.
 
 | Stage | Who uses it | Where it runs | What happens when the Mac sleeps |
 |---|---|---|---|
-| Alpha | The owner | Mac, local database, separate Microsoft web login | Offline |
-| Beta today | Invited users | Azure Container Apps with its own identity and data | Stays available |
-| Proposed beta | Invited users | A separate hardened Mac deployment behind Cloudflare Tunnel | Offline without a second host |
+| Web Alpha | The owner | Mac, separate Microsoft web login, PostgreSQL or Alpha Tables | Offline |
+| Public website | Signed-in users, subject to course rules | Azure Container Apps and the original tables | Stays available |
+| Mac web Beta | Owner by default, known accounts after reviewed migration | Separate sign-in, PostgreSQL or Beta Tables | Offline without a second host |
 
 Existing cloud resources named dev can serve beta. Never assume that name means disposable.
 The phone's alpha label still builds a phone app. It does not deploy this website.
@@ -58,6 +61,9 @@ approved Beta and image recovery. The build and setup commands below are for ini
 provisioning. Argo CD tracks the deployment configuration separately from the app image.
 A healthy, synchronized selection may be older than the latest app commit. A verified
 Alpha waits in the Mac build queue and checks for a newer version when its turn arrives.
+
+For shared Beta, follow the [separate sign-in and approval checks](home/README.md#preserve-both-administrators-and-existing-learners).
+Never add learners to the rehearsal owner setting.
 
 ## If Alpha briefly goes offline during a build
 

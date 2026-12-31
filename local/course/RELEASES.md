@@ -1,5 +1,7 @@
 # Release the course website on this Mac
 
+The [optional Beta Tables profile](../../course-beta-tables/README.md) requires a verified standard Beta promotion first. Later releases keep the paired login, the reviewed Beta Tables path and a separate recovery pin for PostgreSQL.
+
 A passing web build on the single `main` branch can update the existing local Alpha.
 Beta stays on the previous image until the owner tests Alpha and approves that exact
 commit and image ID. This never moves a public hostname, creates a cluster, changes
@@ -123,6 +125,9 @@ an image. Repeat promotion of an already matching Beta makes no change.
 The optional [shared homepage](home/README.md) changes both the Beta course and
 sign-in paths in Argo. An ordinary installation keeps its existing paths. A phone
 preview with test profiles cannot approve this release.
+
+Prepare the [separate sign-in and administrator lists](home/README.md#preserve-both-administrators-and-existing-learners)
+before changing paths. The standard image promotion alone keeps owner-only access.
 
 During an approved maintenance window, pause the controller after any current job
 finishes. Check there is no pending recovery. Verify the private backup, login settings

@@ -149,6 +149,9 @@ def check_node():
 
 HOME_PATH = "local/course/home/workload"
 TABLES_PATH = "local/course/tables/workload"
+BETA_TABLES_PATH = "local/course/tables/beta"
+HOME_PATHS = (HOME_PATH, BETA_TABLES_PATH)
+TABLE_PATHS = (TABLES_PATH, BETA_TABLES_PATH)
 
 
 def tables_alpha(spec):
@@ -214,8 +217,15 @@ def selected(ns, config):
     directory = "local/course/" + ("beta/" if ns == BETA else "") + "workload"
     if ns == ALPHA and tables_alpha(spec):
         directory = TABLES_PATH
+    beta_pin = BASE / "beta-tables.json"
+    beta_tables = ns == BETA and (beta_pin.exists() or beta_pin.is_symlink())
+    if beta_tables:
+        choice = read(beta_pin.name)
+        require(choice == {"revision": source["targetRevision"], "support": choice.get("support")}
+                and re.fullmatch(SHA, str(choice["support"])) and source["path"] == BETA_TABLES_PATH,
+                "Check the private Beta storage pin.")
     if ns == BETA and shared_beta(repo, source["targetRevision"]):
-        directory = HOME_PATH
+        directory = BETA_TABLES_PATH if beta_tables else HOME_PATH
         require(set(source) == {"path", "repoURL", "targetRevision", "kustomize"}
                 and set(source["kustomize"]) == {"images"} and not spec["syncPolicy"]["automated"].get("prune"),
                 "Unexpected shared website overrides or automatic pruning.")
@@ -267,7 +277,7 @@ def live(ns, config, *, require_home=False):
             and node_image(sha) == digest and kube(ns, "exec", pod["metadata"]["name"], "-c", "course",
                                                 "--", "cat", ".drill-version") == sha,
             "Course readiness, embedded version or image ID does not match.")
-    if require_home or app["spec"]["source"]["path"] == HOME_PATH:
+    if require_home or app["spec"]["source"]["path"] in HOME_PATHS:
         try:
             result = kube(ns, "exec", pod["metadata"]["name"], "-c", "course", "--", "python", "-B", "-c", HOME_CHECK)
         except subprocess.SubprocessError:
@@ -275,8 +285,8 @@ def live(ns, config, *, require_home=False):
         require(result == "ready", "Verify the shared sign-in code and private app bundle before promotion.")
     return {"commit": sha, "digest": digest, "config": app["spec"]["source"]["targetRevision"],
             "uid": app["metadata"]["uid"],
-            **({"tables": True} if app["spec"]["source"]["path"] == TABLES_PATH else {}),
-            **({"shared_home": True} if app["spec"]["source"]["path"] == HOME_PATH else {})}
+            **({"tables": True} if app["spec"]["source"]["path"] in TABLE_PATHS else {}),
+            **({"shared_home": True} if app["spec"]["source"]["path"] in HOME_PATHS else {})}
 
 
 def changed(repo, old, sha):
@@ -334,8 +344,8 @@ def replace(ns, config, old, new):
     meta = app["metadata"]
     require(sha == old["commit"] and meta["uid"] == old["uid"]
             and app["spec"]["source"]["targetRevision"] == old["config"]
-            and (app["spec"]["source"].get("path") == HOME_PATH) == old.get("shared_home", False)
-            and (app["spec"]["source"].get("path") == TABLES_PATH) == old.get("tables", False)
+            and (app["spec"]["source"].get("path") in HOME_PATHS) == old.get("shared_home", False)
+            and (app["spec"]["source"].get("path") in TABLE_PATHS) == old.get("tables", False)
             and node_image(new["commit"]) == new["digest"], "Deployment changed. Inspect before continuing.")
     path = "/spec/source/kustomize/images/0"
     ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},

@@ -1,5 +1,7 @@
 # Daily Drill web Alpha storage
 
+For Beta, use the [independent Beta stack](../course-beta-tables/README.md). Never share the Alpha account or state.
+
 The public website already uses its own Azure Tables. This separate Terraform stack
 is only for Mac web Alpha. It creates one standard locally redundant
 account and the same five tables the course knows how to read. Its identity has row

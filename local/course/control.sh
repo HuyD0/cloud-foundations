@@ -26,36 +26,52 @@ render() {
 k() { kubectl -n "$ns" "$@"; }
 argo() { kubectl -n argocd "$@"; }
 
-# Never return a PostgreSQL dump for an Alpha that actually writes to Azure.
+# Never return a PostgreSQL dump for a site that actually writes to Azure.
 profile=postgres
 support_pin=
 select_store() {
-  [[ $ns == local-course ]] || return 0
-  local source selection pin
+  local source selection pin tier=alpha target=local/course/tables/workload
   source=$(argo get application "$ns" -o jsonpath='{.spec.source.path}')
-  selection="$HOME/Library/Application Support/foundations-web/alpha-tables.json"
-  if [[ $source == local/course/tables/workload ]]; then
+  if [[ $ns == local-course-beta ]]; then
+    tier=beta
+    target=local/course/tables/beta
+  fi
+  selection="$HOME/Library/Application Support/foundations-web/$tier-tables.json"
+  if [[ $source == "$target" ]]; then
     pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
     support_pin=$(python3 -I - "$selection" "$pin" <<'PYTHON'
 import json, os, pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 if p.is_symlink() or p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077:
-    sys.exit("Check the private Alpha selection.")
+    sys.exit("Check the private storage selection.")
 v = json.loads(p.read_text())
 if v["revision"] != sys.argv[2] or not re.fullmatch("[0-9a-f]{40}", v["support"]):
-    sys.exit("Check the two Alpha pins.")
+    sys.exit("Check the two storage pins.")
 print(v["support"])
 PYTHON
 )
+    if [[ $tier == beta ]]; then
+      [[ $(argo get application "$ns-login" -o jsonpath='{.spec.source.path}') == local/course/home/proxy &&
+         $(argo get application "$ns-login" -o jsonpath='{.spec.source.targetRevision}') == "$pin" ]] || exit 1
+    fi
     profile=tables
   else
-    [[ $source == local/course/workload && ! -e $selection && ! -L $selection ]] || exit 1
+    [[ ! -e $selection && ! -L $selection ]] || exit 1
+    if [[ $tier == alpha ]]; then
+      [[ $source == local/course/workload ]] || exit 1
+    else
+      [[ $source == local/course/beta/workload || $source == local/course/home/workload ]] || exit 1
+    fi
     [[ $(k get deployment course -o jsonpath='{.spec.template.spec.containers[?(@.name=="course")].env[?(@.name=="DRILL_DATABASE_URL")].valueFrom.secretKeyRef.name}') == course-runtime ]] || exit 1
   fi
 }
 
 tables() {
-  k exec -i deploy/course -c course -- python -B - "$1" <local/course/tables/runtime.py
+  if [[ $ns == local-course-beta ]]; then
+    k exec -i deploy/course -c course -- python -B - "$1" --beta <local/course/tables/runtime.py
+  else
+    k exec -i deploy/course -c course -- python -B - "$1" <local/course/tables/runtime.py
+  fi
 }
 
 backup() {
@@ -104,7 +120,9 @@ check() {
   pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
   for app in "$ns-postgres" "$ns" "$ns-login"; do
     expected=$pin
-    if [[ $profile == tables && $app != "$ns" ]]; then expected=$support_pin; fi
+    if [[ $profile == tables && ( $app == "$ns-postgres" || ( $app == "$ns-login" && $ns == local-course ) ) ]]; then
+      expected=$support_pin
+    fi
     [[ $(argo get application "$app" -o jsonpath='{.spec.source.targetRevision}') == "$expected" ]]
     wait_app "$app" "$expected"
   done
@@ -143,6 +161,11 @@ case "$action" in
       [[ ! -e "$HOME/Library/Application Support/foundations-web/alpha-tables.json" &&
          $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/workload ]] ||
         { echo "Use the Alpha storage recovery guide." >&2; exit 1; }
+    else
+      [[ ! -e "$HOME/Library/Application Support/foundations-web/beta-tables.json" &&
+         ! -L "$HOME/Library/Application Support/foundations-web/beta-tables.json" &&
+         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/beta ]] ||
+        { echo "Use the Beta storage recovery guide." >&2; exit 1; }
     fi ;;
 esac
 case "$action" in

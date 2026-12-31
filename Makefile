@@ -49,6 +49,7 @@ help:
 	@echo "make alpha-auto [APPS=...] [KEY=...] [OFF=1]     do that by itself, every 5 minutes, or stop"
 	@echo "make issues                            open problems; issues-find FIND=word searches them (docs/ISSUES.md)"
 	@echo
+	@echo "make course-beta-tables-plan         check the isolated Beta plan (see course-beta-tables/README.md)"
 	@echo "make course-tables-rehearse          test private Alpha code in Azurite (see course-tables/README.md)"
 	@echo "make course-prepare / course-build      local PostgreSQL and image (see local/course/README.md)"
 	@echo "make course-up / course-check          reconcile and verify the private course on the Mac"
@@ -75,6 +76,20 @@ help:
 .PHONY: course-tables-inspect course-tables-move course-tables-open course-tables-undo
 course-tables-inspect course-tables-move course-tables-open course-tables-undo:
 	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/cutover.py $(@:course-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--owner-approved)
+
+BETA_MOVE := $(addprefix course-beta-tables-,move undo open)
+.PHONY: course-beta-tables-copy $(BETA_MOVE)
+course-beta-tables-copy:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_copy.py --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--approved-snapshot)
+$(BETA_MOVE):
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_move.py $(@:course-beta-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" --digest "$$COURSE_DIGEST" $(if $(filter yes,$(APPROVED)),--owner-approved)
+
+BETA_TABLE_COMMANDS := $(addprefix course-beta-tables-,keys plan apply configure)
+.PHONY: $(BETA_TABLE_COMMANDS) course-beta-tables-probe
+$(BETA_TABLE_COMMANDS):
+	@python3 -IB local/course/tables/setup.py --beta $(@:course-beta-tables-%=%)
+course-beta-tables-probe:
+	@$(UV) run --offline --script local/course/tables/records.py probe --beta --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION"
 
 COURSE_TABLE_COMMANDS := course-tables-keys course-tables-plan course-tables-apply course-tables-configure
 .PHONY: $(COURSE_TABLE_COMMANDS) course-tables-rehearse course-tables-probe

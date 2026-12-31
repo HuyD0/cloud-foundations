@@ -47,7 +47,9 @@ spec:
             - |
               import asyncio, ipaddress, logging, os, re, socket
               logging.disable(logging.CRITICAL)
-              target = re.fullmatch(r"https://(stca[0-9a-f]{20}\.table\.core\.windows\.net)", os.environ["ENDPOINT"])
+              prefix = {"alpha": "stca", "beta": "stcb"}[os.environ.get("COURSE_TIER", "alpha")]
+              target = re.fullmatch(r"https://(" + prefix + r"[0-9a-f]{20}\.table\.core\.windows\.net)", os.environ["ENDPOINT"])
+              if not target: raise ValueError("Unexpected course storage tier")
               hosts = {target[1], "login.microsoftonline.com"}
               def allowed(line):
                   for host in hosts:

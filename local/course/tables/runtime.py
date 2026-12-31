@@ -1,4 +1,4 @@
-"""Run in the Alpha web container via stdin. Binary backups go only to the private caller."""
+"""Run in the selected web container via stdin. Binary backups go only to the private caller."""
 import gzip
 import json
 import logging
@@ -47,11 +47,21 @@ def trial(store, action, tag):
         raise ValueError("Unknown trial action")
 
 
-def main(action):
+def main(action, tier="alpha"):
     from drill.server.table_store import TableStore
 
     url = os.environ["DRILL_DATABASE_URL"]
-    if (not re.fullmatch(r"https://stca[0-9a-f]{20}\.table\.core\.windows\.net", url)
+    prefix = {"alpha": "stca", "beta": "stcb"}[tier]
+    if tier == "beta":
+        import uuid
+        ids = os.environ["DRILL_ADMINS"].split(",")
+        if (len(ids) != 2 or len({uuid.UUID(value) for value in ids}) != 2
+                or os.environ.get("DRILL_IDENTITY") != "drill.server.identity:entra_proxy"
+                or os.environ.get("DRILL_COURSE_DEFAULT") != "lessons"
+                or os.environ.get("DRILL_USER_HEADER") != "x-forwarded-email"
+                or not os.environ.get("DRILL_HOME_ORIGIN", "").startswith("https://")):
+            raise ValueError("Unexpected Beta sign-in policy")
+    if (not re.fullmatch(r"https://" + prefix + r"[0-9a-f]{20}\.table\.core\.windows\.net", url)
             or os.environ.get("AZURE_TOKEN_CREDENTIALS") != "EnvironmentCredential"
             or os.environ.get("DRILL_TABLES_PREFIX") != "drill"
             or os.environ.get("HTTPS_PROXY") != "http://course-route:8128"
@@ -81,6 +91,6 @@ def main(action):
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     try:
-        main(sys.argv[1])
+        main(sys.argv[1], "beta" if sys.argv[-1] == "--beta" else "alpha")
     except Exception:
-        sys.exit("Alpha storage check failed. Keep the previous version and backups.")
+        sys.exit("Course storage check failed. Keep the previous version and backups.")
