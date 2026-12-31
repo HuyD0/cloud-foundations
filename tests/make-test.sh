@@ -62,10 +62,10 @@ SQL="$question" says "also from the environment" "$question" query
 picks() { # name, expected list, then the files to change
   local name="$1" expected="$2" file got; shift 2
   git checkout -q --detach master 2>/dev/null || git checkout -q --detach main
-  for file in "$@"; do mkdir -p "$(dirname "$file")"; echo changed >>"$file"; done
+  for file in "$@"; do mkdir -p "$(dirname "$file")"; echo "# changed" >>"$file"; done
   git add .
   git commit -qm "$name"
-  got="$(tools/changed-folders.sh HEAD^)"
+  got="$(tools/changed-folders.sh HEAD^ "${event:-pull_request}")"
   if [ "$got" != "$expected" ]; then echo "FAIL $name"; echo "  expected: $expected"; echo "  got:      $got"; exit 1; fi
   echo "ok   $name"
 }
@@ -76,9 +76,24 @@ picks "the gateway without its service" '["ai-gateway"]' ai-gateway/main.tf
 picks "the service without the gateway" '["services/ai-gateway"]' services/ai-gateway/service/app.py
 picks "the chosen models matter to both" '["ai-gateway","services/ai-gateway"]' ai-gateway/models.auto.tfvars
 picks "docs need no folder" '[]' README.md docs/a.md
+picks "course and runner checks run in scripts" '[]' local/course/application.yaml runners/runner.py
+picks "alpha checks run in scripts" '[]' tests/alpha-test.py tools/alpha.py
+picks "local gateway keeps the service tests" '["services/ai-gateway"]' local/gateway/delivery.py
+picks "mixed paths are a union" '["azure","services/ai-gateway"]' local/gateway/runtime.py azure/main.tf
+picks "newline stays inside a single service path" '["services/ai-gateway"]' $'local/gateway/one\nazure/fake.py'
+picks "runner changes stay in scripts" '[]' runners/new.py
 picks "shared settings matter to all" "$every" settings.json
-picks "the checks themselves matter to all" "$every" .github/workflows/checks.yml azure/main.tf
-picks "an unknown place matters to all" "$every" somewhere/new.txt
+picks "shared backend matters to all" "$every" backend.json
+picks "CI files do not expand the selection" '["azure"]' .github/workflows/checks.yml azure/main.tf
+picks "CI-only review" '[]' tests/make-test.sh tools/changed-folders.sh .github/workflows/checks.yml
+picks "unrelated new tools" '[]' somewhere/new.txt
+picks "unrecognized Terraform" "$every" somewhere/new.tf
+picks "nested documentation" '[]' azure/README.md
+event=push picks "main keeps the gateway gate" '["services/ai-gateway"]' docs/guide.md tests/make-test.sh
+event=push picks "main gateway code" '["services/ai-gateway"]' services/ai-gateway/service/app.py
+event=push picks "main expands stack changes" "$every" azure/main.tf README.md
+event=push picks "main expands shared inputs" "$every" stack.sh
+if [ "$(tools/changed-folders.sh HEAD)" != '[]' ]; then echo "FAIL empty comparison"; exit 1; fi
 if [ "$(tools/changed-folders.sh)" != "$every" ]; then echo "FAIL no base means every folder"; exit 1; fi
 if tools/changed-folders.sh no-such-commit >/dev/null 2>&1; then echo "FAIL an unknown base was accepted"; exit 1; fi
 echo "ok   no base means every folder, and an unknown one is an error"

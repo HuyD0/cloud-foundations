@@ -118,7 +118,7 @@ GitHub's own token, only for this repo, and only after you approve the job.
 
 | Workflow | Runs | Can sign in to a cloud? |
 |---|---|---|
-| `checks` | On every pull request, for the folders it changes. On `main`, for all of them | **No.** Offline tests only, so a pull request from a stranger is harmless |
+| `checks` | On pull requests, changed folders and scripts. On `main`, scripts and the gateway service, plus all folders for infrastructure changes | **No.** Offline tests only, so a pull request from a stranger is harmless |
 | `gateway` | When a change to `databricks-gateway/` is merged | Yes, after approval, as an identity that can change only the gateway |
 | `ai-gateway` | When a change to `services/ai-gateway/service/` is merged. It needs [setting up once](services/ai-gateway/docs/DEPLOY.md#deploying-from-github) | Yes, after approval, as an identity that can only give that one app a new build |
 | `infrastructure` | When a change to `azure/`, `foundry/`, `databricks/`, `ai-gateway/` or `settings.json` is merged, or by hand for any of the five folders | Yes, after approval, as an identity that in practice controls the subscription |
@@ -268,7 +268,8 @@ make check WHAT=scripts     # shellcheck, and the tests of stack.sh and the Make
 ```
 
 They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
-a pull request changes. A change to something shared, such as `settings.json`, checks every folder.
+a pull request changes. Shared infrastructure inputs such as `settings.json` check every folder.
+On main, infrastructure changes run the full set. Other pushes keep the scripts and gateway service checks.
 
 ### Optional local gateway
 
