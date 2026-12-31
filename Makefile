@@ -81,7 +81,7 @@ course-tables-inspect course-tables-move course-tables-open course-tables-undo:
 BETA_MOVE := $(addprefix course-beta-tables-,move undo open)
 .PHONY: course-beta-tables-copy $(BETA_MOVE)
 course-beta-tables-copy:
-	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_copy.py --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION" $(if $(filter yes,$(APPROVED)),--approved-snapshot)
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_copy.py --repo "$$COURSE_REPO" --revision "$$COURSE_REVISION" --digest "$$COURSE_DIGEST" $(if $(filter yes,$(APPROVED)),--approved-snapshot)
 $(BETA_MOVE):
 	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/course/tables/beta_move.py $(@:course-beta-tables-%=%) --repo "$$COURSE_REPO" --commit "$$COURSE_REVISION" --digest "$$COURSE_DIGEST" $(if $(filter yes,$(APPROVED)),--owner-approved)
 

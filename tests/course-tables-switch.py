@@ -22,7 +22,7 @@ import runtime
 
 REV, OLD = "b" * 40, "a" * 40
 REPO = "https://example.invalid/source"
-CONFIG = dict(foundation=REPO)
+CONFIG = dict(foundation=REPO, repo="example/course")
 IMAGE = op.web.OVERRIDE + op.web.IMAGE + OLD
 
 
@@ -152,7 +152,8 @@ class Switch(unittest.TestCase):
     def test_beta_requires_two_matching_release_receipts(self):
         image = dict(commit=OLD, digest="sha256:" + "a"*64)
         record = {"after": image, "candidate": image}
-        with patch.object(op.web, "live", return_value=image), patch.object(op.web, "read", return_value=record), \
+        with patch.object(op.web, "head", return_value=OLD), \
+                patch.object(op.web, "live", return_value=image), patch.object(op.web, "read", return_value=record), \
                 patch.object(op.web, "check_source") as source:
             self.assertEqual(beta.confirmed(CONFIG, **image), image)
             source.assert_called_once()
@@ -161,6 +162,63 @@ class Switch(unittest.TestCase):
             record["after"] = {}
             with self.assertRaises(SystemExit):
                 beta.confirmed(CONFIG, **image)
+
+    def promote_fixture(self):
+        image = dict(commit=OLD, digest="sha256:" + "a"*64)
+        job = dict(image, run=7, attempt=1, job=8)
+        for name in (op.web.ALPHA, op.web.BETA):
+            op.web.save(name + ".json", dict(after=image, candidate=job))
+        op.web.save("config.json", CONFIG)
+        (self.base / "controller.lock").touch()
+        (self.base / "premerge.py").write_text("verify = None")
+        return image, job
+
+    def test_beta_copy_requires_both_checks_and_same_web_inputs_before_data_access(self):
+        image, job = self.promote_fixture()
+        with patch.object(op.web, "check_node"), patch.object(op.web, "head", return_value=REV), \
+                patch.object(op.web, "live", return_value=image), patch.object(op.web, "same_website") as same, \
+                patch.object(op.web, "main_checks", return_value=(9, 1)) as latest, \
+                patch.object(op.web, "evidence", return_value=dict(commit=OLD, run=7, attempt=1, job=8)) as proof, \
+                patch.object(beta.source, "copy_data") as copy:
+            beta.source.copy(self.base, OLD, image["digest"])
+            same.assert_called_once_with(CONFIG["repo"], OLD, REV)
+            copy.assert_called_once_with(self.base, OLD)
+            copy.reset_mock()
+            same.side_effect = op.web.Hold("website changed")
+            with self.assertRaisesRegex(op.web.Hold, "website changed"):
+                beta.source.copy(self.base, OLD, image["digest"])
+            same.side_effect = None
+            latest.side_effect = [(9, 1), (9, 2)]
+            with self.assertRaisesRegex(op.web.Hold, "rerun"):
+                beta.source.copy(self.base, OLD, image["digest"])
+            latest.side_effect = None
+            proof.side_effect = op.web.Hold("image failed")
+            with self.assertRaisesRegex(op.web.Hold, "image failed"):
+                beta.source.copy(self.base, OLD, image["digest"])
+            op.web.save(op.web.BETA + ".json", dict(after=image, candidate=dict(job, attempt=2)))
+            with self.assertRaisesRegex(SystemExit, "promotion"):
+                beta.source.copy(self.base, OLD, image["digest"])
+            copy.assert_not_called()
+
+    def test_beta_open_binds_the_migrated_profile_to_both_original_receipts(self):
+        image, _ = self.promote_fixture()
+        changed = dict(image, shared_home=True, tables=True, config=REV)
+        journal = dict(old=image, revision=REV)
+        with patch.object(op.web, "head", return_value=REV), patch.object(op.web, "live") as live, \
+                patch.object(op.web, "same_website") as same, patch.object(op.web, "main_checks", return_value=(9, 1)), \
+                patch.object(op.web, "check_source") as check:
+            live.side_effect = [image, changed]
+            self.assertEqual(beta.confirmed(CONFIG, **image, migrated=journal), changed)
+            same.assert_called_once_with(CONFIG["repo"], OLD, REV)
+            self.assertEqual(check.call_args.kwargs["newer"], (REV, (9, 1)))
+            for other in (image, dict(changed, config=OLD), dict(changed, digest="sha256:" + "d"*64)):
+                live.side_effect = [image, other]
+                with self.assertRaisesRegex(SystemExit, "selection"):
+                    beta.confirmed(CONFIG, **image, migrated=journal)
+            live.side_effect = [image, changed]
+            same.side_effect = op.web.Hold("website changed")
+            with self.assertRaisesRegex(op.web.Hold, "website changed"):
+                beta.confirmed(CONFIG, **image, migrated=journal)
 
     def test_beta_recovery_never_reverts_new_writes(self):
         with patch.object(beta, "ROOT", self.base), patch.object(beta, "JOURNAL", self.base / "journal"), \
