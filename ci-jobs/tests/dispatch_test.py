@@ -45,9 +45,11 @@ class TestDispatch(unittest.TestCase):
                              status="in_progress", event="workflow_dispatch", head_sha=SHA, head_branch="main",
                              actor=dict(login="owner"), triggering_actor=dict(login="owner"),
                              path=".github/workflows/test.yml", run_attempt=2)
-        self.jobs = [dict(name="security / scan", conclusion="success"),
+        self.jobs = [dict(name="security / scan", status="completed", conclusion="success"),
                      dict(name="test", status="queued", labels=["self-hosted", LABEL])]
         self.calls = []
+        self.worker = dict(id=3, name=LABEL, status="offline", busy=False)
+        self.terminal = "Succeeded"
 
     def github(self, path, method="GET", body=None):
         if path.endswith("/branches/main"):
@@ -60,7 +62,15 @@ class TestDispatch(unittest.TestCase):
             self.assertEqual(body["labels"], ["self-hosted", LABEL])
             self.calls.append("jit")
             return dict(runner=dict(id=3), encoded_jit_config="fixture")
+        if path.endswith("/runners?per_page=100"):
+            workers = [self.worker] if self.worker else []
+            return dict(runners=workers, total_count=len(workers))
+        if method == "POST" and path.endswith("/runs/12/cancel"):
+            self.calls.append("cancel")
+            return
         if method == "DELETE" and path.endswith("/runners/3"):
+            self.assertIs(self.worker["busy"], False)
+            self.worker = None
             self.calls.append("delete")
             return
         self.fail("Unexpected request")
@@ -72,11 +82,13 @@ class TestDispatch(unittest.TestCase):
             return []
         if args == ("secret", "set", "--secrets", "@-"):
             self.calls.append(secret)
+        elif args == ("secret", "show", "--secret-name", "jit"):
+            return {"value": "disabled"}
         elif args == ("start",):
             self.calls.append("start")
             return {"name": "one"}
         elif args == ("execution", "show", "--job-execution-name", "one"):
-            return {"properties": {"status": "Succeeded"}}
+            return {"properties": {"status": self.terminal}}
         else:
             self.fail("Unexpected cloud operation")
 
@@ -127,6 +139,66 @@ class TestDispatch(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ci.reserve(self.folder, "overflow", 1500, now)
 
+    def test_expired_execution_reconciles_only_its_busy_runner(self):
+        self.jobs[1].update(status="in_progress", runner_id=3)
+        self.worker.update(busy=True)
+        observations = [True, True, False, False, False]
+        rejected = False
+
+        def github(path, method="GET", body=None):
+            nonlocal rejected
+            if path.endswith("/runners?per_page=100") and self.worker:
+                self.worker["busy"] = observations.pop(0)
+            if method == "DELETE" and not rejected:
+                self.assertIs(self.worker["busy"], False)
+                rejected = True
+                raise RuntimeError("GitHub DELETE failed (HTTP 422)")
+            return self.github(path, method, body)
+
+        self.terminal = "Failed"
+        with patch.object(ci, "STATE", self.folder), patch.object(ci, "api", github), \
+                patch.object(ci, "az", self.azure), patch.object(ci, "queued", return_value=LABEL), \
+                patch.object(ci.time, "sleep"), self.assertRaisesRegex(RuntimeError, "Azure execution Failed"):
+            ci.launch(REPO, 12, SHA, 15)
+        self.assertTrue(rejected)
+        self.assertEqual(self.calls, ["jit", "jit=fixture", "start", "jit=disabled", "cancel", "delete"])
+
+    def test_no_cancellation_of_other_work(self):
+        self.jobs[1].update(status="in_progress", runner_id=3)
+        with patch.object(ci, "api", self.github):
+            for change in (dict(run_attempt=3), dict(head_sha="b"*40), dict(event="push"),
+                           dict(actor={"login": "someone"}), dict(head_branch="other")):
+                with patch.dict(self.run_info, change), self.assertRaises(RuntimeError):
+                    ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)
+            for index, change in [(0, dict(status="queued")), (1, dict(runner_id=4)),
+                                  (1, dict(labels=["self-hosted", "macOS"]))]:
+                with patch.dict(self.jobs[index], change), self.assertRaises(RuntimeError):
+                    ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)
+            with patch.dict(self.run_info, status="completed"):
+                ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)
+            with patch.dict(self.worker, name="another"), self.assertRaises(RuntimeError):
+                ci.remove_runner(REPO, 3, LABEL)
+        self.assertFalse(self.calls)
+
+    def test_busy_worker_cannot_hide_failure_or_be_deleted(self):
+        self.worker.update(busy=True)
+        self.terminal = "Stopped"
+        diagnostic = io.StringIO()
+        with patch.object(ci, "STATE", self.folder), patch.object(ci, "api", self.github), \
+                patch.object(ci, "az", self.azure), patch.object(ci, "queued", return_value=LABEL), \
+                patch.object(ci.time, "sleep"), contextlib.redirect_stderr(diagnostic), \
+                self.assertRaisesRegex(RuntimeError, "Azure execution Stopped"):
+            ci.launch(REPO, 12, SHA, 15)
+        self.assertIn("runner removal", diagnostic.getvalue())
+        self.assertNotIn("delete", self.calls)
+        self.assertNotIn("fixture", diagnostic.getvalue())
+
+    def test_reset_must_be_verified_even_after_success(self):
+        with patch.object(ci, "api", self.github), patch.object(ci, "az", return_value={}), \
+                patch.object(ci.time, "sleep"), self.assertRaisesRegex(RuntimeError, "credential reset"):
+            ci.cleanup(REPO, 12, SHA, LABEL, 3, "Succeeded")
+        self.assertEqual(self.calls, ["delete"])
+
     def test_start_once_and_clean_up(self):
         with patch.dict(ci.trusted, private=lambda _: "main"), patch.object(ci, "STATE", self.folder), \
                 patch.object(ci, "api", self.github), patch.object(ci, "az", self.azure), \
@@ -137,6 +209,7 @@ class TestDispatch(unittest.TestCase):
             ci.launch(REPO, 12, SHA, 15)
             self.assertEqual(self.calls, ["jit", "jit=fixture", "start", "jit=disabled", "delete"])
 
+    @patch.object(ci.time, "sleep", lambda _: None)
     def test_moved_main_never_starts(self):
         with patch.object(ci, "STATE", self.folder), patch.object(ci, "api", self.github), \
                 patch.object(ci, "az", self.azure), patch.object(ci, "queued", side_effect=[LABEL, RuntimeError()]):

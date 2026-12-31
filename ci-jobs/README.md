@@ -20,7 +20,7 @@ gets two CPUs and 4 GiB for at most 15 minutes. There are no automatic retries,
 scheduled runs, dedicated nodes or always-on replicas. No private network, paid
 registry or log workspace is provisioned. The worker pulls the public Linux x64
 GitHub runner by digest. It has no Azure identity, Docker socket or app credentials.
-GitHub retains the workflow output. Restrict Azure job start and edit access to the
+A hard stop can lose the unfinished step log. Restrict Azure job start and edit access to the
 trusted operator. Never give a GitHub workflow direct rights to this job.
 
 The [monthly subscription grant](https://learn.microsoft.com/en-us/azure/container-apps/billing)
@@ -78,9 +78,19 @@ the registration through Terraform, copy it into logs or share a CLI dump.
   nothing about the tests. Compare the same main SHA with a Mac run, including
   collection, skips, failures, queue time, setup, peak memory and execution time.
   Keep required Mac checks and the private denylist in place during the pilot.
+  Compare the CPU quota and throttling reported inside Linux with Azure's
+  requested resources and sampled usage. Size the reservation from the configured
+  resources even if a metric looks smaller. Leave time for the test command to
+  fail and upload its last progress before the infrastructure timeout.
 - If the run cannot start, cancel that manual workflow and use the normal Mac
   workflow. Keep the original attempt and its reservation. Do not retry blindly.
-- The launcher resets the secret to `disabled` and removes the runner on exit.
+- The launcher resets the secret to `disabled` and checks that the reset took effect.
+  If Azure reports a failed or stopped worker, it can cancel only the matching
+  manual attempt with the expected revision, label and one remaining test job.
+  GitHub can take several minutes to notice a disconnect. The launcher waits
+  for deregistration or removes its own offline, idle worker and confirms removal.
+  A cleanup warning leaves the original failure visible. If the worker is still
+  busy, leave it alone and check the run and runner again after GitHub updates.
   After a crash, timeout or uncertain response, check **Executions** in Azure and
   **Settings → Actions → Runners** in the private repo. Reconcile the precise
   execution and registration before another start. When the execution has ended,

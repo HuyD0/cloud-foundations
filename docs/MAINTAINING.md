@@ -5,6 +5,8 @@ copy of `main` and run the command.
 
 For an optional [one-run Linux CI worker](../ci-jobs/README.md), start with the offline check.
 A separate named deployment and a separate approval for each run are required.
+After a timeout, follow [Check and recover](../ci-jobs/README.md#check-and-recover).
+Confirm the job has stopped and its one-use registration is gone before another trial.
 
 For a web address, follow [Connect and maintain an app domain](../app-domains/README.md). Those commands run on the Mac and keep the private list of domains out of settings backups.
 
