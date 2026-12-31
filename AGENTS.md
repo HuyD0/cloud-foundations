@@ -1,5 +1,10 @@
 # Working in this repo
 
+For a fresh Codex Cloud checkout, run `python3 -IB .ci/review.py` at the root
+before changing CI. Use Python 3.9 or later, GNU Make and Bash. No provider
+credentials, deployment, Docker or network are needed for this routing check.
+See [Checks](README.md#checks) for the independent required checks.
+
 For people and for coding agents. [README.md](README.md) has the layout, and `make help` lists the commands. The gateway's code has [its own rules](services/ai-gateway/AGENTS.md) as well.
 
 - **Do not create cost without asking.** Read [docs/COSTS.md](docs/COSTS.md) before running anything on Databricks, Azure, Google or a model. To look at AI traces, use `make query`, which is free.

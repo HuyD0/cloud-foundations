@@ -261,6 +261,22 @@ Do not put secrets in Terraform state: the `gateway` and `infrastructure` workfl
 
 ## Checks
 
+For a first check in Codex Cloud or a fresh local checkout, run `make ci-review`
+from the project root. It needs Bash, GNU Make and Python 3.9 or later. It uses
+no cloud accounts or network. The same command runs in the existing scripts
+job before merge. The required result still depends on scripts, folder selection
+and every selected matrix job.
+
+The offline cases in `.ci/routes.py` exercise the production folder picker,
+including both consumers of model settings, moves between stacks and the
+unknown infrastructure fallback. When adding a stack or service, update the
+consumer map in `.ci-review.json` and its examples together. Investigate any
+missing or extra route before changing the expectation. Use
+`python3 -IB .ci/review.py --evidence /path/outside/checkout/new.json` to keep a
+private diagnostic. This records routing assertions only. Check actual job
+results separately. The two portable files `.ci/ci.py` and `.ci/selection.py`
+come from the shared CI tool. Refresh them together from a reviewed export.
+
 ```shell
 make check                  # everything
 make check WHAT=azure       # one folder
