@@ -148,6 +148,37 @@ def check_node():
 
 
 HOME_PATH = "local/course/home/workload"
+TABLES_PATH = "local/course/tables/workload"
+
+
+def tables_alpha(spec):
+    """Only a privately pinned, deliberate selection can use the separate Alpha store."""
+    path = BASE / "alpha-tables.json"
+    if not path.exists() and not path.is_symlink():
+        return False
+    source = spec["source"]
+    choice = read(path.name)
+    require(choice == {"revision": source["targetRevision"], "support": choice.get("support")}
+            and re.fullmatch(SHA, str(choice.get("support")))
+            and set(source) == {"repoURL", "targetRevision", "path", "kustomize"}
+            and set(source["kustomize"]) == {"images"}
+            and spec["syncPolicy"]["automated"].get("prune") is False,
+            "Check Alpha table selection, pin and pruning.")
+    for component in ("login", "postgres"):
+        support = json.loads(kube("argocd", "get", "applications.argoproj.io", ALPHA + "-" + component, "-o", "json"))
+        spec_support = support["spec"]
+        directory = "proxy" if component == "login" else "postgres"
+        require(spec_support["source"] == {"repoURL": source["repoURL"], "targetRevision": choice["support"],
+                                          "path": "local/course/" + directory}
+                and spec_support["destination"] == spec["destination"]
+                and spec_support["project"] == ALPHA + "-" + component
+                and not spec_support.get("sources") and not spec_support["syncPolicy"]["automated"].get("prune")
+                and spec_support["syncPolicy"]["automated"].get("selfHeal") is True
+                and support["status"]["sync"]["revision"] == choice["support"]
+                and support["status"]["sync"]["status"] == "Synced"
+                and support["status"]["health"]["status"] == "Healthy",
+                "Keep the existing Alpha login and recovery volume pinned.")
+    return True
 
 
 def shared_beta(repo, revision):
@@ -181,6 +212,8 @@ def selected(ns, config):
     source = spec["source"]
     repo = config["foundation"]
     directory = "local/course/" + ("beta/" if ns == BETA else "") + "workload"
+    if ns == ALPHA and tables_alpha(spec):
+        directory = TABLES_PATH
     if ns == BETA and shared_beta(repo, source["targetRevision"]):
         directory = HOME_PATH
         require(set(source) == {"path", "repoURL", "targetRevision", "kustomize"}
@@ -242,6 +275,7 @@ def live(ns, config, *, require_home=False):
         require(result == "ready", "Verify the shared sign-in code and private app bundle before promotion.")
     return {"commit": sha, "digest": digest, "config": app["spec"]["source"]["targetRevision"],
             "uid": app["metadata"]["uid"],
+            **({"tables": True} if app["spec"]["source"]["path"] == TABLES_PATH else {}),
             **({"shared_home": True} if app["spec"]["source"]["path"] == HOME_PATH else {})}
 
 
@@ -301,6 +335,7 @@ def replace(ns, config, old, new):
     require(sha == old["commit"] and meta["uid"] == old["uid"]
             and app["spec"]["source"]["targetRevision"] == old["config"]
             and (app["spec"]["source"].get("path") == HOME_PATH) == old.get("shared_home", False)
+            and (app["spec"]["source"].get("path") == TABLES_PATH) == old.get("tables", False)
             and node_image(new["commit"]) == new["digest"], "Deployment changed. Inspect before continuing.")
     path = "/spec/source/kustomize/images/0"
     ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},

@@ -14,6 +14,8 @@ from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/course/tables"))
 import records
+import restore
+import runtime
 
 IMAGE = "mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec"
 
@@ -56,6 +58,11 @@ def rehearsal(repo, revision):
             return module.TableStore(url, prefix="drill")
         records.probe(module, connect)
         store = connect()
+        trial = "trial-" + "1" * 32
+        runtime.trial(store, "save", trial)
+        store.service.close()
+        store = connect()
+        runtime.trial(store, "recover", trial)
         assert not any(records.read(store).values())
         data = records.sample("example")
         data["events"] += [dict(data["events"][0], id="entry" + str(i), at=float(i)) for i in range(105)]
@@ -68,7 +75,21 @@ def rehearsal(repo, revision):
         else:
             raise AssertionError("A second import would overwrite data.")
         assert records.read(store) == records.ordered(data)
+        snapshot = runtime.snapshot(store)
         store.service.close()
+        types = {"text": "text", "number": "double precision", "whole": "integer"}
+        with restore.isolated() as postgres:
+            schema = "CREATE SCHEMA drill;\n"
+            for name, columns in module.TABLES.items():
+                fields = ", ".join(f'"{key}" {types[kind]} NOT NULL' for key, kind in columns.items())
+                schema += f"CREATE TABLE drill.{name} ({fields});\n"
+            postgres(*restore.PSQL, data=schema.encode())
+            postgres(*restore.PSQL, data=b"INSERT INTO drill.docs VALUES ('example','lesson','{}',12.5);")
+            dump = postgres(*restore.DUMP)
+        original = restore.restored(dump)
+        assert original["docs"] == [dict(owner="example", path="lesson", body="{}", updated_at=12.5)]
+        assert restore.recover_snapshot(snapshot, dump) == records.ordered(data)
+        print("Both the PostgreSQL dump and the Tables backup restored in isolated scratch databases.")
         print("Five-collection copy, multiple batches, exact reread and overwrite refusal verified.")
 
 
