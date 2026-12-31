@@ -37,7 +37,7 @@ def queued(repo, run_id, sha):
     require(trusted["private"](repo) == "main", "Expected a private personal main repository.")
     root = f"repos/{repo}"
     run = api(f"{root}/actions/runs/{run_id}")
-    require(trusted["eligible"](run, repo, "test.yml") and run["event"] == "workflow_dispatch"
+    require(trusted["eligible"](run, repo, "pilot.yml") and run["event"] == "workflow_dispatch"
             and run["head_branch"] == "main" and run["head_sha"] == sha
             and api(root + "/branches/main")["commit"]["sha"] == sha,
             "Require an owner dispatch at the exact approved current main.")
@@ -45,10 +45,10 @@ def queued(repo, run_id, sha):
     label = f"ci-aca-{run_id}-{attempt}"
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     require(len(jobs["jobs"]) == jobs["total_count"], "Incomplete job list.")
-    eligible = [j for j in jobs["jobs"] if j["name"] == "test" and j["status"] == "queued"
+    eligible = [j for j in jobs["jobs"] if j["name"] == "container" and j["status"] == "queued"
                 and set(j["labels"]) == {"self-hosted", label}]
-    require(len(eligible) == 1 and any(j["name"] == "security / scan" and j["conclusion"] == "success"
-                                      for j in jobs["jobs"]), "Need a passed scan and one queued container test.")
+    require(len(eligible) == 1 and len(jobs["jobs"]) == 1,
+            "Need the single reviewed container job with inline security checks.")
     return label
 
 
@@ -110,13 +110,13 @@ def cancel_failed_run(repo, run_id, sha, label, runner_id):
     if info["status"] == "completed":
         return
     attempt = info["run_attempt"]
-    require(trusted["eligible"](info, repo, "test.yml") and info["event"] == "workflow_dispatch"
+    require(trusted["eligible"](info, repo, "pilot.yml") and info["event"] == "workflow_dispatch"
             and info["head_branch"] == "main" and info["head_sha"] == sha
             and label == f"ci-aca-{run_id}-{attempt}", "Manual attempt changed. Check GitHub.")
     page = api(f"{path}/attempts/{attempt}/jobs?per_page=100")
     active = [job for job in page["jobs"] if job["status"] != "completed"]
     require(len(page["jobs"]) == page["total_count"] and len(active) == 1
-            and active[0]["name"] == "test" and set(active[0]["labels"]) == {"self-hosted", label}
+            and active[0]["name"] == "container" and set(active[0]["labels"]) == {"self-hosted", label}
             and (active[0].get("runner_id") == runner_id or
                  (active[0]["status"] == "queued" and not active[0].get("runner_id"))),
             "Could not isolate the failed test. Check GitHub.")
@@ -174,8 +174,20 @@ def cleanup(repo, run_id, sha, label, runner_id, state):
         raise RuntimeError("Check " + ", ".join(pending) + " before another launch.")
 
 
+def preflight(stream, repo, sha, label):
+    """A trusted local check sends only the binding, never its private inputs."""
+    require(not stream.isatty(), "Pipe the application privacy check into this command.")
+    try:
+        proof = json.loads(stream.read(1025))
+    except ValueError:
+        raise RuntimeError("Missing local privacy check.") from None
+    require(proof == {"repo": repo, "sha": sha, "label": label, "privacy": "passed"},
+            "Local check did not match this repository, commit and attempt.")
+
+
 def launch(repo, run_id, sha, available):
     label = queued(repo, run_id, sha)
+    preflight(sys.stdin, repo, sha, label)
     validate(az("show"), az("execution", "list"))
     reserve(STATE, label, available, datetime.now(timezone.utc))
     base = f"repos/{repo}/actions/runners"
@@ -214,13 +226,16 @@ def main():
     parser.add_argument("run", type=int)
     parser.add_argument("sha", help="reviewed full commit on main")
     parser.add_argument("--remaining-minutes", type=int, default=0)
-    parser.add_argument("--approve-one", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--approve-one", action="store_true")
+    mode.add_argument("--label-only", action="store_true")
     args = parser.parse_args()
     require(not os.getenv("GITHUB_ACTIONS") and not os.getenv("CI"), "Run only on the trusted Mac.")
     require(re.fullmatch(r"[\w-]+/[\w.-]+", args.repo) and args.repo.split("/")[1] not in (".", "..")
             and args.run > 0 and re.fullmatch(r"[a-f0-9]{40}", args.sha), "Check repo, run number and SHA.")
     if not args.approve_one:
-        print(queued(args.repo, args.run, args.sha), "eligible. No registration or execution requested.")
+        label = queued(args.repo, args.run, args.sha)
+        print(label if args.label_only else label + " eligible. No registration or execution requested.")
         return
     require(sys.platform == "darwin", "Start an approved execution only from the trusted Mac.")
     require(MINUTES <= args.remaining_minutes <= 1500, "Check both available grants before starting.")

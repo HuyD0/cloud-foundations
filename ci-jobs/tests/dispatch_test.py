@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -44,9 +45,12 @@ class TestDispatch(unittest.TestCase):
         self.run_info = dict(repository=dict(private=True, full_name=REPO), head_repository=dict(full_name=REPO),
                              status="in_progress", event="workflow_dispatch", head_sha=SHA, head_branch="main",
                              actor=dict(login="owner"), triggering_actor=dict(login="owner"),
-                             path=".github/workflows/test.yml", run_attempt=2)
-        self.jobs = [dict(name="security / scan", status="completed", conclusion="success"),
-                     dict(name="test", status="queued", labels=["self-hosted", LABEL])]
+                             path=".github/workflows/pilot.yml", run_attempt=2)
+        self.jobs = [dict(name="container", status="queued", labels=["self-hosted", LABEL])]
+        self.proof = dict(repo=REPO, sha=SHA, label=LABEL, privacy="passed")
+        stream = patch.object(sys, "stdin", io.StringIO(json.dumps(self.proof)))
+        stream.start()
+        self.addCleanup(stream.stop)
         self.calls = []
         self.worker = dict(id=3, name=LABEL, status="offline", busy=False)
         self.terminal = "Succeeded"
@@ -57,7 +61,7 @@ class TestDispatch(unittest.TestCase):
         if path.endswith("/runs/12"):
             return self.run_info
         if "/attempts/2/jobs?" in path:
-            return {"total_count": 2, "jobs": self.jobs}
+            return {"total_count": len(self.jobs), "jobs": self.jobs}
         if method == "POST" and path.endswith("/generate-jitconfig"):
             self.assertEqual(body["labels"], ["self-hosted", LABEL])
             self.calls.append("jit")
@@ -102,10 +106,23 @@ class TestDispatch(unittest.TestCase):
                                ("head_repository", dict(full_name="fork/example")), ("path", "other")]:
                 with patch.dict(self.run_info, {key: value}), self.assertRaises(RuntimeError):
                     ci.queued(REPO, 12, SHA)
-            for index, change in [(1, dict(labels=["self-hosted", "macOS"])), (1, dict(status="completed")),
-                                  (0, dict(conclusion="skipped")), (0, dict(conclusion="failure"))]:
-                with patch.dict(self.jobs[index], change), self.assertRaises(RuntimeError):
+            for change in [dict(labels=["self-hosted", "macOS"]), dict(status="completed"), dict(name="test")]:
+                with patch.dict(self.jobs[0], change), self.assertRaises(RuntimeError):
                     ci.queued(REPO, 12, SHA)
+            self.jobs.append(dict(name="other", status="queued"))
+            with self.assertRaises(RuntimeError):
+                ci.queued(REPO, 12, SHA)
+
+    def test_privacy_is_required_before_reserving_or_registering(self):
+        for change in (dict(repo="someone/example"), dict(sha="b"*40), dict(label="ci-aca-12-1"),
+                       dict(privacy="skipped"), dict(extra="other")):
+            with self.assertRaises(RuntimeError):
+                ci.preflight(io.StringIO(json.dumps(dict(self.proof, **change))), REPO, SHA, LABEL)
+        with patch.object(ci, "queued", return_value=LABEL), patch.object(sys, "stdin", io.StringIO("")), \
+                patch.object(ci, "az") as azure, patch.object(ci, "api") as github, self.assertRaises(RuntimeError):
+            ci.launch(REPO, 12, SHA, 15)
+        azure.assert_not_called()
+        github.assert_not_called()
 
     def test_disabled_and_drift(self):
         for secret in ("", "disabled"):
@@ -140,7 +157,7 @@ class TestDispatch(unittest.TestCase):
             ci.reserve(self.folder, "overflow", 1500, now)
 
     def test_expired_execution_reconciles_only_its_busy_runner(self):
-        self.jobs[1].update(status="in_progress", runner_id=3)
+        self.jobs[0].update(status="in_progress", runner_id=3)
         self.worker.update(busy=True)
         observations = [True, True, False, False, False]
         rejected = False
@@ -164,15 +181,14 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(self.calls, ["jit", "jit=fixture", "start", "jit=disabled", "cancel", "delete"])
 
     def test_no_cancellation_of_other_work(self):
-        self.jobs[1].update(status="in_progress", runner_id=3)
+        self.jobs[0].update(status="in_progress", runner_id=3)
         with patch.object(ci, "api", self.github):
             for change in (dict(run_attempt=3), dict(head_sha="b"*40), dict(event="push"),
                            dict(actor={"login": "someone"}), dict(head_branch="other")):
                 with patch.dict(self.run_info, change), self.assertRaises(RuntimeError):
                     ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)
-            for index, change in [(0, dict(status="queued")), (1, dict(runner_id=4)),
-                                  (1, dict(labels=["self-hosted", "macOS"]))]:
-                with patch.dict(self.jobs[index], change), self.assertRaises(RuntimeError):
+            for change in [dict(name="test"), dict(runner_id=4), dict(labels=["self-hosted", "macOS"])]:
+                with patch.dict(self.jobs[0], change), self.assertRaises(RuntimeError):
                     ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)
             with patch.dict(self.run_info, status="completed"):
                 ci.cancel_failed_run(REPO, 12, SHA, LABEL, 3)

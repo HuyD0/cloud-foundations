@@ -1,8 +1,9 @@
 # Try one Python check in an Azure container
 
-The Mac remains the default. This optional pilot moves the full Python test job in one
-owner-requested run on the current private main branch. Security checks still run on
-the Mac. Ordinary pull requests, merges, scheduled runs, Apple builds, Docker image
+The Mac remains the default. On reviewed private main, one owner-requested worker
+runs static security scans, notebook checks and the Python suite in order. The
+application checks private terms locally before launch. A failed or missing check
+blocks the job. Keep the application's regular Mac workflow enabled. Ordinary pull requests, merges, scheduled runs, Apple builds, Docker image
 checks and releases keep their existing routes. A manual result cannot satisfy a
 required push or pull request check.
 
@@ -48,25 +49,37 @@ usage. See the [cost rules](../docs/COSTS.md).
    command and trigger. With provisioning approval, use `make deploy WHAT=ci-jobs`.
    Neither a bulk deployment nor a GitHub deployment includes this stack.
 2. First merge the reviewed application workflow through its normal checks. With
-   approval for a trial, the repository owner selects **Actions → tests → Run
-   workflow** on main and requests the Azure option. Wait for **security / scan**
-   to pass and **test** to queue. Capture the numeric run ID and reviewed full SHA.
+   approval for a trial, the owner selects **Actions → Container pilot → Run workflow**
+   on main. Confirm that the reviewed `pilot.yml` has one **container** job with
+   blocking security and notebook steps before dependency installation. Record the
+   run ID and exact main SHA. Earlier workflows with a separate scan are incompatible.
 3. With `gh` signed in to that private repository and Azure CLI signed in on the
    Mac, substitute the three actual values. This command only checks GitHub.
 
    ```sh
-   python3 -IB ci-jobs/dispatch.py "$REPO" "$RUN_ID" "$SHA"
+   LABEL=$(python3 -IB ci-jobs/dispatch.py "$REPO" "$RUN_ID" "$SHA" --label-only)
    ```
 
 4. Only after checking the shared allowance, other workloads and authorization
-   for this exact execution, supply the available minutes and approve one launch.
+   for this exact execution, set `APP` to the trusted clean checkout at that SHA.
+   Use the application guide to prepare its locked local environment. The local
+   check must pass for this repository, commit and attempt. Pipe its short result
+   directly to the launcher. Never construct or reuse a result by hand.
 
    ```sh
-   python3 -IB ci-jobs/dispatch.py "$REPO" "$RUN_ID" "$SHA" --remaining-minutes "$AVAILABLE" --approve-one
+   set -o pipefail
+   "$APP/.venv/bin/python" -IB "$APP/scripts/pilot_privacy.py" "$REPO" "$SHA" "$LABEL" |
+     python3 -IB ci-jobs/dispatch.py "$REPO" "$RUN_ID" "$SHA" --remaining-minutes "$AVAILABLE" --approve-one
    ```
 
+   A missing private list, changed main, unexpected job or bad result stops the
+   launch. The trusted operator controls both processes. The pipe prevents stale
+   input mistakes and does not authenticate an untrusted caller. The worker
+   receives neither the list nor the result file. If blocked, cancel this manual
+   request and keep normal checks running.
+
 The launcher matches the configured owner, private repository, current main,
-workflow path, security job and run-attempt label. It checks the worker against
+workflow path, single job and run-attempt label. It checks the worker against
 the expected template, reserves time and creates a GitHub just-in-time runner
 registration. Only this registration reaches the job through its temporary secret.
 Keep CLI debugging off. Do not plan or apply Terraform during a run. Do not send
@@ -74,7 +87,7 @@ the registration through Terraform, copy it into logs or share a CLI dump.
 
 ## Check and recover
 
-- The final result is **test** in GitHub. A successful container exit alone proves
+- The final result is **container** in GitHub. A successful container exit alone proves
   nothing about the tests. Compare the same main SHA with a Mac run, including
   collection, skips, failures, queue time, setup, peak memory and execution time.
   Keep required Mac checks and the private denylist in place during the pilot.

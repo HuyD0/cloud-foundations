@@ -4,6 +4,7 @@ Each change is one or two lines in one file. Make it in a pull request. Once mer
 copy of `main` and run the command.
 
 For an optional [one-run Linux CI worker](../ci-jobs/README.md), start with the offline check.
+Check the application’s local privacy command and single-job workflow together.
 A separate named deployment and a separate approval for each run are required.
 After a timeout, follow [Check and recover](../ci-jobs/README.md#check-and-recover).
 Confirm the job has stopped and its one-use registration is gone before another trial.
