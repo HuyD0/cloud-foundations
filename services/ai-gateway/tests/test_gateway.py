@@ -20,7 +20,7 @@ import pytest
 from conftest import ANTHROPIC_ACCESS, FULL_ENV, sse
 from fake_apple import DEVELOPMENT, FakeApple, Phone
 
-from service import attest, gateway, messages, prices, traces
+from service import attest, gateway, messages, prices, signin, traces
 from service.app import app
 from service.settings import Settings
 from service.storage import MemoryStore, StoreError
@@ -119,9 +119,9 @@ class World:
         self.held: list[int] = []  # the amount set aside for each call
         reserve = self.gateway.ledger.reserve
 
-        async def noted(*args):
+        async def noted(*args, **options):
             self.held.append(args[-1])
-            return await reserve(*args)
+            return await reserve(*args, **options)
 
         self.gateway.ledger.reserve = noted
         app.state.gateway = self.gateway
@@ -228,6 +228,40 @@ def problem(reply: httpx.Response, status: int, kind: str, start: str = "") -> N
 
 
 # --------------------------------------------------------------- a good call
+
+
+async def test_credit_priority_and_busy_provider_only_affect_future_calls(apple, make, monkeypatch):
+    first, second = "openai/gpt-5.4-mini", SETTINGS["ANTHROPIC_MODEL"]
+
+    def balance(model, hours):
+        return {
+            "checked": apple.now.isoformat(),
+            "expires": (apple.now + timedelta(hours=hours)).isoformat(),
+            "remaining_micros": 1_000_000,
+            "enabled_models": [model],
+        }
+
+    monkeypatch.setenv("GATEWAY_CREDITS", json.dumps({
+        "balances": {"openai": balance(first, 1), "anthropic": balance(second, 2)},
+        "routes": {"play-planner": {"order": [second, first], "allow_standard": False}},
+    }))
+    w = make()
+    _, token = await w.signed_in()
+    w.fakes.reply("openai_call", lab_error(429, "rate_limit_error", **{"retry-after": "7"}))
+    problem(await w.ask(token, output_config=...), 429, "rate_limit_error")
+    await w.quiet()
+    assert len(w.fakes.requests_to("openai_call")) == 1
+    assert not w.fakes.requests_to("anthropic_call")
+    assert w.spent() == 0
+    assert (await w.ask(token, output_config=...)).status_code == 200
+    await w.quiet()
+    assert len(w.fakes.requests_to("anthropic_call")) == 1 and w.spent() == COST
+    assert w.traces.written[-1][1]["route"] == "credit_estimate"
+    w.clock += timedelta(seconds=8)
+    w.fakes.reply("openai_call", lab_error(429, "rate_limit_error"))
+    problem(await w.ask(token, output_config=...), 429, "rate_limit_error")
+    assert len(w.fakes.requests_to("openai_call")) == 2
+    await w.quiet()
 
 
 async def test_a_call_from_start_to_finish(w):
@@ -415,6 +449,52 @@ async def test_registering_twice_changes_nothing(w):
     assert (await w.ask(token)).status_code == 200
 
 
+@pytest.mark.parametrize("alpha_first", [True, False])
+async def test_alpha_shares_the_existing_daily_budget_in_both_directions(make, alpha_first):
+    alpha = PLAY + ".dev"
+    # Leave room for exactly one reservation. After settlement a second one must fail.
+    w = make(settings={"GATEWAY_ALPHA_APPS": json.dumps({"play": alpha}),
+                       "APP_DAY_USD": str(reserved() / 1e6)})
+    _, first = await w.signed_in(alpha if alpha_first else PLAY)
+    _, second = await w.signed_in(PLAY if alpha_first else alpha)
+    assert (await w.ask(first, headers={"X-App-Channel": "alpha"})).status_code == 200
+    await w.quiet()
+    problem(await w.ask(second), 429, "rate_limit_error", "gateway_cap_reached")
+    await w.quiet()
+    assert w.spent() == COST
+    assert len(w.fakes.requests_to("anthropic_call")) == 1
+    assert len(w.traces.written) == 2
+    assert w.traces.written[1][1]["cap"] == "app_day"
+    for (experiment, record), internal in zip(w.traces.written, (alpha_first, not alpha_first)):
+        assert experiment == "4242" and record["app"] == "play"
+        tags = traces.tags(traces.only_listed(record))
+        assert tags.get("app_channel") == ("alpha" if internal else None)
+        assert alpha not in str(tags)
+
+
+async def test_signed_alpha_needs_exact_production_identity_and_shares_install_limit(make):
+    alpha = PLAY + ".dev"
+    w = make(settings={"GATEWAY_ALPHA_APPS": json.dumps({"play": alpha}),
+                       "NEW_INSTALLS_PER_DAY": "2"})
+    problem(await w.register(Phone(w.apple, alpha), environment=DEVELOPMENT), 400, "invalid_request_error")
+    problem(await w.register(Phone(w.apple, alpha + ".other")), 400, "invalid_request_error")
+    phone, token = await w.signed_in(alpha)
+    main, regular = await w.signed_in()
+    problem(await w.session(phone, app_id=PLAY), 401, "authentication_error")
+    problem(await w.session(main, app_id=alpha), 401, "authentication_error")
+    problem(await w.register(Phone(w.apple, PLAY)), 429, "rate_limit_error")
+    assert (await w.register(Phone(w.apple, OTHER))).status_code == 204
+    # The old host and a rollback have the same store but no Alpha permission.
+    for new_ids in ({}, {"play": PLAY + ".changed"}):
+        settings = Settings.from_env(SETTINGS | {"GATEWAY_ALPHA_APPS": json.dumps(new_ids)})
+        w.gateway.signin = signin.SignIn(w.store, settings, lambda: w.clock)
+        problem(await w.session(phone), 401, "authentication_error", "gateway_unknown_key")
+        problem(await w.ask(token), 401, "authentication_error")
+        problem(await w.register(Phone(w.apple, alpha)), 400, "invalid_request_error")
+        assert (await w.http.get("/status", headers={"Authorization": f"Bearer {regular}"})).status_code == 200
+    assert not w.fakes.requests_to("anthropic_call")
+
+
 async def test_new_phones_are_limited_each_day(make):
     w = make(settings={"NEW_INSTALLS_PER_DAY": "2"})
     await w.signed_in()
@@ -573,6 +653,87 @@ async def test_a_body_that_is_too_large(make):
     problem(await w.ask(token, system="x" * 3000), 413, "request_too_large")
 
 
+def photo_question():
+    return {
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": MARKER},
+            {"type": "image", "source": {"type": "data_url", "data": "data:image/png;base64,QUJD"}},
+        ]}],
+        "output_config": {"effort": "low"},
+        "output_format": {"type": "json_schema", "schema": {
+            "type": "object", "properties": {"label": {"type": "string", "description": MARKER}},
+            "required": ["label"], "additionalProperties": False,
+        }},
+    }
+
+
+async def test_photo_to_json_keeps_apple_spending_and_privacy(w, caplog):
+    question = photo_question()
+    assert (await w.http.post(MESSAGES, json=body(**question))).status_code == 401
+    assert not w.fakes.requests_to("anthropic_call")
+    _, token = await w.signed_in()
+    answer = {**TEXT, "delta": {"type": "text_delta", "text": '{"label":"private answer"}'}}
+    w.fakes.reply("anthropic_call", stream(sse(START, answer, DELTA, STOP)))
+    reply = await w.ask(token, **question)
+    await w.quiet()
+    assert reply.status_code == 200 and "private answer" in reply.text
+    [sent] = w.fakes.requests_to("anthropic_call")
+    payload = json.loads(sent.content)
+    assert payload["messages"][0]["content"][1]["source"] == {
+        "type": "base64", "data": "QUJD", "media_type": "image/png",
+    }
+    assert payload["output_config"] == {"effort": "low", "format": question["output_format"]}
+    assert "output_format" not in payload
+    assert w.spent() == COST
+    [(_, record)] = w.traces.written
+    assert (record["input_kind"], record["image_count"], record["output_format"]) == ("image", 1, "json_schema")
+    assert record["route"] == "standard" and record["first_text_ms"] <= record["total_ms"]
+    for private in ("private answer", MARKER, "QUJD", "description"):
+        assert private not in str(record) + caplog.text
+
+
+async def test_photo_cannot_bypass_the_daily_limit(make):
+    w = make(settings={"INSTALL_DAY_USD": "0.001"})
+    _, token = await w.signed_in()
+    problem(await w.ask(token, **photo_question()), 429, "rate_limit_error", "gateway_cap_reached")
+    await w.quiet()
+    assert not w.fakes.requests_to("anthropic_call") and w.spent() == 0
+    [(_, record)] = w.traces.written
+    assert "provider_us" not in record and "first_text_ms" not in record
+
+
+@pytest.mark.parametrize("source", [
+    {"type": "base64", "data": MARKER, "media_type": "image/png"},
+    {"type": "base64", "data": "QUJD", "media_type": "text/html"},
+    {"type": "base64", "data": "QUJD", "media_type": "image/png", "url": MARKER},
+    {"type": "base64", "data": "", "media_type": "image/png"},
+    {"type": "base64", "data": "QUJD"},
+    {"type": "data_url", "data": "https://example.org/image.png"},
+    {"type": "data_url", "data": "data:image/png;base64,QUJD", "media_type": "image/jpeg"},
+    {"type": "data_url", "data": "data:image/svg+xml;base64,QUJD"},
+    {"type": "data_url", "data": "data:image/png;base64,QUJ?"},
+])
+def test_unsafe_image_is_refused_in_the_shared_check(source):
+    question = photo_question()
+    question["messages"][0]["content"][1]["source"] = source
+    with pytest.raises(messages.BadRequest) as exc:
+        messages.check(json.dumps(body(**question)).encode(), 16_000)
+    assert MARKER not in str(exc.value)
+
+
+@pytest.mark.parametrize("change", [
+    {"output_format": {"type": "json_schema", "schema": {}}},
+    {"output_config": {"format": {"type": "json_schema", "schema": []}}},
+    {"output_config": {"format": {"type": MARKER}}},
+    {"output_config": None},
+])
+async def test_bad_or_duplicate_formats_are_refused_before_spending(w, change):
+    _, token = await w.signed_in()
+    reply = await w.ask(token, **change)
+    problem(reply, 400, "invalid_request_error")
+    assert MARKER not in reply.text and not w.fakes.requests_to("anthropic_call") and not w.spent()
+
+
 def test_pictures_and_tools_the_apps_send_are_accepted():
     picture = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "A" * 9000}}
     raw = json.dumps(body(
@@ -587,7 +748,7 @@ def test_pictures_and_tools_the_apps_send_are_accepted():
 
 @pytest.mark.parametrize("raw", [
     json.dumps(body(system="\u4e2d" * 5000), ensure_ascii=False).encode("utf-16"),
-    json.dumps(body()).replace('"schema": {}', '"schema": [' + ",".join(["9e14"] * 5000) + "]").encode(),
+    json.dumps(body()).replace('"schema": {}', '"schema": {"enum": [' + ",".join(["9e14"] * 5000) + "]}").encode(),
 ])  # fmt: skip
 def test_the_price_is_for_what_is_sent_not_for_what_arrived(raw):
     sent, tokens = messages.check(raw, 16_000).ready("claude-haiku-5-5")
@@ -597,7 +758,7 @@ def test_the_price_is_for_what_is_sent_not_for_what_arrived(raw):
 
 def test_a_picture_with_escaped_slashes_costs_no_more():
     def tokens(slash: str) -> int:
-        picture = {"type": "image", "source": {"type": "base64", "data": "AAA/" * 9000}}
+        picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAA/" * 9000}}
         raw = json.dumps(body(messages=[{"role": "user", "content": [picture]}]))
         return messages.check(raw.replace("AAA/", "AAA" + slash).encode(), 16_000).ready("m")[1]
 
@@ -954,11 +1115,89 @@ def test_only_listed_fields_become_tags(monkeypatch):
     assert sent["tags"] == {
         "app": "play", "feature": "planner", "logical_model": "play-planner", "outcome": "ok",
         "model": "claude-haiku-5-5", "environment": "dev", "edition": "personal",
-        "build": "20261226.259",
+        "build": "20261226.259", "gateway_host": "azure",
     }  # fmt: skip
     assert sent["metadata"] == {"mlflow.trace.user": "0a1b2c3d4e5f"}
     assert MARKER not in str(sent) and "987654321" not in str(sent)
     assert "mlflow.chat.tokenUsage" not in sent["attributes"]
+
+
+def test_output_timing_ignores_metadata_and_empty_deltas(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = iter([2.0, 2.5])
+    monkeypatch.setattr(messages, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    reply = messages.Reply()
+    for event in (START, {"type": "ping"}, {**TEXT, "delta": {"type": "text_delta", "text": ""}},
+                  {**TEXT, "delta": {"type": "signature_delta", "signature": MARKER}}):
+        reply.note(event)
+    assert reply.first_text is reply.first_chunk is None
+    reply.note({**TEXT, "delta": {"type": "thinking_delta", "thinking": MARKER}})
+    assert reply.first_chunk == 2.0 and reply.first_text is None
+    reply.note(TEXT)
+    reply.note(TEXT)
+    assert reply.first_chunk == 2.0 and reply.first_text == 2.5
+    assert MARKER not in repr(reply)
+
+
+@pytest.mark.parametrize("read, expected", [(None, None), (0, "miss"), (10, "hit")])
+def test_only_reported_cache_counts_have_a_verdict(read, expected):
+    reply = messages.Reply()
+    reply.note(START)
+    if read is not None:
+        reply.note({**DELTA, "usage": {"output_tokens": 4, "cache_read_input_tokens": read}})
+    facts = gateway._facts(reply, "claude-haiku-5-5")
+    assert facts.get("prompt_cache") == expected and facts.get("cache_read_tokens") == read
+    assert "cache_write_tokens" not in facts
+
+
+@pytest.mark.parametrize("provider, name, operation", [
+    ("anthropic", "anthropic", "chat"), ("openai", "openai", "chat"),
+    ("foundry", "azure.ai.openai", "chat"), ("google", "gcp.vertex_ai", "generate_content"),
+])
+def test_one_nested_provider_span_and_one_token_total(monkeypatch, provider, name, operation):
+    import mlflow
+
+    monkeypatch.setenv("GATEWAY_DEPLOYMENT", "local")
+    spans = []
+
+    class Span:
+        def __init__(self, **fields):
+            self.fields = fields
+            spans.append(self)
+
+        def end(self, **fields):
+            self.fields.update(fields)
+
+    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda *_: None)
+    monkeypatch.setattr(mlflow, "set_experiment", lambda **_: None)
+    monkeypatch.setattr(mlflow, "flush_trace_async_logging", lambda: None)
+    monkeypatch.setattr(mlflow, "start_span_no_context", Span)
+    data = traces.only_listed({
+        "model": "sample", "provider": provider, "requested_model": "sample",
+        "provider_offset_us": 5, "provider_us": 20000, "first_chunk_us": 3000,
+        "input_tokens": 100, "output_tokens": 25, "cache_read_tokens": 20, "cache_write_tokens": 5,
+        "input_kind": "image", "output_format": "json_schema", "prompt_cache": "hit",
+        "route": "credit_estimate", "outcome": "ok", "schema": MARKER, "image": MARKER,
+    })
+    traces.MlflowTraces(None)._write("h", "t", "1", data, 1000, 30_000_000)
+    root, child = spans
+    assert root.fields["name"] == "gateway.call" and child.fields["parent_span"] is root
+    assert (child.fields["start_time_ns"], child.fields["end_time_ns"]) == (6000, 20_006_000)
+    assert "mlflow.chat.tokenUsage" not in root.fields["attributes"]
+    assert root.fields["tags"]["gateway_host"] == "local"
+    for field in ("prompt_cache", "provider", "route", "input_kind", "output_format"):
+        assert root.fields["tags"][field] == data[field]
+    attrs = child.fields["attributes"]
+    assert attrs["gen_ai.provider.name"] == name and attrs["gen_ai.operation.name"] == operation
+    assert attrs["gen_ai.response.time_to_first_chunk"] == 0.003
+    assert attrs["gen_ai.usage.cache_read.input_tokens"] == 20
+    assert attrs["gen_ai.usage.cache_write.input_tokens"] == 5
+    assert attrs["mlflow.chat.tokenUsage"] == {
+        "input_tokens": 100, "output_tokens": 25, "total_tokens": 125,
+        "cache_read_input_tokens": 20, "cache_creation_input_tokens": 5,
+    }
+    assert MARKER not in str(root.fields) + str(child.fields)
 
 
 def test_mlflow_reports_nothing_and_fetches_no_prices():

@@ -1,5 +1,8 @@
 # Console steps for the personal AI gateway
 
+**Adding a Mac alongside Azure?** Follow [Mac sign-in](../../local/gateway/README.md#mac-sign-in).
+Keep the cloud rules, identity and audience active during the overlap. The steps below cover Azure setup.
+
 Two things Terraform cannot do: tell Anthropic and tell OpenAI to trust the gateway's Azure
 identity. Do them once, after `ai-gateway-foundation/` is built and before `ai-gateway/`.
 

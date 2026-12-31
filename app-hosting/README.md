@@ -28,4 +28,4 @@ all container apps in the subscription share.
 `make destroy WHAT=app-hosting`. A new one gives every app a new web address, and each app's own Terraform must be run
 again so that its sign-in knows the new address.
 
-**Not yet built in the real subscription.** The tests here check it offline.
+The environment is deployed and hosts a web app with built-in sign-in. Tests in this folder run offline. For a custom hostname, follow [Connect a Cloudflare subdomain to an Azure app](../app-domains/README.md).

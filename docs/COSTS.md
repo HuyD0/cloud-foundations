@@ -34,3 +34,10 @@ A yes covers that one run, not the next one.
 Azure's logs have a daily limit in both places that keep them: 0.1 GB for the gateway and 0.05 GB for the web apps. Together that is at most 4.7 GB a month, under the 5 GB Azure gives free.
 
 The gateway stops each device, app and AI provider at a limit ([GATEWAY.md](../services/ai-gateway/docs/GATEWAY.md)). Databricks and Azure have no such stop here, so these rules are the only guard.
+
+## Container CI
+
+One [manual worker](../ci-jobs/README.md) reserves 15 minutes even on failure.
+The local pilot limits reservations to 750 minutes a month. Azure shares the
+free allowance with all apps and meters usage separately. Stay on the Mac
+when the balance is unknown. Never treat the local limit as a billing cap.

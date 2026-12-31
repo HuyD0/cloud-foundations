@@ -10,9 +10,15 @@ on:
 permissions:
   contents: read
 
+# Keep only the latest pull request revision. Main runs have independent groups.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # A merge to main checks every folder, in case picking them ever misses one.
+  # Main also needs the gateway service result for the Mac delivery gate.
   changes:
+    timeout-minutes: 5
     runs-on: ubuntu-24.04
     outputs:
       folders: ${{ steps.pick.outputs.folders }}
@@ -20,15 +26,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2 # a pull request is checked out merged; the commit before it is main
+          # A push may contain several commits. A PR needs only its merge parents.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
       - id: pick
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
-          folders="$(tools/changed-folders.sh "$BASE")"
+          test -n "$BASE"
+          folders="$(tools/changed-folders.sh "$BASE" "$GITHUB_EVENT_NAME")"
           echo "folders=$folders" | tee -a "$GITHUB_OUTPUT"
 
   check:
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.folders != '[]'
     runs-on: ubuntu-24.04
@@ -54,15 +63,19 @@ jobs:
 
   # Quick, and they guard the commands everything else uses, so they always run.
   scripts:
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify CI routing
+        run: make ci-review
       - run: make check WHAT=scripts
 
   # The one result main waits for (bootstrap/github.tf), so a new folder needs no change there.
   all-checks:
+    timeout-minutes: 5
     if: always()
     needs: [changes, check, scripts]
     runs-on: ubuntu-24.04
@@ -75,3 +88,8 @@ jobs:
           test "$ALWAYS" = "success success"
           # Skipped is fine only when there was nothing to check.
           if [ "$FOLDERS" = "[]" ]; then test "$CHECK" = skipped; else test "$CHECK" = success; fi
+      - name: Report the revision eligible for the Mac gateway
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "Gateway integration checks passed for $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+          echo "The trusted Mac can now review this revision. No paid tests or deployment ran here." >> "$GITHUB_STEP_SUMMARY"

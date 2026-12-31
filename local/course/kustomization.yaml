@@ -1,0 +1,6 @@
+# Render the Alpha Argo CD application. Beta uses the unmodified application.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [application.yaml]
+patches:
+  - path: alpha-readiness.yaml

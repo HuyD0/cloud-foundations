@@ -1,0 +1,87 @@
+# Only this service may be forwarded to localhost. A tunnel requires a separate TLS configuration.
+apiVersion: v1
+kind: Service
+metadata:
+  name: login
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  type: ClusterIP
+  selector: {app: login}
+  ports: [{port: 4180}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: login
+  namespace: local-course
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  replicas: 1
+  revisionHistoryLimit: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: login}}
+  template:
+    metadata: {labels: {app: login}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: login
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          args:
+            - --http-address=0.0.0.0:4180
+            - --provider=oidc
+            # Reopen the account picker instead of silently reusing an email-only session.
+            - --prompt=select_account
+            - --custom-templates-dir=/etc/pages
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=4
+            - --scope=openid profile email
+            - --code-challenge-method=S256
+            - --insecure-oidc-skip-nonce=false
+            - --skip-claims-from-profile-url=true
+            # Use the stable directory ID even if a person changes their email.
+            - --oidc-email-claim=oid
+            - --authenticated-emails-file=/etc/access/allowed
+            - --pass-user-headers=true
+            - --skip-auth-strip-headers=true
+            - --upstream=http://course:8787/
+            - --redirect-url=http://localhost:18787/oauth2/callback
+            - --cookie-secure=false
+            - --cookie-httponly=true
+            - --cookie-samesite=lax
+            - --cookie-expire=30m
+            - --session-cookie-minimal=true
+            - --cookie-name=_course_alpha
+            - --request-logging=false
+            - --auth-logging=false
+            - --standard-logging=false
+            - --skip-provider-button=true
+          envFrom:
+            - secretRef: {name: login-runtime}
+          ports: [{name: http, containerPort: 4180}]
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: pages, mountPath: /etc/pages, readOnly: true}
+            - {name: allowed, mountPath: /etc/access, readOnly: true}
+          resources:
+            requests: {cpu: 20m, memory: 16Mi}
+            limits: {cpu: 300m, memory: 80Mi}
+      volumes:
+        - {name: pages, configMap: {name: login-pages}}
+        - name: allowed
+          secret: {secretName: login-allowlist}

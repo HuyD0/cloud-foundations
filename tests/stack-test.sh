@@ -56,6 +56,21 @@ check() { # name, expected log, then the stack.sh arguments
   echo "ok   $name"
 }
 
+mkdir -p "$work/repo/ci-jobs"
+check "CI requires explicit local setup" "exit" up ci-jobs
+touch "$work/repo/ci-jobs/terraform.tfvars"
+check "CI preview runs alone" "plan ci-jobs" plan ci-jobs
+check "CI provisioning requires the named target" "apply ci-jobs" up ci-jobs
+check "no mixed CI provisioning" "exit" up azure ci-jobs
+check "no accidental CI deletion" "exit" down ci-jobs
+GITHUB_ACTIONS=true check "no CI deployment from public workflows" "exit" up ci-jobs
+mkdir -p "$work/repo/app-domains"
+check "domains require local settings" "exit" plan app-domains
+touch "$work/repo/app-domains/terraform.tfvars"
+check "domain plan uses its own state" "plan app-domains" plan app-domains
+check "apply domains by name only" "apply app-domains" up app-domains
+check "domains cannot be destroyed by accident" "exit" down app-domains
+GITHUB_ACTIONS=true check "no domain details in GitHub logs" "exit" plan app-domains
 check "up runs in order and skips what has no settings" \
   "apply azure,apply foundry,apply databricks,apply databricks-gateway,apply app-hosting" up
 touch "$work/repo/ai-gateway-foundation/terraform.tfvars" "$work/repo/ai-gateway/terraform.tfvars" "$work/repo/gcp/terraform.tfvars"
@@ -121,3 +136,21 @@ if [ "$(grep -c '^::add-mask::' "$work/out")" != 1 ] || ! grep -q '^::add-mask::
 unset SETTINGS
 SIGNED_OUT=yes check "settings stops when the storage cannot be opened" "exit" settings restore
 check "settings needs to know which way" "exit" settings
+
+# Only hashes cross the approval boundary. Existing local deploy behavior is tested above.
+export GITHUB_OUTPUT="$work/review"
+GITHUB_ACTIONS=true check "GitHub records the reviewed plan" "plan azure" plan azure
+approved="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT")"
+[[ "$approved" =~ ^azure=[a-f0-9]{64},$ ]] || { echo "FAIL bad plan receipt"; exit 1; }
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" check "unchanged plan can proceed" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" ACTION=update check "different action needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="$approved" OUTPUTS='{"x":{"actions":["create"],"after":"private-value"}}' check "changed output needs review" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true APPROVED_PLAN="" check "missing plan never applies" "exit" deploy azure
+GITHUB_ACTIONS=true EMPTY=azure check "unplanned dependent is blocked" "exit" plan databricks
+GITHUB_ACTIONS=true ACTION=delete check "review shows removals" "plan azure" plan azure
+removal="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true ACTION=delete APPROVED_PLAN="$removal" check "approval alone never permits removal" "plan azure,exit" deploy azure
+GITHUB_ACTIONS=true ACTION=delete ALLOW_DELETE=yes APPROVED_PLAN="$removal" check "explicitly approved removal" "plan azure,apply azure" deploy azure
+GITHUB_ACTIONS=true check "review related folders" "plan azure,plan databricks" plan azure databricks
+related="$(sed -n 's/^approved=//p' "$GITHUB_OUTPUT" | tail -1)"
+GITHUB_ACTIONS=true APPROVED_PLAN="$related" check "replan dependent only" "plan azure,plan databricks,apply azure,plan databricks,apply databricks" deploy azure databricks

@@ -23,13 +23,15 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 | That environment is the standard kind, not express | Express has no built-in sign-in. The price is a slower wake-up | [Express](https://learn.microsoft.com/azure/container-apps/express-overview) |
 | One warehouse per permission list | Terraform replaces a warehouse's whole list of permissions. Two owners of one list would keep undoing each other, so Daily Drill has its own | [`databricks_permissions`](https://registry.terraform.io/providers/databricks/databricks/latest/docs/resources/permissions) |
 | No provider key is stored | Foundry takes a managed identity, Databricks hosts Claude itself, and the personal AI gateway signs in to the labs with its Entra token | [`databricks-gateway/README.md`](../databricks-gateway/README.md) |
+| Connect a custom domain from the Mac | DNS is managed in Cloudflare. The shared folder checks it and binds HTTPS. Each app keeps control of its own Microsoft sign-in callbacks. This keeps registrar credentials out of deployment workflows and prevents two Terraform configurations from managing the same callbacks | [Domain guide](../app-domains/README.md) |
+| Use the free Azure managed certificate for a direct app address | Azure looks after the private key and renews the certificate while the app and DNS qualify. Use Key Vault when supplying a certificate whose key you manage | [How HTTPS works](../app-domains/README.md#why-does-a-website-need-a-certificate) |
 | Pull requests never sign in to a cloud | The repo is public, and a plan runs whatever code the pull request contains. The price is that the real plan is seen after merging, not before | [GitHub: OIDC](https://docs.github.com/actions/concepts/security/openid-connect) |
 | GitHub deploys the Azure and Databricks folders too | One way for everything to go live, with a history and no computer needed. It used to stay on the Mac, because it needs a Databricks account admin with control of the subscription. That is still the cost. What limits it: `main` only, your approval twice, six roles it may give out, nothing in Entra ID | [GitHub: environments](https://docs.github.com/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) |
 | Each pipeline has its own identity, and the two small ones stay | A change to `databricks-gateway/` or to the gateway's code never uses the powerful one. Choosing the phone apps' model, or adding a Foundry model, does. The one that ships code cannot touch Databricks or any state. The cost: whoever may change the app chooses what runs as the gateway. Azure has no smaller right, so main only and your approval guard it | [`ai-gateway/pipeline.tf`](../ai-gateway/pipeline.tf) |
 | The gateway's tests run in a job of their own, before you are asked | They bring packages that should not run beside a sign-in, and you approve only what passed | [`ai-gateway.yml`](../.github/workflows/ai-gateway.yml) |
 | Actions are fixed to exact commits | A version tag can be moved to other code. Dependabot proposes updates | [GitHub: secure use](https://docs.github.com/actions/reference/security/secure-use) |
 | `make` is the way in, for people and for GitHub | One set of verbs to learn. What a check or a deploy does can change without touching a workflow, and what passes here passes there | [`Makefile`](../Makefile) |
-| A pull request checks only the folders it changes | Quicker as the repo grows. A shared file still checks all of them, and so does every merge to `main` | [`changed-folders.sh`](../tools/changed-folders.sh) |
+| A pull request checks only the folders it changes | Quicker as the repo grows. Shared infrastructure inputs and stack changes on `main` check all folders. Other pushes retain the gateway service and script checks | [`changed-folders.sh`](../tools/changed-folders.sh) |
 | Logs in Azure and one command, no debugging server of our own | The command answers "what happened to this request" for a person or an assistant. Microsoft already has an MCP server that can search the same logs, if one is ever wanted. Express environments can only use the older way of saving logs, which Microsoft is retiring, so this may have to change | [`LOGS.md`](../services/ai-gateway/docs/LOGS.md) |
 | Traces are queried from a copy on the Mac | A SQL warehouse costs money each time it wakes. The copy reads the tables' files directly, so it needs none. The tables stay in Delta: MLflow makes and fills them | [`TRACES.md`](TRACES.md) |
 | `infrastructure` asks twice | Reading the real state already needs the powerful identity: Databricks shows accounts only to an account admin. So the first yes lets it look, and the second is for the list it found | [`infrastructure.yml`](../.github/workflows/infrastructure.yml) |
@@ -51,14 +53,13 @@ Each choice, the reason, and where to check it. Use this to learn from, and to a
 
 ## Not proven yet
 
-Every folder but `app-hosting/` has been built once, and the `ai-gateway` workflow has put a build live. These were checked against documentation and provider source only:
+The shared app environment now hosts a web app with Microsoft sign-in. The `ai-gateway` workflow has put a build live. The following checks remain:
 
 - Whether owning the catalog is enough for Daily Drill's bundle to give the app the model service.
 - Whether Lakebase works in a serverless workspace. `drill cloud port` checks it without changing anything.
 - Restoring Daily Drill's progress into a new workspace.
 - The `gateway` and `infrastructure` workflows making a change. On 27 December 2026 both signed in and found nothing to
   do. Their rights to create things come from the documentation, so the first real change may show one missing.
-- `app-hosting/`, and an app with its own sign-in running in it.
 - A real destroy and rebuild, end to end.
 
 When one of these is proven or fails, change this list.

@@ -14,8 +14,10 @@ ClaudeForFoundationModels (0.2.3).
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import time
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,9 +30,10 @@ from .prices import Tokens
 FIELDS = frozenset(
     {
         "model", "messages", "max_tokens", "stream", "system", "tools", "tool_choice",
-        "thinking", "temperature", "top_p", "top_k", "cache_control", "output_config",
+        "thinking", "temperature", "top_p", "top_k", "cache_control", "output_config", "output_format",
     }
 )  # fmt: skip
+IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 BLOCKS = frozenset({"text", "tool_use", "thinking", "redacted_thinking"})
 
 # The most a picture counts for: 4,784 tokens on current Claude models. On
@@ -140,6 +143,22 @@ def check(raw: bytes, max_output_tokens: int) -> Checked:
     if not isinstance(messages, list) or not messages:
         raise BadRequest("messages is missing")
 
+    # Also accept the original Messages spelling. Only the current form goes
+    # upstream (Claude's "Structured outputs", "Migrate from the beta").
+    options = body.get("output_config", {})
+    if not isinstance(options, dict):
+        raise BadRequest("output_config must be an object")
+    if "output_format" in body:
+        if "format" in options:
+            raise BadRequest("give the output format only once")
+        options["format"] = body.pop("output_format")
+        body["output_config"] = options
+    if "format" in options:
+        fmt = options["format"]
+        if (not isinstance(fmt, dict) or fmt.get("type") != "json_schema"
+                or not isinstance(fmt.get("schema"), dict)):
+            raise BadRequest("output_config.format needs json_schema and a schema object")
+
     pictures: list[int] = []
     for message in messages:
         if not isinstance(message, dict):
@@ -168,15 +187,36 @@ def _check_content(content: Any, pictures: list[int], nested: bool = False) -> N
     for block in _list(content, "content"):
         kind = block.get("type") if isinstance(block, dict) else None
         if kind == "image":
-            source = block.get("source")
-            data = source.get("data") if isinstance(source, dict) else None
-            if not isinstance(data, str) or source.get("type") != "base64":
-                raise BadRequest("a picture must be sent as base64")
-            pictures.append(len(data))
+            pictures.append(_picture(block))
         elif kind == "tool_result" and not nested:
             _check_content(block.get("content"), pictures, nested=True)
-        elif kind not in BLOCKS:
+        elif not isinstance(kind, str) or kind not in BLOCKS:
             raise BadRequest("content holds a kind of block this gateway does not accept")
+
+
+def _picture(block: dict[str, Any]) -> int:
+    """Normalize inline data only. Never fetch a URL or keep a decoded copy."""
+    source = block.get("source")
+    if not isinstance(source, dict) or not isinstance(source.get("data"), str):
+        raise BadRequest("a picture must be sent as base64")
+    data = source["data"]
+    if source.get("type") == "data_url" and set(source) == {"type", "data"}:
+        header, _, data = data.partition(",")
+        match = re.fullmatch(r"data:(image/[a-z]+);base64", header)
+        if not match:
+            raise BadRequest("a picture needs an inline base64 image")
+        source = block["source"] = {"type": "base64", "data": data, "media_type": match[1]}
+    media = source.get("media_type")
+    if (source.get("type") != "base64" or set(source) != {"type", "media_type", "data"}
+            or not isinstance(media, str) or media not in IMAGE_TYPES):
+        raise BadRequest("a picture needs a supported image type and base64 data")
+    try:
+        if not data or len(data) % 4:
+            raise ValueError
+        base64.b64decode(data, validate=True)
+    except ValueError:
+        raise BadRequest("a picture has invalid base64 data") from None
+    return len(data)
 
 
 # ------------------------------------------------------------------ the call
@@ -212,6 +252,17 @@ class Reply:
     usage: dict[str, Any] = field(default_factory=dict)
     counted: bool = False  # the final count arrived
     finished: bool = False
+    first_chunk: float | None = None
+    first_text: float | None = None
+
+    def output(self, *, text: bool = False) -> None:
+        """Observe output only once. Never remember its contents."""
+        if self.first_chunk is None or (text and self.first_text is None):
+            now = time.perf_counter()
+            if self.first_chunk is None:
+                self.first_chunk = now
+            if text:
+                self.first_text = now
 
     @property
     def tokens(self) -> Tokens:
@@ -224,6 +275,16 @@ class Reply:
             model = message.get("model")
             self.model = model if isinstance(model, str) else None
             self._count(message.get("usage"))
+        elif kind in ("content_block_start", "content_block_delta"):
+            part = event.get("delta" if kind == "content_block_delta" else "content_block")
+            if isinstance(part, dict):
+                key = {
+                    "text": "text", "text_delta": "text", "thinking": "thinking",
+                    "thinking_delta": "thinking", "redacted_thinking": "data",
+                    "tool_use": "name", "input_json_delta": "partial_json",
+                }.get(str(part.get("type")))
+                if key and isinstance(part.get(key), str) and part[key]:
+                    self.output(text=key == "text")
         elif kind == "message_delta":
             delta = event.get("delta")
             if isinstance(delta, dict):
@@ -270,6 +331,13 @@ def parsed(frame: bytes) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise Cut("event_unreadable")
     return event
+
+
+def app_usage(usage: dict[str, int]) -> dict[str, int]:
+    """Keep the phone's numeric defaults separate from measured cache counts."""
+    if not usage:
+        return {"output_tokens": 0}
+    return {"cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, **usage}
 
 
 def _error_kind(value: Any) -> tuple[str, str | None]:

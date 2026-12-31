@@ -16,6 +16,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+
+def pytest_configure(config):
+    if sys.platform == "darwin":
+        import runpy
+        runpy.run_path(str(ROOT.parents[1] / "tools/mac_job.py"))["hold_for_pytest"](config)
+
+
 # Made-up values. None of these is a real ID, token or address.
 IDENTITY_ENDPOINT = "http://identity.test/msi/token"
 IDENTITY_HEADER = "fake-identity-header"
@@ -29,10 +36,13 @@ GOOGLE_ACCESS = "ya29.FAKE-GOOGLE-ACCESS-TOKEN"
 REPLY_TEXT = "MARKER-REPLY-TEXT"
 
 ALL_SETTINGS = [
+    "GATEWAY_CLIENT_ADDRESS", "GATEWAY_TRACE_STORE", "GATEWAY_CREDITS",
     "PROBE_TOKEN",
     "GATEWAY_APPS",
+    "GATEWAY_ALPHA_APPS",
     "GATEWAY_MODELS",
     "GATEWAY_TESTER",
+    "GATEWAY_TESTER_MODELS",
     "SPEND_STORAGE_ACCOUNT",
     "SPEND_TABLE",
     "PROBE_MAX_OUTPUT_TOKENS",

@@ -63,7 +63,11 @@ class Tokens:
         config = providers.AnthropicConfig.from_env(os.environ)
 
         async def fetch() -> tuple[str, int]:
+            # A JWT carrying jti must never be presented for a second exchange.
+            # Share the resulting lab token, never a single-use assertion.
             token, _ = await self.azure(config.audience)
+            if identity.describe_token(token).get("has_jti"):
+                self._held.pop(f"azure:{config.audience}", None)
             got = await providers.exchange_anthropic(self._client, config, token)
             return got.access_token, int(self._now()) + (got.expires_in or 0)
 

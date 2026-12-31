@@ -148,3 +148,18 @@ variable "extra_apis" {
     error_message = "Use full service names, like bigquery.googleapis.com."
   }
 }
+
+# A separate private input makes it possible to add a caller without copying
+# or replacing the azure_workloads map in the owner's existing settings.
+variable "gateway_application" {
+  type    = object({ name = string, object_id = string })
+  default = null
+  validation {
+    condition = var.gateway_application == null ? true : (
+      contains(keys(var.azure_workloads), "ai-gateway") &&
+      length(trimspace(var.gateway_application.name)) > 0 &&
+      can(regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", var.gateway_application.object_id))
+    )
+    error_message = "Only an existing ai-gateway workload can trust a named, pinned application."
+  }
+}

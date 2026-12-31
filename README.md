@@ -4,6 +4,8 @@ What my projects share on Azure, Databricks and Google Cloud, all in Terraform. 
 destroyed and rebuilt. Each folder has its own state, and each is built from what the ones
 before it recorded, so nothing needs editing after a rebuild.
 
+[Family Hub on the Mac](local/family-hub/README.md) has a separate named tunnel and login agents. It stays outside bulk deployments and teardown.
+
 | Order | Folder | What it makes | Deployed by |
 |---|---|---|---|
 | Once | [`bootstrap/`](bootstrap/README.md) | State storage, the admins group, the pipelines' identities, this repo's GitHub protections | You, from your machine |
@@ -15,6 +17,17 @@ before it recorded, so nothing needs editing after a rebuild.
 | 6 | [`ai-gateway/`](ai-gateway/README.md) | Optional: the gateway itself, its spend tables and its traces | `infrastructure` workflow, or you. The first time after the console steps |
 | 7 | [`app-hosting/`](app-hosting/README.md) | Kept: the environment where web apps run behind Azure's built-in sign-in. The apps are not here | You, once |
 | 8 | [`gcp/`](gcp/README.md) | Google project with a budget, and Gemini access from Azure without keys | You, once it is configured |
+| Optional | [Container CI](ci-jobs/README.md) | One isolated Linux test worker with a manual trigger | Trusted Mac, by name only |
+
+**Running locally on a Mac?** [Set up k3d and Argo CD](local/README.md) with Docker Desktop. The [optional course alpha](local/course/README.md) uses local PostgreSQL and a separate Microsoft login. Its setup is independent of the hosted stacks. See [web releases on the Mac](local/course/RELEASES.md) to let passing builds update Alpha and promote the same image after owner approval.
+
+For an installed AI gateway, use [Mac gateway delivery](local/gateway/DELIVERY.md).
+GitHub checks the code. On the Mac, `make gateway-review` prepares it without switching traffic.
+Normal delivery asks before switching and makes no model requests. Paid tests are available
+on demand. If a check fails during the switch, the Mac tries to restore the previous version.
+The Azure workflow stays separate.
+
+After deploying a web app, you can [give it a custom address](app-domains/README.md). The optional `app-domains/` folder checks Cloudflare DNS and connects HTTPS in Azure. Run it by name from your Mac. It stays out of bulk commands and GitHub deployments.
 
 These folders are infrastructure only. Code that runs on it is kept apart:
 
@@ -30,7 +43,7 @@ Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? Se
 
 Want to learn from it? Take the [guided tour](docs/LEARN.md): Terraform, sign-in without passwords, and `azurerm` against `azapi`, using this repo's own code.
 
-Every folder has been built once, except `app-hosting/`. What has not been proven yet is listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
+The shared hosting environment is running with a signed-in web app. Remaining checks are listed in [`DECISIONS.md`](docs/DECISIONS.md#not-proven-yet).
 
 ## One set of commands
 
@@ -94,20 +107,25 @@ the cause and run the same command again.
 
 ## Deploying from GitHub
 
+On the Mac, `make check` reserves one turn across all selected folders. See
+[how to check the shared slot](runners/README.md#check-the-shared-slot) for an offline rehearsal and help with waits.
+
+[Disposable runners on a Mac](runners/README.md) handle selected private Linux checks in a fresh Apple container per job. Public pull requests still run on GitHub.
+
 After `bootstrap`, GitHub Actions deploys the Azure and Databricks folders and the personal AI gateway's code. The
 same `make` commands still work from your own machine. No passwords or keys are stored: Azure and Databricks trust
 GitHub's own token, only for this repo, and only after you approve the job.
 
 | Workflow | Runs | Can sign in to a cloud? |
 |---|---|---|
-| `checks` | On every pull request, for the folders it changes. On `main`, for all of them | **No.** Offline tests only, so a pull request from a stranger is harmless |
+| `checks` | On pull requests, changed folders and scripts. On `main`, scripts and the gateway service, plus all folders for infrastructure changes | **No.** Offline tests only, so a pull request from a stranger is harmless |
 | `gateway` | When a change to `databricks-gateway/` is merged | Yes, after approval, as an identity that can change only the gateway |
 | `ai-gateway` | When a change to `services/ai-gateway/service/` is merged. It needs [setting up once](services/ai-gateway/docs/DEPLOY.md#deploying-from-github) | Yes, after approval, as an identity that can only give that one app a new build |
 | `infrastructure` | When a change to `azure/`, `foundry/`, `databricks/`, `ai-gateway/` or `settings.json` is merged, or by hand for any of the five folders | Yes, after approval, as an identity that in practice controls the subscription |
 
 1. Open a pull request. `main` accepts only pull requests whose checks passed.
 2. Merge it.
-3. Approve the job that starts. `infrastructure` asks twice: before it may look, and again when its page lists what
+3. Approve the job that starts. Both Terraform workflows ask twice: before it may look, and again when its page lists what
    would change. With nothing to change it does not ask the second time.
 
 This repo is public, so its logs are too: they show the names of things that change, not their IDs or values. An error from Azure or
@@ -117,6 +135,11 @@ Actions tab with **Allow deleting and replacing things** ticked. Removing a whol
 
 **Changed a `terraform.tfvars` file?** Git does not see it. Run `make settings-save`, then start `infrastructure` by
 hand. GitHub always uses the saved copy, so an unsaved change would be undone by the next run.
+
+The two Terraform workflows and the gateway app share one deployment queue. Terraform
+approval records a fingerprint of planned changes. A changed or incomplete plan stops the deployment. Apply a prerequisite
+separately if Terraform cannot plan its dependent folder yet. If a later folder changes
+after a prerequisite is applied, review a fresh plan for the remaining work.
 
 **A run that waits for you holds back the next one.** Reject it if you no longer want it.
 
@@ -238,6 +261,22 @@ Do not put secrets in Terraform state: the `gateway` and `infrastructure` workfl
 
 ## Checks
 
+For a first check in Codex Cloud or a fresh local checkout, run `make ci-review`
+from the project root. It needs Bash, GNU Make and Python 3.9 or later. It uses
+no cloud accounts or network. The same command runs in the existing scripts
+job before merge. The required result still depends on scripts, folder selection
+and every selected matrix job.
+
+The offline cases in `.ci/routes.py` exercise the production folder picker,
+including both consumers of model settings, moves between stacks and the
+unknown infrastructure fallback. When adding a stack or service, update the
+consumer map in `.ci-review.json` and its examples together. Investigate any
+missing or extra route before changing the expectation. Use
+`python3 -IB .ci/review.py --evidence /path/outside/checkout/new.json` to keep a
+private diagnostic. This records routing assertions only. Check actual job
+results separately. The two portable files `.ci/ci.py` and `.ci/selection.py`
+come from the shared CI tool. Refresh them together from a reviewed export.
+
 ```shell
 make check                  # everything
 make check WHAT=azure       # one folder
@@ -245,4 +284,15 @@ make check WHAT=scripts     # shellcheck, and the tests of stack.sh and the Make
 ```
 
 They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
-a pull request changes. A change to something shared, such as `settings.json`, checks every folder.
+a pull request changes. Shared infrastructure inputs such as `settings.json` check every folder.
+On main, infrastructure changes run the full set. Other pushes keep the scripts and gateway service checks.
+
+### Optional local gateway
+
+The [migration and recovery guide](local/gateway/README.md) covers private installation, isolated
+PostgreSQL tracing, credit-aware model selection and rollback. The separate
+[identity root](gateway-identity/README.md) is never run by bulk lifecycle commands. No hostname or
+trust is enabled by merging the code alone.
+
+To check Gemini or OpenAI from a signed-in computer while keeping the phone models unchanged,
+start with the [offline tester check](local/gateway/README.md#check-one-provider-from-a-computer).

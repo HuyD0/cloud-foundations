@@ -17,12 +17,14 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import alpha
+import alpha_replay
 
 LANE, PLAY, DRILL = alpha.APPS
 
 
 def pull(number=1, commit="a" * 40, fork=False):
-    return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN"}
+    return {"number": number, "headRefName": "x", "headRefOid": commit, "isCrossRepository": fork, "state": "OPEN",
+            "author": {"login": "o"}, "labels": [{"name": "alpha"}]}
 
 
 def key_file(home, text='# mine\nexport X_ASC_KEY_ID=a\nX_ASC_ISSUER_ID="b-1"\nexport X_ASC_KEY_PATH=k.p8\n'):
@@ -49,22 +51,69 @@ class Base(unittest.TestCase):
 
 
 class Choosing(unittest.TestCase):
+    @staticmethod
+    def choose(pulls, tried, again=False):
+        return alpha.choose(pulls, tried, "o/lane", again)
+
+    def test_no_bot_or_other_author_or_closed_pr(self):
+        for edits in ({"author": {"login": "bot"}}, {"author": {"is_bot": True, "login": "o"}},
+                      {"author": None}, {"state": "CLOSED"}):
+            self.assertIsNone(self.choose([pull() | edits], {})[0])
+
+    def test_recheck_stops_withdrawn_or_changed_approval(self):
+        for edits in ({"labels": []}, {"headRefOid": "b" * 40}, {"number": 4},
+                      {"state": "CLOSED"}, {"author": {"login": "other"}}):
+            with mock.patch.object(alpha, "out", side_effect=[
+                    "a"*40, "b"*40, "", "", "", json.dumps([pull() | edits])]):
+                with self.assertRaises(alpha.Later):
+                    alpha.recheck(LANE, "o/lane", pull(), Path("."))
+
+    def test_current_approval_checks_script_and_worktree(self):
+        with mock.patch.object(alpha, "out", side_effect=[
+                "a"*40, "b"*40, "", "", "", json.dumps([pull()])]) as command:
+            alpha.recheck(LANE, "o/lane", pull(), Path("."))
+            self.assertIn(LANE.script, command.call_args_list[-3].args)
+            self.assertIn("HEAD", command.call_args_list[-2].args)
+            self.assertIn("--label", command.call_args.args)
+
+    def test_low_space_and_another_build_defer_alpha(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(alpha, "SLOT_DIR", return_value=Path(home)), \
+                mock.patch.dict(alpha._guard["reserve"].__globals__, memory_busy=lambda: False), \
+                mock.patch.object(alpha.shutil, "disk_usage") as disk:
+            disk.return_value.free = 1
+            with self.assertRaises(alpha.Later), alpha.heavy_slot():
+                self.fail("no space")
+            disk.return_value.free = 30 * 1024**3
+            with alpha.heavy_slot(), self.assertRaises(alpha.Later), alpha.heavy_slot():
+                self.fail("busy")
+            with alpha.heavy_slot():
+                pass
+
+    def test_pressure_leaves_alpha_eligible(self):
+        with (tempfile.TemporaryDirectory() as home,
+              mock.patch.object(alpha, "SLOT_DIR", return_value=Path(home)),
+              mock.patch.object(alpha.shutil, "disk_usage") as disk,
+              mock.patch.dict(alpha._guard["reserve"].__globals__, memory_busy=lambda: True)):
+            disk.return_value.free = 20 * 1024**3
+            with self.assertRaisesRegex(alpha.Later, "pressure"), alpha.heavy_slot():
+                self.fail("should defer")
+
     def test_the_one_with_the_label(self):
-        self.assertEqual(alpha.choose([pull(7)], {})[0]["number"], 7)
+        self.assertEqual(self.choose([pull(7)], {})[0]["number"], 7)
 
     def test_a_branch_from_another_copy_is_never_built(self):
-        self.assertIsNone(alpha.choose([pull(fork=True)], {}, again=True)[0])
+        self.assertIsNone(self.choose([pull(fork=True)], {}, again=True)[0])
 
     def test_two_labels_build_nothing(self):
-        found, why = alpha.choose([pull(1), pull(2)], {})
+        found, why = self.choose([pull(1), pull(2)], {})
         self.assertIsNone(found)
         self.assertIn("1, 2", why)
 
     def test_a_commit_is_tried_once_unless_asked(self):
         tried = {"a" * 40: "failed."}
-        self.assertIsNone(alpha.choose([pull()], tried)[0])
-        self.assertIsNotNone(alpha.choose([pull()], tried, again=True)[0])
-        self.assertIsNotNone(alpha.choose([pull(commit="b" * 40)], tried)[0])
+        self.assertIsNone(self.choose([pull()], tried)[0])
+        self.assertIsNotNone(self.choose([pull()], tried, again=True)[0])
+        self.assertIsNotNone(self.choose([pull(commit="b" * 40)], tried)[0])
 
 
 class Looking(Base):
@@ -72,6 +121,7 @@ class Looking(Base):
         super().setUp()
         self.pulls = {("o/lane", "alpha"): [pull()], ("o/lane", "alpha-play"): [], ("o/drill", "alpha"): []}
         self.locked = False
+        self.put(heavy_slot=contextlib.nullcontext)
         self.put(out=self.out, locked=lambda: self.locked, check_out=mock.Mock(), comment=mock.Mock(),
                  build=mock.Mock(return_value="build 5"))  # fmt: skip
         apps = {LANE.name: ["o/lane", "/x"], PLAY.name: ["o/lane", "/x"], DRILL.name: ["o/drill", "/y"]}
@@ -85,6 +135,18 @@ class Looking(Base):
 
     def built(self):
         return [call.args[0].name for call in alpha.build.call_args_list]
+
+    def test_documentation_never_builds_or_signs_and_again_runs_full(self):
+        self.pulls["o/lane", "alpha"] = [pull() | {"baseRefOid": "b" * 40, "baseRefName": "main"}]
+        self.put(changed_paths=mock.Mock(return_value=b"docs/notes.md\0"), step=mock.Mock(return_value=True))
+        alpha.run()
+        alpha.build.assert_not_called()
+        self.assertEqual(alpha.step.call_args.args[0][:3], ("git", "diff", "--check"))
+        self.assertIn("No build was sent", alpha.comment.call_args.args[4])
+        alpha.run(again=True)
+        self.assertEqual(self.built(), ["BotLane Alpha"])
+        self.assertIsNone(alpha.build.call_args.kwargs["paths"])
+        self.assertEqual(alpha.build.call_args.kwargs["tested_sha"], "a" * 40)
 
     def test_each_label_goes_to_its_own_app(self):
         self.pulls = {("o/lane", "alpha"): [pull(1)], ("o/lane", "alpha-play"): [pull(1)], ("o/drill", "alpha"): [pull(9)]}
@@ -146,6 +208,64 @@ class Looking(Base):
         self.assertEqual(alpha.load()["tried"], {})
 
 
+class Selection(Base):
+    def test_paths_must_be_complete_and_documentation_only(self):
+        self.assertTrue(alpha.docs_only(b"README.md\0ios/README.md\0docs/a b.md\0"))
+        for paths in (None, b"", b"docs/a.md", b"docs/a.md\0ios/App.swift\0", b"ios/feature.md\0"):
+            self.assertFalse(alpha.docs_only(paths))
+
+    def test_main_moving_defers_signing(self):
+        with mock.patch.object(alpha, "out", side_effect=["a"*40, "c"*40]):
+            with self.assertRaises(alpha.Later):
+                alpha.recheck(LANE, "o/lane", pull() | {"baseRefName": "main", "baseRefOid": "b"*40}, self.home)
+
+    def test_local_diff_preserves_deletions_renames_and_newlines(self):
+        root = self.home
+        git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(root))
+        alpha.out(*git, "init", "-q")
+        alpha.out(*git, "remote", "add", "origin", str(root))
+        selector = root / alpha.CHECKS
+        selector.parent.mkdir()
+        selector.write_text("# fixture")
+        (root / "Shared.swift").write_text("old")
+        alpha.out(*git, "add", "--", alpha.CHECKS, "Shared.swift")
+        alpha.out(*git, "commit", "-qm", "base")
+        base = alpha.out(*git, "rev-parse", "HEAD")
+        meta = {"baseRefName": "main", "baseRefOid": base}
+        self.assertIsNone(alpha.changed_paths(root, pull(commit=base) | meta))
+        (root / "Shared.swift").rename(root / "new\nfile.md")
+        alpha.out(*git, "add", "--", "Shared.swift", "new\nfile.md")
+        alpha.out(*git, "commit", "-qm", "rename")
+        head = alpha.out(*git, "rev-parse", "HEAD")
+        pr = pull(commit=head) | meta
+        paths = alpha.changed_paths(root, pr)
+        self.assertEqual(set(paths[:-1].split(b"\0")), {b"Shared.swift", b"new\nfile.md"})
+        self.assertFalse(alpha.docs_only(paths))
+        for app in alpha.APPS:
+            self.assertEqual(alpha.test_command(app, root, paths), ("python3", "-I", alpha.CHECKS, app.name))
+            for value in (None, b"", b"scripts/alpha_checks.py\0"):
+                self.assertEqual(alpha.test_command(app, root, value), app.tests)
+        self.assertIsNone(alpha.changed_paths(root, pr | {"baseRefName": "other"}))
+        self.assertIsNone(alpha.changed_paths(root, pr | {"baseRefOid": "bad"}))
+        (root / "extra").touch()
+        self.assertIsNone(alpha.changed_paths(root, pr))
+        with self.assertRaises(alpha.Stop):
+            alpha.changed_paths(root, pr | {"headRefOid": base})
+
+    def test_replay_counts_decisions_without_running_the_tests(self):
+        selector = self.home / alpha.CHECKS
+        selector.parent.mkdir()
+        selector.write_text("def select(app, paths): return 'widgets' if paths else 'full'")
+        changes = [b"docs/notes.md\0", b"scripts/alpha_checks.py\0", b"ios/widget.swift\0", b""]
+        with mock.patch.object(alpha_replay, "history", return_value=changes):
+            summary = alpha_replay.replay(self.home, [LANE], 4)
+        self.assertEqual(summary[LANE.name], {"docs": 1, "widgets": 1, "full": 2})
+
+    def test_old_branch_falls_back_to_all_checks(self):
+        for app in alpha.APPS:
+            self.assertEqual(alpha.test_command(app, self.home, b"ios/App.swift\0"), app.tests)
+
+
 class CheckingOut(Base):
     def test_nothing_of_the_last_branch_is_left(self):
         git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main")
@@ -175,7 +295,47 @@ class Building(Base):
         (alpha.folder(app)).mkdir()
         (alpha.folder(app) / "build.txt").write_text("Uploaded build 20261227.5 from abc. App Store")
         self.put(step=mock.Mock(side_effect=steps), locked=mock.Mock(side_effect=locked), tidy=mock.Mock())
-        return alpha.build(app, self.home, upload=True, key=key or {})
+        return alpha.build(app, self.home, upload=True, key=key or {}, before_sign=mock.Mock())
+
+    def test_only_tests_receive_paths_and_only_archive_gets_the_revision(self):
+        for app in alpha.APPS:
+            checkout = self.home / app.name
+            script = checkout / app.script
+            script.parent.mkdir(parents=True)
+            script.write_text("--alpha")
+            alpha.folder(app).mkdir()
+            (alpha.folder(app) / "build.txt").write_text("Exported build 1.2")
+            self.put(step=mock.Mock(return_value=True), tidy=mock.Mock())
+            command = ("python3", "-I", alpha.CHECKS, app.name)
+            with mock.patch.object(alpha, "test_command", return_value=command):
+                alpha.build(app, checkout, True, {"KEY_ID": "example"}, mock.Mock(),
+                            b"ios/Feature.swift\0", "a"*40)
+            tests, archive = alpha.step.call_args_list
+            self.assertTrue(tests.kwargs["tests"])
+            self.assertNotIn("tests", archive.kwargs)
+            self.assertEqual(tests.kwargs["paths"], b"ios/Feature.swift\0")
+            self.assertNotIn("paths", archive.kwargs)
+            self.assertEqual(archive.args[3]["ALPHA_TESTED_SHA"], "a"*40)
+            self.assertFalse(any("ASC_" in key for key in tests.args[3]))
+
+    def test_controller_enforces_failure_even_without_checkout_hook(self):
+        log = self.home / "step.txt"
+        wait = mock.Mock(return_value=1)
+        with (mock.patch.dict(alpha._guard, wait_for_tests=wait),
+              mock.patch.object(alpha.subprocess, "Popen") as launch,
+              mock.patch.object(alpha.subprocess, "run") as plain):
+            plain.return_value.returncode = 0
+            child = launch.return_value.__enter__.return_value
+            wait.side_effect = lambda *a, **kw: int(launch.call_args.kwargs["stdin"].read() == b"x\0")
+            self.assertFalse(alpha.step(("make", "check"), log, 30, {}, self.home, paths=b"x\0", tests=True))
+            wait.assert_called_once_with(child, timeout=1800)
+            plain.assert_not_called()
+            self.assertTrue(alpha.step(("archive",), log, 60, {}, self.home))
+            self.assertEqual(wait.call_count, 1)
+            wait.side_effect = alpha.subprocess.TimeoutExpired("test", 60)
+            self.assertFalse(alpha.step(("make", "check"), log, 1, {}, self.home, tests=True))
+            child.kill.assert_called_once()
+            self.assertIn("Stopped after 1", log.read_text())
 
     def test_every_upload_is_an_alpha(self):
         for app in alpha.APPS:

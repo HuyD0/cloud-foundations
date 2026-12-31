@@ -26,10 +26,12 @@ import json
 import os
 import plistlib
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -66,7 +68,7 @@ HOME = Path(os.environ.get("ALPHA_HOME") or Path.home() / ".alpha")
 MINUTES = 5
 KEEP = 3  # builds of each app; one is a few hundred MB
 XCODE = "/Applications/Xcode.app/Contents/Developer"
-FIELDS = "number,headRefName,headRefOid,isCrossRepository,state"
+FIELDS = "number,headRefName,headRefOid,isCrossRepository,state,author,labels,baseRefName,baseRefOid"
 
 
 class Stop(Exception):
@@ -129,10 +131,16 @@ def folder(app: App) -> Path:
 # --- What to build ---
 
 
-def choose(pulls: list[dict], tried: dict[str, str], again: bool = False) -> tuple[dict | None, str]:
+def owned(pull: dict, repo: str) -> bool:
+    author = pull.get("author") or {}
+    return (pull.get("state") == "OPEN" and pull.get("isCrossRepository") is False
+            and not author.get("is_bot") and author.get("login", "").lower() == repo.split("/")[0].lower())
+
+
+def choose(pulls: list[dict], tried: dict[str, str], repo: str, again: bool = False) -> tuple[dict | None, str]:
     """The pull request to build, or None and why not."""
     # Building runs the branch's code on this Mac, so a branch in somebody else's copy is never built.
-    ours = [p for p in pulls if not p["isCrossRepository"]]
+    ours = [p for p in pulls if owned(p, repo)]
     if not ours:
         return None, "no pull request has its label"
     if len(ours) > 1:
@@ -147,13 +155,26 @@ def choose(pulls: list[dict], tried: dict[str, str], again: bool = False) -> tup
 # --- Building it ---
 
 
-def step(command: tuple[str, ...], log: Path, minutes: int, env: dict[str, str], cwd: Path) -> bool:
+def step(command: tuple[str, ...], log: Path, minutes: int, env: dict[str, str], cwd: Path,
+         *, paths: bytes | None = None, tests: bool = False) -> bool:
     """One long step. Its output stays in a file on this Mac: it can name people and hosts."""
     with log.open("w") as file:
         # A Mac that dims its screen locks it, and then nothing can be signed.
         whole = ("caffeinate", "-di", *command)
         try:
-            return subprocess.run(whole, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=file,
+            if tests:
+                # Older checkouts can lack their own guard. Watch only the test step.
+                with tempfile.TemporaryFile() as inputs:
+                    inputs.write(paths or b"")
+                    inputs.seek(0)
+                    with subprocess.Popen(whole, cwd=cwd, env=env, stdin=inputs, stdout=file,
+                                          stderr=subprocess.STDOUT) as child:
+                        try:
+                            return _guard["wait_for_tests"](child, timeout=minutes * 60) == 0
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            raise
+            return subprocess.run(whole, cwd=cwd, env=env, input=paths or b"", stdout=file,
                                   stderr=subprocess.STDOUT, timeout=minutes * 60).returncode == 0  # fmt: skip
         except subprocess.TimeoutExpired:
             file.write(f"\nStopped after {minutes} minutes.\n")
@@ -176,22 +197,114 @@ def check_out(app: App, repo: str, source: str, pull: dict) -> Path:
     return checkout
 
 
-def build(app: App, checkout: Path, upload: bool, key: dict[str, str]) -> str:
+CHECKS = "scripts/alpha_checks.py"
+
+
+def changed_paths(checkout: Path, pull: dict) -> bytes | None:
+    """Use the complete local diff. Never infer a narrow scope from a partial GitHub file list."""
+    base, head = pull.get("baseRefOid", ""), pull["headRefOid"]
+    if pull.get("baseRefName") != "main" or not re.fullmatch("[0-9a-f]{40}", base):
+        return None
+    if out("git", "rev-parse", "HEAD", cwd=checkout) != head:
+        raise Stop("Alpha checkout moved before testing.")
+    try:
+        out("git", "fetch", "--quiet", "origin", base, cwd=checkout)
+        out("git", "merge-base", "--is-ancestor", base, head, cwd=checkout)
+        # Untracked work or a local edit is not described by the two revisions.
+        if out("git", "status", "--porcelain", "--untracked-files=all", cwd=checkout):
+            return None
+        diff = subprocess.run(
+            ("git", "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head, "--"),
+            cwd=checkout, capture_output=True, timeout=90,
+        )
+        if not diff.returncode and diff.stdout.endswith(b"\0"):
+            return diff.stdout
+    except (Stop, OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def docs_only(paths: bytes | None) -> bool:
+    return bool(paths and paths.endswith(b"\0")) and all(
+        p in (b"README.md", b"ios/README.md", b"AGENTS.md", b"CLAUDE.md", b"GEMINI.md") or (p.startswith(b"docs/") and p.endswith(b".md"))
+        for p in paths[:-1].split(b"\0")
+    )
+
+
+def test_command(app: App, checkout: Path, paths: bytes | None) -> tuple[str, ...]:
+    # Old branches have no selector. Never let a PR narrow its own checks by editing it.
+    selector = checkout / CHECKS
+    if not paths or CHECKS.encode() in paths.split(b"\0") or not selector.is_file() or selector.is_symlink():
+        return app.tests
+    try:
+        out("git", "ls-files", "--error-unmatch", "--", CHECKS, cwd=checkout)
+    except Stop:
+        return app.tests
+    return ("python3", "-I", CHECKS, app.name)
+
+
+def recheck(app: App, repo: str, pull: dict, checkout: Path) -> None:
+    """Re-read after the tests. Do not sign a substituted upload script."""
+    if out("git", "rev-parse", "HEAD", cwd=checkout) != pull["headRefOid"]:
+        raise Stop("Alpha checkout moved during tests.")
+    main = out("gh", "api", f"repos/{repo}/branches/main", "--jq", ".commit.sha")
+    if pull.get("baseRefName") == "main" and pull.get("baseRefOid") != main:
+        raise Later("main changed while testing")
+    out("git", "fetch", "--quiet", "origin", main, cwd=checkout)
+    out("git", "diff", "--quiet", main, "--", app.script, cwd=checkout)
+    out("git", "diff", "--quiet", "HEAD", "--", cwd=checkout)
+    current = json.loads(out("gh", "pr", "list", "-R", repo, "--label", app.label,
+                             "--state", "open", "--json", FIELDS))
+    selected, _ = choose(current, {}, repo)
+    if (not selected or selected["number"] != pull["number"]
+            or selected["headRefOid"] != pull["headRefOid"]
+            or selected.get("baseRefOid") != pull.get("baseRefOid")
+            or selected.get("baseRefName") != pull.get("baseRefName")
+            or app.label not in {label["name"] for label in selected["labels"]}):
+        raise Later("approval changed while testing")
+
+
+_guard = runpy.run_path(str(Path(__file__).with_name("mac_job.py")))
+SLOT_DIR = _guard["directory"]
+
+
+@contextlib.contextmanager
+def heavy_slot(project="alpha"):
+    """Leave deferred commits eligible for the next poll."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(_guard["controller_job"](SLOT_DIR(), "alpha", project))
+        except SystemExit as exc:
+            raise Later(str(exc)) from None
+        yield
+
+
+def build(app: App, checkout: Path, upload: bool, key: dict[str, str], before_sign,
+          paths: bytes | None = None, tested_sha: str = "") -> str:
     """Tests, builds and uploads what is checked out. Returns words for the build."""
     mine = folder(app)
     # Only the key that was chosen here, whatever the shell has set.
-    clean = {name: value for name, value in os.environ.items() if "ASC_" not in name}
-    env = {**clean, "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
+    clean = {name: value for name, value in os.environ.items() if "ASC_" not in name and name != "ALPHA_TESTED_SHA"}
+    env = {**clean, "LOCAL_CI_GUARDED": "1", "BOTLANE_ARCHIVE_DIR": str(mine / "builds")}
     if Path(XCODE).is_dir():
         env.setdefault("DEVELOPER_DIR", XCODE)
     named = {f"{app.prefix}_ASC_{name}": value for name, value in key.items()}  # the script drops only its own names
     script = checkout / app.script
     if not script.exists() or "--alpha" not in script.read_text():
         raise Failed("This branch is from before the alpha app existed. Merge `main` into it.")
-    if not step(app.tests, mine / "tests.txt", 30, env, checkout):
+    command = test_command(app, checkout, paths)
+    start = time.monotonic()
+    if not step(command, mine / "tests.txt", 30, env, checkout,
+                paths=paths if command != app.tests else None, tests=True):
         raise Failed("The tests failed, so nothing was uploaded.")
+    say(f"{app.name}: tests passed in {time.monotonic() - start:.1f}s "
+        f"({'full' if command == app.tests else 'see tests.txt for selection'})")
     if upload and not key and locked():
         raise Later("the Mac was locked before the build could be signed")
+    if upload:
+        before_sign()
+    # The upload script can reuse these tests only for this exact alpha revision.
+    env["ALPHA_TESTED_SHA"] = tested_sha
     done = step((str(script), *(app.upload if upload else app.trial)), mine / "build.txt", 60, env | named, checkout)
     tidy(checkout / app.archives if app.archives else mine / "builds")  # one that stopped halfway leaves files too
     if not done:
@@ -255,11 +368,11 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     tried = state["tried"].setdefault(app.name, {})
     if trial:
         pull = json.loads(out("gh", "pr", "view", str(trial), "-R", repo, "--json", FIELDS))
-        if pull["isCrossRepository"]:
-            raise Stop("That branch is in somebody else's copy.")
+        if not owned(pull, repo):
+            raise Stop("Use an open pull request from the owner in this repository.")
     else:
         search = ("--label", app.label, "--state", "open", "--json", FIELDS)
-        pull, why = choose(json.loads(out("gh", "pr", "list", "-R", repo, *search)), tried, again)
+        pull, why = choose(json.loads(out("gh", "pr", "list", "-R", repo, *search)), tried, repo, again)
         if pull is None:
             say(f"{app.name}: {why}.")
             return
@@ -271,8 +384,20 @@ def look(app: App, state: dict, again: bool, trial: int | None) -> None:
     commit = pull["headRefOid"][:7]
     say(f"{app.name}: building {pull['number']} ({pull['headRefName']}) at {commit}")
     try:
-        result = build(app, check_out(app, repo, source, pull), upload=not trial, key=key)
-        text = f"**{app.name} has this change:** {result}, from {commit}. TestFlight offers it in 5 to 15 minutes."
+        with heavy_slot(app.name):
+            checkout = check_out(app, repo, source, pull)
+            paths = None if again or trial else changed_paths(checkout, pull)
+            if docs_only(paths):
+                if not step(("git", "diff", "--check", pull["baseRefOid"], pull["headRefOid"], "--"),
+                            folder(app) / "tests.txt", 2,
+                            {k: v for k, v in os.environ.items() if "ASC_" not in k}, checkout):
+                    raise Failed("Documentation checks failed. Nothing was uploaded.")
+                result = "documentation checked, no app build or upload"
+                text = f"**{app.name}:** {commit} only changes documentation. No build was sent."
+            else:
+                result = build(app, checkout, upload=not trial, key=key, paths=paths, tested_sha=pull["headRefOid"],
+                               before_sign=lambda: recheck(app, repo, pull, checkout))
+                text = f"**{app.name} has this change:** {result}, from {commit}. TestFlight offers it in 5 to 15 minutes."
     except Later as reason:
         say(f"{app.name}: {pull['number']} at {commit} will be tried again, because {reason}.")
         return
@@ -354,6 +479,7 @@ def prepare(checkouts: list[Path], key: str) -> None:
     print("Signs with the App Store Connect key." if state.get("key") else "Signs with Xcode's account, while the Mac is unlocked.")
     save(state)
     # A copy, so that switching branches here does not change the job.
+    shutil.copyfile(Path(__file__).with_name("mac_job.py"), HOME / "mac_job.py")
     shutil.copyfile(__file__, HOME / "alpha.py")
 
 

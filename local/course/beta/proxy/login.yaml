@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: login, namespace: local-course}
+spec:
+  template:
+    spec:
+      containers:
+        - name: login
+          readinessProbe: null
+          ports: null
+          env:
+            - name: BETA_HOST
+              valueFrom: {configMapKeyRef: {name: beta-host, key: host}}
+          args:
+            - --http-address=127.0.0.1:4180
+            - --provider=oidc
+            # Reopen the account picker instead of silently reusing an email-only session.
+            - --prompt=select_account
+            - --custom-templates-dir=/etc/pages
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=4
+            - --scope=openid profile email
+            - --code-challenge-method=S256
+            - --insecure-oidc-skip-nonce=false
+            - --skip-claims-from-profile-url=true
+            # Use the stable directory ID even if a person changes their email.
+            - --oidc-email-claim=oid
+            - --authenticated-emails-file=/etc/access/allowed
+            - --pass-user-headers=true
+            - --pass-basic-auth=false
+            - --skip-auth-strip-headers=true
+            - --upstream=http://course:8787/
+            - --redirect-url=https://$(BETA_HOST)/oauth2/callback
+            - --cookie-secure=true
+            - --cookie-httponly=true
+            - --cookie-samesite=lax
+            - --cookie-expire=15m
+            - --session-cookie-minimal=true
+            - --cookie-name=__Host-course-beta
+            - --request-logging=false
+            - --auth-logging=false
+            - --standard-logging=false
+            - --skip-provider-button=true
+        - name: gateway
+          image: docker.io/nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          command: [nginx, -c, /etc/gateway/nginx.conf, -g, "daemon off;"]
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe:
+            exec:
+              command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4180/ready"]
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: 8443}
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {memory: 12Mi, cpu: 10m}
+            limits: {memory: 64Mi, cpu: 250m}
+          volumeMounts:
+            - {name: gateway, mountPath: /etc/gateway, readOnly: true}
+            - {name: certificate, mountPath: /etc/beta, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: gateway, configMap: {name: beta-gateway}}
+        - {name: certificate, secret: {secretName: beta-tls, defaultMode: 0440}}
+        - {name: tmp, emptyDir: {sizeLimit: 24Mi}}

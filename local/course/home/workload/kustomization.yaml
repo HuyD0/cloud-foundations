@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: local-course-beta
+resources: [../../beta/workload]
+patches:
+  - target: {kind: Deployment, name: course}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: course}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: course
+                env:
+                  - {name: DRILL_ADMINS, valueFrom: {secretKeyRef: {name: course-home-access, key: admins}}}
+                  - {name: DRILL_IDENTITY, value: "drill.server.identity:entra_proxy"}
+                  - {name: DRILL_HOME_ORIGIN, valueFrom: {configMapKeyRef: {name: course-home, key: origin}}}

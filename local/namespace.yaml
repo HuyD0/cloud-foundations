@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: local-smoke
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: offline
+  namespace: local-smoke
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress: []
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: demo
+  namespace: local-smoke
+spec:
+  hard:
+    pods: "3"
+    services: "1"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+    limits.cpu: 500m
+    limits.memory: 128Mi

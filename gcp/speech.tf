@@ -74,3 +74,11 @@ output "speech_account" {
   value       = one(google_service_account.speech[*].unique_id)
   depends_on  = [google_service_account_iam_member.speech]
 }
+
+resource "google_service_account_iam_member" "speech_gateway_app" {
+  count              = local.speech_enabled ? length(data.azuread_service_principal.gateway_app) : 0
+  service_account_id = google_service_account.speech[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.azure[0].name}/subject/${data.azuread_service_principal.gateway_app[0].object_id}"
+  depends_on         = [google_project_iam_member.speech, google_project_service.speech]
+}
