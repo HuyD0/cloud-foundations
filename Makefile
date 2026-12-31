@@ -26,6 +26,7 @@ include scripts/issues.mk
 .PHONY: help folders check plan deploy rollback destroy logs sync query sync-auto alpha alpha-auto bootstrap settings-save settings-restore named one-kind
 
 help:
+	@echo "make ci-review                        check the folder routes without cloud access"
 	@echo "make gateway-billing-mcp             on-demand read-only billing tools over stdio"
 	@echo "make gateway-retention TRACE_RETENTION_DAYS=90   preview local trace expiry"
 	@echo "make gateway-stage / gateway-check   see local/gateway/README.md for the separate approval steps"
@@ -127,6 +128,10 @@ folders:
 	@echo $(TERRAFORM) $(SERVICES)
 
 # --- Checks: no sign-in, and nothing is changed ---
+
+.PHONY: ci-review
+ci-review:
+	@python3 -IB .ci/review.py
 
 # Keep one Mac reservation across all selected folders, including recursive makes.
 .PHONY: check-all

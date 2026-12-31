@@ -6,19 +6,10 @@
 #
 #   tools/changed-folders.sh <base> push   keep the gateway gate and expand infrastructure changes
 set -euo pipefail
-cd "$(dirname "$0")/.."
-base="${1:-}"
-all="$(make --silent --no-print-directory folders)"
-
-if [ -z "$base" ]; then
-  picked="$all"
-else
-  # Keep odd filenames intact, and let a failed diff stop the job before reading its output.
-  changed="$(mktemp)"
-  trap 'rm -f "$changed"' EXIT
-  git diff --name-only --no-renames --no-ext-diff -z "$base" HEAD -- >"$changed"
+# The offline policy tests feed this same function NUL-delimited path records.
+pick_folders() {
+  local all="$1" event="$2" picked file found folder
   picked=""
-  event="${2:-pull_request}"
   case "$event" in
     push) picked="services/ai-gateway" ;;
     pull_request) ;;
@@ -52,11 +43,30 @@ else
         if [ "$event" = push ]; then picked="$all"; break; fi
         picked="$picked $found" ;;
     esac
-  done <"$changed"
-fi
+  done
+  emit_folders "$all" "$picked"
+}
 
-list=""
-for folder in $all; do
-  case " $(echo "$picked" | tr '\n' ' ') " in *" $folder "*) list="$list,\"$folder\"" ;; esac
-done
-echo "[${list#,}]"
+emit_folders() {
+  # Both lists are space-separated. Never start one pipeline per folder.
+  local all="$1" picked="$2" folder list=""
+  for folder in $all; do
+    case " $picked " in *" $folder "*) list="$list,\"$folder\"" ;; esac
+  done
+  echo "[${list#,}]"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  cd "$(dirname "$0")/.."
+  base="${1:-}"
+  all="$(make --silent --no-print-directory folders)"
+  if [ -z "$base" ]; then
+    # Missing history is the all-folders route.
+    emit_folders "$all" "$all"
+  else
+    changed="$(mktemp)"
+    trap 'rm -f "$changed"' EXIT
+    git diff --name-only --no-renames --no-ext-diff -z "$base" HEAD -- >"$changed"
+    pick_folders "$all" "${2:-pull_request}" <"$changed"
+  fi
+fi
