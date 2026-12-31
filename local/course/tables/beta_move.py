@@ -20,6 +20,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import beta_copy as source
+from beta_copy import confirmed
 import cutover as ops
 from cutover import PG, ROUTE, records, restore, web
 from setup import BETA, REPO, private, require, write_once
@@ -78,19 +79,6 @@ def select(journal, name, before, after):
             return
         time.sleep(3)
     raise SystemExit("Sign-in is not ready. Keep the course closed.")
-
-
-def confirmed(config, commit, digest):
-    alpha = web.live(web.ALPHA, config, require_home=True)
-    actual = web.live(NS, config, require_home=True)
-    for name, info in ((web.ALPHA, alpha), (NS, actual)):
-        receipt = web.read(name + ".json")
-        require(receipt.get("after") == info and (info["commit"], info["digest"]) == (commit, digest)
-                and (receipt["candidate"]["commit"], receipt["candidate"]["digest"]) == (commit, digest)
-                and receipt["candidate"] == web.read(web.ALPHA + ".json")["candidate"],
-                "Confirm the exact tested Alpha and standard Beta promotion first.")
-    web.check_source(config, receipt["candidate"])
-    return actual
 
 
 def settings(journal):
@@ -189,9 +177,12 @@ def finish(config, reopen):
             not (ROOT / "active").exists(), "Inspect current writers. Do not revert user data.")
     if reopen:
         proof = json.loads(private(ROOT / "verified.json").read_bytes())
-        require(current == after and front == proxy and web.live(NS, config) == proof["image"]
-                and web.head(config["repo"]) == proof["image"]["commit"], "Recheck the approved image.")
+        require(current == after and front == proxy and web.live(NS, config) == proof["image"],
+                "Recheck the approved image.")
         web.health(NS)
+        old = journal["old"]
+        require(confirmed(config, old["commit"], old["digest"], migrated=journal) == proof["image"],
+                "Check the verified image and original promotion.")
         write_once(ROOT / "active", b"tables\n")
         ops.policy(ROUTE, ROUTE, False, True, ns=NS)
         print("Protected Beta active. Public routing and old storage unchanged.")

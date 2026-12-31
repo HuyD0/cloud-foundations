@@ -10,14 +10,18 @@ import logging
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(1, str(HERE.parent / "home"))
+sys.path.insert(2, str(HERE.parent))
 import access
 import records
+import release as web
 import settings as home
+from runtime import decode_entity
 from setup import ALPHA, BETA, REPO, TABLES, expected, private, require, run, write_once
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -86,9 +90,7 @@ def bounded(service, prefix, module):
             pages += 1
             require(pages <= 100, "Page limit reached.")
             for entity in next(iterator):
-                row = {k: entity[k] if k in entity else module._unpack(k, entity) for k in module.TABLES[name]}
-                # Reject extra fields as well as key errors so nothing gets silently dropped.
-                require(records.entity(module, name, row) == dict(entity), "Noncanonical source row.")
+                row = decode_entity(module, name, entity)
                 total += 1
                 size += len(encoded(row))
                 require(total <= 10_000 and size <= MAX_BYTES, "Review snapshot size.")
@@ -99,7 +101,46 @@ def bounded(service, prefix, module):
     return records.ordered(result)
 
 
-def copy(repo, revision):
+def confirmed(config, commit, digest, *, migrated=None):
+    """Require the original promotion, even after Beta changes its storage profile."""
+    require(re.fullmatch(web.SHA, commit) and re.fullmatch(web.ID, digest), "Check the approved image.")
+    alpha = web.read(web.ALPHA + ".json")
+    beta = web.read(web.BETA + ".json")
+    job = alpha["candidate"]
+    require(job == beta["candidate"] and (job["commit"], job["digest"]) == (commit, digest),
+            "Confirm the exact tested Alpha and standard Beta promotion first.")
+    for name, receipt in ((web.ALPHA, alpha), (web.BETA, beta)):
+        expected = receipt.get("after", {})
+        require((expected.get("commit"), expected.get("digest")) == (commit, digest),
+                "Wrong promotion receipt.")
+        if name == web.BETA and migrated is not None:
+            require(expected == migrated["old"], "Previous Beta selection changed.")
+            expected = dict(expected, shared_home=True, tables=True, config=migrated["revision"])
+        actual = web.live(name, config, require_home=True)
+        require(actual == expected, "Running site differs from the approved selection.")
+
+    repo = config["repo"]
+    main = web.head(repo)
+    newer = None
+    if main != commit:
+        web.same_website(repo, commit, main)
+        verify = runpy.run_path(str(web.BASE / "premerge.py"))["verify"]
+        newer = (main, web.main_checks(repo, main, verify))
+    web.check_source(config, job, newer=newer)
+    return actual
+
+
+def copy(repo, revision, digest):
+    import fcntl
+    web.check_node()
+    with (web.BASE / "controller.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not web.read("pending.json"), "Resolve the pending release before copying.")
+        confirmed(web.read("config.json"), revision, digest)
+        copy_data(repo, revision)
+
+
+def copy_data(repo, revision):
     from azure.data.tables import TableServiceClient
     from azure.identity import AzureCliCredential
     import subprocess
@@ -150,12 +191,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--digest", required=True)
     parser.add_argument("--approved-snapshot", action="store_true", required=True)
     args = parser.parse_args()
     os.umask(0o077)
     logging.disable(logging.CRITICAL)
     require(not os.getenv("GITHUB_ACTIONS"), "Use the private operator session.")
     try:
-        copy(args.repo, args.revision)
+        copy(args.repo, args.revision, args.digest)
     except Exception as exc:
         sys.exit("Beta preparation stopped (" + type(exc).__name__ + "). Keep both stores and review privately.")

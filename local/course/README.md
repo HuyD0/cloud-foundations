@@ -60,7 +60,10 @@ Once installed, use the [managed web release guide](RELEASES.md) for automatic A
 approved Beta and image recovery. The build and setup commands below are for initial
 provisioning. Argo CD tracks the deployment configuration separately from the app image.
 A healthy, synchronized selection may be older than the latest app commit. A verified
-Alpha waits in the Mac build queue and checks for a newer version when its turn arrives.
+Alpha and an explicitly approved private Beta both wait in the Mac build queue.
+A phone or guide update can leave the tested Alpha eligible for Beta if the
+[website comparison and both sets of checks](RELEASES.md#when-main-has-moved) pass.
+The public site, learner data and login rules have separate approval steps.
 
 For shared Beta, follow the [separate sign-in and approval checks](home/README.md#preserve-both-administrators-and-existing-learners).
 Never add learners to the rehearsal owner setting.
