@@ -78,8 +78,8 @@ def files(repo, sha):
     return {p for f in commit["files"] for p in (f["filename"], f.get("previous_filename")) if p}
 
 
-def evidence(repo, sha, verify):
-    """Always require the app image check in addition to the app's current conditional gates."""
+def checked_run(repo, sha, verify, *, image):
+    """Run the trusted gate for this push. Only the image producer must always build."""
     requests = {}
 
     def api(path):
@@ -90,29 +90,78 @@ def evidence(repo, sha, verify):
                             if job.get("conclusion") == "success"), "Unexpected hosted job.")
         return requests[path]
 
-    # Require an image check even if the latest merge alone would not select it.
-    changed = files(repo, sha) | {"deploy/app/Dockerfile"}
+    changed = files(repo, sha)
+    if image:
+        changed.add("deploy/app/Dockerfile")
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             verify(api, sha, None, sha, changed)
     except SystemExit as exc:
         raise Hold(str(exc).removeprefix("HOLD. ")) from None
-    runs = next(value["workflow_runs"] for value in requests.values() if "workflow_runs" in value)
-    matches = [r for r in runs if r["path"] == ".github/workflows/app-image.yml"
-               and r["head_sha"] == sha and r["event"] == "push" and r["head_branch"] == "main"]
-    require(matches, "Missing main image check.")
+    runs = [r for value in requests.values() for r in value.get("workflow_runs", [])
+            if r["head_sha"] == sha and r["event"] == "push" and r["head_branch"] == "main"]
+    images = [r for r in runs if r["path"] == ".github/workflows/app-image.yml"]
+    require(image or not images, "A newer web build needs its own verified Alpha.")
+    matches = images if image else [r for r in runs if r["path"] == ".github/workflows/test.yml"]
+    require(matches, "Missing required main check.")
     latest = max(matches, key=lambda row: row["id"])
     project = latest["repository"]
     require(project["private"] and project["full_name"] == repo
             and latest["actor"]["id"] == latest["triggering_actor"]["id"] == project["owner"]["id"]
             and latest["status"] == "completed" and latest["conclusion"] == "success",
-            "Expected the owner's successful private main image job.")
+            "Expected the owner's successful private main check.")
     run_id, attempt = int(latest["id"]), int(latest["run_attempt"])
+    return api, run_id, attempt
+
+
+def evidence(repo, sha, verify):
+    api, run_id, attempt = checked_run(repo, sha, verify, image=True)
     jobs = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")["jobs"]
     job, = [job for job in jobs if job["name"] == "check"]
     require({"self-hosted", "macOS"} <= set(job["labels"]) and job["conclusion"] == "success"
             and job["head_sha"] == sha, "Wrong image runner or revision.")
     return {"commit": sha, "run": run_id, "attempt": attempt, "job": int(job["id"])}
+
+
+def unrelated(path):
+    """Only reviewed paths outside the web build can carry approval forward."""
+    return (path in {"AGENTS.md", "CLAUDE.md", "README.md", "releases/drill.json",
+                     "scripts/pr_checks.py", "scripts/test_ci.py"}
+            or path.startswith("ios/")
+            or (path.startswith("docs/") and path.endswith(".md"))
+            or (path.startswith("tests/") and path.endswith(".py")))
+
+
+def web_tree(repo, sha):
+    # A top-level Git tree entry covers every nested file, including its mode.
+    roots = {"src", "deploy", "content-packs", ".claude", ".github", "pyproject.toml", "uv.lock"}
+    tree = gh(repo, "git/trees/" + sha)
+    entries = {item["path"]: (item["mode"], item["type"], item["sha"])
+               for item in tree["tree"] if item["path"] in roots}
+    require(tree["truncated"] is False and entries.keys() == roots
+            and all(re.fullmatch(SHA, entry[2]) for entry in entries.values()),
+            "Incomplete web source tree.")
+    return entries
+
+
+def same_website(repo, tested, main):
+    """Prove ancestry and compare immutable commits, independently of CI path filters."""
+    diff = gh(repo, f"compare/{tested}...{main}?per_page=1")
+    require(diff["status"] == "ahead" and diff["ahead_by"] > 0 and diff["behind_by"] == 0
+            and diff["base_commit"]["sha"] == diff["merge_base_commit"]["sha"] == tested
+            and 0 < len(diff["files"]) < 300, "Inspect the full Alpha to main comparison.")
+    for item in diff["files"]:
+        paths = [item["filename"]]
+        if item["status"] == "renamed" or "previous_filename" in item:
+            paths.append(item.get("previous_filename", ""))
+        require(item["status"] in {"added", "modified", "removed", "renamed"} and all(map(unrelated, paths)),
+                "Change outside the reviewed paths. Test a fresh web Alpha.")
+    require(web_tree(repo, tested) == web_tree(repo, main), "Website sources differ. Test a fresh web Alpha.")
+
+
+def main_checks(repo, main, verify):
+    _, run_id, attempt = checked_run(repo, main, verify, image=False)
+    return run_id, attempt
 
 
 def image_proof(repo, job):
@@ -398,26 +447,29 @@ def transition(ns, config, before, candidate, recheck):
     return after
 
 
-def check_source(config, job):
+def check_source(config, job, *, newer=None):
     repo = config["repo"]
-    require(head(repo) == job["commit"], "Main advanced. Wait for its checks.")
+    expected = newer[0] if newer else job["commit"]
+    require(head(repo) == expected, "Main advanced. Wait for its checks.")
     verify = runpy.run_path(str(BASE / "premerge.py"))["verify"]
     require(evidence(repo, job["commit"], verify) == {k: job[k] for k in ("commit", "run", "attempt", "job")},
             "CI was rerun. Recheck the image.")
-    require(head(repo) == job["commit"], "Main advanced during verification.")
+    if newer:
+        require(main_checks(repo, expected, verify) == newer[1], "Main checks were rerun. Check again.")
+    require(head(repo) == expected, "Main advanced during verification.")
 
 
 @contextlib.contextmanager
-def alpha_slot():
+def queued_slot(label):
     # The controller lock covers the wait. A second timer cannot queue the same build.
     guard = runpy.run_path(str(BASE / "mac_job.py"))
     folder = guard["directory"]()
     stats = guard["RunStats"](folder, [], "docker", "course")
-    message("Alpha eligible. Waiting for the shared Mac slot.")
+    message(label + " eligible. Waiting for the shared Mac slot.")
     try:
         fd = stats.acquire(folder, seconds=guard["WAIT"], nested=False)
     except SystemExit as exc:
-        raise Hold("Mac queue timed out or resources are low. Will retry on a later poll.") from exc
+        raise Hold("Mac queue timed out or resources are low. No rollout started.") from exc
     outcome = "controller_error"
     try:
         yield
@@ -438,6 +490,39 @@ def slot():
         yield
 
 
+def promote(config, main, current, record, approval):
+    repo, tested = config["repo"], current["commit"]
+    require(approval == (tested, current["digest"]) and current == record.get("after"),
+            "Approval does not match the verified Alpha.")
+    verify = runpy.run_path(str(BASE / "premerge.py"))["verify"]
+    candidate = image_proof(repo, evidence(repo, tested, verify))
+    require(record.get("candidate") == candidate and candidate["digest"] == current["digest"]
+            and candidate["commit"] == tested, "Alpha receipt or image check changed.")
+    require(read("failed.json").get("candidate") != candidate, "This rollout failed. Inspect and rerun CI.")
+    newer = None
+    if main != tested:
+        same_website(repo, tested, main)
+        newer = (main, main_checks(repo, main, verify))
+    require(head(repo) == main, "Main advanced during verification.")
+    target = live(BETA, config)
+    if (target["commit"], target["digest"]) == approval:
+        return "Beta already runs the approved image."
+
+    def recheck():
+        check_source(config, candidate, newer=newer)
+        require(not read("pending.json") and read("failed.json").get("candidate") != candidate
+                and read(ALPHA + ".json") == record, "Release records changed during promotion.")
+        require(live(ALPHA, config, require_home=target.get("shared_home", False)) == current,
+                "Alpha changed during promotion.")
+
+    with queued_slot("Beta"):
+        recheck()
+        require(live(BETA, config) == target, "Beta moved while waiting for the Mac.")
+        health(ALPHA)
+        transition(BETA, config, target, candidate, recheck)
+    return "Beta verified. " + tested + " " + candidate["digest"]
+
+
 def process(config, action, approval=None):
     require(not read("pending.json"), "Unfinished deployment. Inspect the recorded target and restore it first.")
     check_node()
@@ -445,13 +530,15 @@ def process(config, action, approval=None):
     sha = head(repo)
     current = live(ALPHA, config)
     record = read(ALPHA + ".json")
-    if action != "promote" and current["commit"] == sha:
+    if action == "promote":
+        return promote(config, sha, current, record, approval)
+    if current["commit"] == sha:
         if record.get("after") == current:
             if read(BETA + ".json").get("candidate") == record.get("candidate"):
                 return "Alpha and Beta confirmed at " + sha + "." if live(BETA, config)["digest"] == current["digest"] else "HOLD. Beta changed."
             return "Alpha verified. Awaiting owner approval. " + sha + " " + current["digest"]
         return "Existing Alpha matches main without a promotion receipt. No change."
-    if action != "promote" and not changed(repo, current["commit"], sha):
+    if not changed(repo, current["commit"], sha):
         return "No web build inputs changed since " + current["commit"] + "."
     verify = runpy.run_path(str(BASE / "premerge.py"))["verify"]
     job = evidence(repo, sha, verify)
@@ -460,23 +547,8 @@ def process(config, action, approval=None):
     require(read("failed.json").get("candidate") != candidate, "This rollout failed. Inspect and rerun CI.")
     if action == "plan":
         return "Eligible for Alpha. " + sha + " " + candidate["digest"]
-    if action == "promote":
-        require(approval == (sha, candidate["digest"]) and current == record.get("after")
-                and record.get("candidate") == candidate and current["commit"] == sha
-                and current["digest"] == candidate["digest"], "Approval does not match the verified Alpha.")
-        target = live(BETA, config)
-        if (target["commit"], target["digest"]) == approval:
-            return "Beta already runs the approved image."
-        with slot():
-            health(ALPHA)
-            def final_check():
-                check_source(config, candidate)
-                require(live(ALPHA, config, require_home=target.get("shared_home", False)) == current,
-                        "Alpha changed during promotion.")
-            transition(BETA, config, target, candidate, final_check)
-        return "Beta verified. " + sha + " " + candidate["digest"]
     require(action == "poll", "Unexpected release mode.")
-    with alpha_slot():
+    with queued_slot("Alpha"):
         # A newer push, a rerun or another operator may have changed the target during the wait.
         check_source(config, candidate)
         require(live(ALPHA, config) == current, "Alpha moved while waiting for the Mac.")
@@ -550,8 +622,9 @@ def main():
         except (Hold, OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
             result = "HOLD. " + (str(exc) if isinstance(exc, Hold) else
                                  "Cannot verify GitHub, the local cluster or the deployment. Check local state.")
-            if args.action == "poll":
+            if args.action in ("poll", "promote"):
                 message(result)
+            if args.action == "poll":
                 print(result)
                 return
             raise Hold(result) from None
