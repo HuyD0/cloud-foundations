@@ -84,6 +84,8 @@ def rehearsal(repo, revision):
         people = [str(uuid.UUID(int=i)) for i in range(1, 7)]
         admins = set(people[:2])
         rows = records.sample(people[2])
+        receipts = [uuid.UUID(int=i, version=4).hex for i in range(50)]
+        rows["docs"][0]["saves"] = " ".join(receipts)
         rows["docs"][1]["owner"] = people[3]
         for who, fields in zip(people[2:], [{}, {"state": "approved", "ai": 4}, {"state": "waiting"},
                                           {"state": "removed"}], strict=True):
@@ -98,6 +100,19 @@ def rehearsal(repo, revision):
         permitted = beta.compare(rows, copied, admins)["stringData"]
         assert set(permitted["allowed"].splitlines()) == set(people[:-1])
         assert set(permitted["admins"].split(",")) == admins
+        # Exercise the actual writer at the retention limit, including a packed body.
+        doc = rows["docs"][0]
+        one = target.for_owner(doc["owner"])
+        saved = {"step": "check", "practice": "x" * 40000}
+        assert one.update_if(doc["path"], {"step": "learn"}, saved) == saved
+        item = target._tables["docs"].get_entity(module.key(doc["owner"]), module.key(doc["path"]))
+        assert "body_z00" in item and item["saves"].split(" ")[:-1] == receipts[1:]
+        assert item["saves"].split(" ")[-1] not in receipts
+        doc.update(body=json.dumps(saved), saves=item["saves"], updated_at=item["updated_at"])
+        copied = beta.bounded(target.service, "shadow", module)
+        beta.compare(rows, copied, admins)
+        assert records.read(target) == copied
+        backup = runtime.snapshot(target)
         assert records.read(store) == records.ordered(data)
         target.service.close()
         print("Beta adapter matched two administrators, learner rules and five collections on reconnect.")
@@ -115,6 +130,17 @@ def rehearsal(repo, revision):
         original = restore.restored(dump)
         assert original["docs"] == [dict(owner="example", path="lesson", body="{}", updated_at=12.5)]
         assert restore.recover_snapshot(snapshot, dump) == records.ordered(data)
+        recovered = restore.recover_snapshot(backup, dump)
+        assert all(type(row["updated_at"]) is float for row in recovered["docs"])
+        beta.compare(rows, recovered, admins)
+        rebuilt = module.TableStore(url, prefix="rebuilt")
+        try:
+            records.copy_empty(module, rebuilt, recovered)
+            beta.compare(rows, beta.bounded(rebuilt.service, "rebuilt", module), admins)
+            assert rebuilt.for_owner(doc["owner"]).get(doc["path"]) == saved
+        finally:
+            rebuilt.service.close()
+        print("Save receipts matched through update, backup, scratch recovery and a fresh import.")
         print("Both the PostgreSQL dump and the Tables backup restored in isolated scratch databases.")
         print("Five-collection copy, multiple batches, exact reread and overwrite refusal verified.")
 

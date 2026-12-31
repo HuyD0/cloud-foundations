@@ -21,6 +21,7 @@ import access
 import records
 import release as web
 import settings as home
+from runtime import decode_entity
 from setup import ALPHA, BETA, REPO, TABLES, expected, private, require, run, write_once
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -89,9 +90,7 @@ def bounded(service, prefix, module):
             pages += 1
             require(pages <= 100, "Page limit reached.")
             for entity in next(iterator):
-                row = {k: entity[k] if k in entity else module._unpack(k, entity) for k in module.TABLES[name]}
-                # Reject extra fields as well as key errors so nothing gets silently dropped.
-                require(records.entity(module, name, row) == dict(entity), "Noncanonical source row.")
+                row = decode_entity(module, name, entity)
                 total += 1
                 size += len(encoded(row))
                 require(total <= 10_000 and size <= MAX_BYTES, "Review snapshot size.")

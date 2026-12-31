@@ -116,10 +116,11 @@ class Switch(unittest.TestCase):
                 patch.object(op, "change") as change, self.assertRaises(SystemExit):
             op.select({"uid": "old"}, self.frozen, self.after)
         change.assert_not_called()
-        store = Mock()
-        store.every_row.side_effect = [[]] * 5 + [[{"changed": True}]] + [[]] * 4
-        with self.assertRaises(ValueError):
-            runtime.snapshot(store)
+        for before, after in [([], [{"changed": True}]),
+                              ([{"saves": "1" * 12 + "4abc8" + "1" * 15}], [{}])]:
+            reads = [before] + [[]] * 4 + [after] + [[]] * 4
+            with patch.object(runtime, "table_rows", side_effect=reads), self.assertRaisesRegex(ValueError, "Busy"):
+                runtime.snapshot(Mock())
 
     def test_beta_paths_cannot_change_the_approved_image_or_alpha(self):
         from copy import deepcopy

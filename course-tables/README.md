@@ -152,6 +152,11 @@ traffic. For a later reversal first freeze all writers, take a fresh Azure
 backup and reconcile changes. Use `restore.recover_snapshot` in
 [the offline restore helper](../local/course/tables/restore.py) with the compressed
 JSON backup and the matching PostgreSQL schema archive. It reconstructs all five
-collections in a scratch server and checks every row. Restore to a fresh destination
+collections in a scratch server and checks every row. The Tables backup keeps
+each document's optional save receipts, which protect against counting a
+retried save twice. Only the temporary restore database gets an extra column
+when a backup contains receipts. Older exports cannot recreate missing receipts.
+See [copy and recovery checks](../course-beta-tables/README.md#if-something-goes-wrong)
+for the accepted format. Restore to a fresh destination
 under a separate reviewed plan before changing any application. Preserve the originals.
 The [web release guide](../local/course/RELEASES.md) explains ongoing image backups.

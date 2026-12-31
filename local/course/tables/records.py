@@ -7,7 +7,6 @@ import argparse
 from contextlib import contextmanager
 import json
 import logging
-import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime import entity, table_rows
 from setup import ALPHA, BETA, REPO, TABLES, expected, private, require, write_once
 
 KEYS = {"docs": ("owner", "path"), "events": ("id",), "lessons": ("id",),
@@ -48,36 +48,6 @@ def adapter(repo, revision):
             sys.path.remove(tmp)
 
 
-def entity(module, name, row):
-    require(set(row) == set(module.TABLES[name]), "Unexpected columns.")
-    for key, kind in module.TABLES[name].items():
-        value = row[key]
-        if kind == "text":
-            require(type(value) is str, "Unexpected text.")
-        elif kind == "number":
-            require(type(value) in (int, float) and math.isfinite(value), "Invalid time.")
-        else:
-            require(kind == "whole" and type(value) is int, "Unexpected column type.")
-    data = dict(row)
-    if name == "lessons":
-        partition, key = "lessons", module.key(row["id"])
-    elif name == "board":
-        partition, key = "board", module.key(row["owner"])
-    else:
-        partition = module.key(row["owner"])
-        if name == "events":
-            key = module._moment(row["at"]) + "-" + module.key(row["id"])
-        else:
-            key = module.key(row["week" if name == "summaries" else "path"])
-    for field in ("body", "detail", "summary", "facts"):
-        if field in data:
-            data.update(module._pack(field, data.pop(field)))
-    for field, kind in module.TABLES[name].items():
-        if kind == "number":
-            data[field] = float(row[field])
-    return {"PartitionKey": partition, "RowKey": key, **data}
-
-
 def ordered(records):
     require(set(records) == set(KEYS), "All five collections required.")
     result = {}
@@ -90,7 +60,7 @@ def ordered(records):
 
 
 def read(store):
-    return ordered({name: list(store.every_row(name)) for name in TABLES})
+    return ordered({name: list(table_rows(store, name)) for name in TABLES})
 
 
 def copy_empty(module, store, records):

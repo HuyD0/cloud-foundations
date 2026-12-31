@@ -28,6 +28,10 @@ organization can reuse and what needs its own setup.
   lesson records, the board, summaries and the original People documents.
   Neither the transfer nor the login list rewrites a decision. Unknown record
   owners or an unsupported sign-in policy stop the operation.
+* Some documents carry a short list of save receipts. When the network drops a
+  reply, the app uses the list to tell whether it already counted a save. The
+  transfer and the backup keep the exact list in order. Documents without a
+  list stay that way. The receipts contain no lesson history you can replay.
 
 ## Check before spending
 
@@ -41,7 +45,8 @@ private app checkout, `COURSE_REVISION` to the full tested app commit and
 `COURSE_DIGEST` to the exact image ID including its prefix. Export these variables.
 Run `make course-tables-rehearse` with the cached images and packages described
 in the [Alpha guide](../course-tables/README.md). It uses fictional accounts,
-two independent sets of tables, reconnects and an isolated restore.
+tests the app's next save with a full receipt list and reconnects. It also
+restores a backup in isolation and reads the saved lesson from fresh tables.
 
 There is no reserved compute. [Azure charges for storage and operations](https://azure.microsoft.com/pricing/details/storage/tables/).
 The five-second readiness check makes about 518,400 reads per 30 days at
@@ -112,6 +117,20 @@ operation. Keep the private copy closed and review recovery before retrying.
 
 ## If something goes wrong
 
+If the copy stops on an unexpected field, leave the source untouched. Only
+documents can have a `saves` property. When present it must hold 1 to 50 distinct
+lowercase UUIDv4 values without hyphens, separated by single spaces. An extra
+property, a bad key or a change to just one receipt between reads stops the
+copy. Check the writer and rerun the fictional rehearsal. Never strip fields
+or print records to diagnose a mismatch.
+
+The tool reserves a private `snapshot` directory before reading. After a failed
+read, confirm the job has ended, no migration has started and the directory
+is empty, private and not a link. Only then set that empty directory aside
+under a new private name before a separately approved retry. If it contains
+anything, stop and review the files and destination privately. Never overwrite
+an earlier copy.
+
 While access is still blocked, get permission to run
 `make course-beta-tables-undo APPROVED=yes`. It checks the original applications,
 their versions and the closed network policy before restoring both old
@@ -120,8 +139,12 @@ rollback needs inspection before the timer resumes. After opening, automatic
 rollback is disabled. Pause writes and reconcile newer records first.
 
 Use the matching controller for every backup. The Tables profile writes a
-compressed export of all five collections, including People. A PostgreSQL dump
-alone is stale after switching. Preserve a tested recovery copy in an approved
+compressed export of all five collections, including People and save receipts.
+The [restore helper](../local/course/tables/restore.py) adds space for receipts
+only in the disposable database. It checks every restored value and preserves
+the original timestamp format. An older backup can only restore the fields
+it recorded. A PostgreSQL dump alone is stale after switching.
+Preserve a tested recovery copy in an approved
 private location before decommissioning anything. Rebuilding infrastructure
 creates empty storage. Recovery also requires the data, the identity mapping
 and fresh credentials.
