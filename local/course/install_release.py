@@ -75,7 +75,7 @@ def install(args, audit):
     put(config, json.dumps(mapping, sort_keys=True).encode(), audit)
     files = {"release.py": SOURCE / "local/course/release.py", "mac_job.py": args.guard,
              "premerge.py": args.app / "scripts/premerge.py"}
-    for name in ["local/cluster.sh", "local/course/control.sh", "local/course/storage.py",
+    for name in ["local/cluster.sh", "local/course/control.sh", "local/course/storage.py", "local/course/tables/runtime.py",
                  "local/course/beta/control.sh", "local/course/beta/verify.py", "local/course/beta/origin.py"]:
         files[name] = SOURCE / name
     for name, origin in files.items():
@@ -91,7 +91,7 @@ def install(args, audit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "check", "pause"])
+    parser.add_argument("action", choices=["install", "check", "pause", "resume"])
     parser.add_argument("--app", type=Path, help="Trusted Daily Drill checkout")
     parser.add_argument("--settings", type=Path, default=SOURCE, help="Local foundations directory with Beta settings")
     parser.add_argument("--guard", type=Path,
@@ -107,6 +107,18 @@ def main():
             "Unexpected timer configuration.")
     with (BASE / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "resume":
+            require(PLIST.is_file() and not active() and not json.loads((BASE / "pending.json").read_text()),
+                    "Review the paused controller and deployment journal.")
+            for name in ("release.py", "control.sh", "tables/runtime.py"):
+                path = BASE / name if name == "release.py" else BASE / "local/course" / name
+                put(path, (SOURCE / "local/course" / name).read_bytes(), True,
+                    0o700 if name.endswith(".sh") else 0o600)
+            subprocess.run(["launchctl", "enable", DOMAIN + "/" + LABEL], check=True)
+            subprocess.run(["launchctl", "bootstrap", DOMAIN, str(PLIST)], check=True)
+            require(active(), "Check launchd.")
+            print("Resumed the verified controller without changing the app or Beta settings.")
+            return
         if args.action == "pause":
             require(PLIST.is_file(), "No managed timer.")
             subprocess.run(["launchctl", "disable", DOMAIN + "/" + LABEL], check=True)

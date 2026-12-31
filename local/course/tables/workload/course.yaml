@@ -1,0 +1,89 @@
+# Base profile. Only the reviewed Beta overlay changes the access settings.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: course}
+spec:
+  template:
+    spec:
+      volumes:
+        - name: certificate
+          secret:
+            secretName: course-tables-runtime
+            defaultMode: 288  # 0440, owner and pod group
+            items: [{key: identity, path: identity.pem}]
+      containers:
+        - name: course
+          env: &tableEnv
+            - {name: DRILL_DATABASE_URL, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: endpoint}}}
+            - {name: DRILL_TABLES_PREFIX, value: drill}
+            - {name: AZURE_CLIENT_ID, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: client}}}
+            - {name: AZURE_TENANT_ID, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: tenant}}}
+            - {name: AZURE_CLIENT_CERTIFICATE_PATH, value: /run/course/identity.pem}
+            - {name: AZURE_TOKEN_CREDENTIALS, value: EnvironmentCredential}
+            - {name: HTTPS_PROXY, value: "http://course-route:8128"}
+            - {name: NO_PROXY, value: "127.0.0.1,localhost"}
+          volumeMounts:
+            - {name: certificate, mountPath: /run/course, readOnly: true}
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import json, urllib.request
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=2) as r:
+                          data = json.load(r)
+                      if not data.get("ok") or data.get("access") != "signed_out" or data.get("owner"):
+                          raise SystemExit(1)
+                      with urllib.request.urlopen("http://127.0.0.1:8790/ready", timeout=2) as r:
+                          if r.status != 204:
+                              raise SystemExit(1)
+                  except Exception:
+                      raise SystemExit(1) from None
+            failureThreshold: 3
+        # Reuse an in-memory Entra token across checks. Each check still reads storage.
+        - name: readiness
+          image: local.invalid/course:unconfigured
+          imagePullPolicy: Never
+          env: *tableEnv
+          volumeMounts:
+            - {name: certificate, mountPath: /run/course, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 192Mi}
+          command:
+            - python
+            - -B
+            - -c
+            - |
+              import logging, os
+              from http.server import BaseHTTPRequestHandler, HTTPServer
+              from azure.data.tables import TableClient
+              from azure.identity import EnvironmentCredential
+              logging.disable(logging.CRITICAL)
+              client = TableClient(os.environ["DRILL_DATABASE_URL"], "drilldocs",
+                                   credential=EnvironmentCredential(), retry_total=0,
+                                   connection_timeout=1, read_timeout=1)
+              class Check(BaseHTTPRequestHandler):
+                  def log_message(self, *args): pass
+                  def do_GET(self):
+                      if self.path != "/ready":
+                          self.send_error(404)
+                          return
+                      try:
+                          next(iter(client.query_entities(
+                              "PartitionKey eq 'readiness' and RowKey eq 'check'",
+                              select=["RowKey"], results_per_page=1)), None)
+                      except Exception:
+                          self.send_response(503)
+                      else:
+                          self.send_response(204)
+                      self.end_headers()
+              server = HTTPServer(("127.0.0.1", 8790), Check)
+              server.handle_error = lambda *_: None
+              server.serve_forever()

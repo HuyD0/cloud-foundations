@@ -26,10 +26,68 @@ render() {
 k() { kubectl -n "$ns" "$@"; }
 argo() { kubectl -n argocd "$@"; }
 
+# Never return a PostgreSQL dump for a site that actually writes to Azure.
+profile=postgres
+support_pin=
+select_store() {
+  local source selection pin tier=alpha target=local/course/tables/workload
+  source=$(argo get application "$ns" -o jsonpath='{.spec.source.path}')
+  if [[ $ns == local-course-beta ]]; then
+    tier=beta
+    target=local/course/tables/beta
+  fi
+  selection="$HOME/Library/Application Support/foundations-web/$tier-tables.json"
+  if [[ $source == "$target" ]]; then
+    pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
+    support_pin=$(python3 -I - "$selection" "$pin" <<'PYTHON'
+import json, os, pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if p.is_symlink() or p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077:
+    sys.exit("Check the private storage selection.")
+v = json.loads(p.read_text())
+if v["revision"] != sys.argv[2] or not re.fullmatch("[0-9a-f]{40}", v["support"]):
+    sys.exit("Check the two storage pins.")
+print(v["support"])
+PYTHON
+)
+    if [[ $tier == beta ]]; then
+      [[ $(argo get application "$ns-login" -o jsonpath='{.spec.source.path}') == local/course/home/proxy &&
+         $(argo get application "$ns-login" -o jsonpath='{.spec.source.targetRevision}') == "$pin" ]] || exit 1
+    fi
+    profile=tables
+  else
+    [[ ! -e $selection && ! -L $selection ]] || exit 1
+    if [[ $tier == alpha ]]; then
+      [[ $source == local/course/workload ]] || exit 1
+    else
+      [[ $source == local/course/beta/workload || $source == local/course/home/workload ]] || exit 1
+    fi
+    [[ $(k get deployment course -o jsonpath='{.spec.template.spec.containers[?(@.name=="course")].env[?(@.name=="DRILL_DATABASE_URL")].valueFrom.secretKeyRef.name}') == course-runtime ]] || exit 1
+  fi
+}
+
+tables() {
+  if [[ $ns == local-course-beta ]]; then
+    k exec -i deploy/course -c course -- python -B - "$1" --beta <local/course/tables/runtime.py
+  else
+    k exec -i deploy/course -c course -- python -B - "$1" <local/course/tables/runtime.py
+  fi
+}
+
 backup() {
   umask 077
   [[ -n ${BACKUP:-} && -d $BACKUP && $BACKUP == /* ]] || { echo 'Set BACKUP to a private absolute directory outside Git.' >&2; exit 1; }
   if git -C "$BACKUP" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 1; fi
+  if [[ $profile == tables ]]; then
+    target=$(mktemp "$BACKUP/course.tables.json.gz.XXXXXXXX")
+    if ! tables backup >"$target" || ! gzip -t <"$target"; then
+      rm -f -- "$target"
+      echo 'Table backup failed. Keep the current image.' >&2
+      return 1
+    fi
+    echo "Backup written to $target"
+    return
+  fi
   target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
   k exec deploy/postgres -- pg_dump -U postgres -d course -Fc >"$target"
   k exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null
@@ -57,17 +115,27 @@ deploy() {
 }
 
 check() {
-  local pin app
+  local pin app expected
   storage check
   pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
   for app in "$ns-postgres" "$ns" "$ns-login"; do
-    [[ $(argo get application "$app" -o jsonpath='{.spec.source.targetRevision}') == "$pin" ]]
-    wait_app "$app" "$pin"
+    expected=$pin
+    if [[ $profile == tables && ( $app == "$ns-postgres" || ( $app == "$ns-login" && $ns == local-course ) ) ]]; then
+      expected=$support_pin
+    fi
+    [[ $(argo get application "$app" -o jsonpath='{.spec.source.targetRevision}') == "$expected" ]]
+    wait_app "$app" "$expected"
   done
   for service in postgres course login; do
     [[ $(k get svc "$service" -o jsonpath='{.spec.type}') == ClusterIP ]]
     k rollout status deployment/"$service" --timeout=120s
   done
+  if [[ $profile == tables ]]; then
+    [[ $(k get svc course-route -o jsonpath='{.spec.type}') == ClusterIP ]]
+    k rollout status deployment/course-route --timeout=120s
+    tables check
+    return
+  fi
   k exec deploy/course -- python -c '
 import json, os, urllib.request, psycopg
 with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=10) as response:
@@ -86,6 +154,20 @@ print("Course ready with PostgreSQL and sign-in required. AI disabled.")'
   argo get application "$ns-postgres" "$ns" "$ns-login"
 }
 
+case "$action" in
+  check|backup|open) select_store ;;
+  prepare|init|restore|up)
+    if [[ $ns == local-course ]]; then
+      [[ ! -e "$HOME/Library/Application Support/foundations-web/alpha-tables.json" &&
+         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/workload ]] ||
+        { echo "Use the Alpha storage recovery guide." >&2; exit 1; }
+    else
+      [[ ! -e "$HOME/Library/Application Support/foundations-web/beta-tables.json" &&
+         ! -L "$HOME/Library/Application Support/foundations-web/beta-tables.json" &&
+         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/beta ]] ||
+        { echo "Use the Beta storage recovery guide." >&2; exit 1; }
+    fi ;;
+esac
 case "$action" in
   tunnel-*) exec local/course/tunnel/control.sh "$@" ;;
   init|restore) python3 -I local/course/provision.py "$action" --namespace "$ns" ;;

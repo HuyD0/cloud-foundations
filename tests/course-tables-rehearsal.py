@@ -13,7 +13,10 @@ import time
 from azure.core.exceptions import ServiceRequestError, ServiceResponseError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local/course/tables"))
+import beta_copy as beta
 import records
+import restore
+import runtime
 
 IMAGE = "mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec"
 
@@ -56,6 +59,11 @@ def rehearsal(repo, revision):
             return module.TableStore(url, prefix="drill")
         records.probe(module, connect)
         store = connect()
+        trial = "trial-" + "1" * 32
+        runtime.trial(store, "save", trial)
+        store.service.close()
+        store = connect()
+        runtime.trial(store, "recover", trial)
         assert not any(records.read(store).values())
         data = records.sample("example")
         data["events"] += [dict(data["events"][0], id="entry" + str(i), at=float(i)) for i in range(105)]
@@ -68,7 +76,46 @@ def rehearsal(repo, revision):
         else:
             raise AssertionError("A second import would overwrite data.")
         assert records.read(store) == records.ordered(data)
+        assert beta.bounded(store.service, "drill", module) == records.ordered(data)
+        # Independent table prefix, including an explicit removal and an implicit lesson.
+        import hashlib
+        import json
+        import uuid
+        people = [str(uuid.UUID(int=i)) for i in range(1, 7)]
+        admins = set(people[:2])
+        rows = records.sample(people[2])
+        rows["docs"][1]["owner"] = people[3]
+        for who, fields in zip(people[2:], [{}, {"state": "approved", "ai": 4}, {"state": "waiting"},
+                                          {"state": "removed"}], strict=True):
+            short = hashlib.sha1(who.encode(), usedforsecurity=False).hexdigest()[:16]
+            rows["docs"].append(dict(owner="local", path="/people/" + short,
+                                     body=json.dumps({"key": who, **fields}), updated_at=2.0))
+        target = module.TableStore(url, prefix="shadow")
+        records.copy_empty(module, target, rows)
+        target.service.close()
+        target = module.TableStore(url, prefix="shadow")
+        copied = beta.bounded(target.service, "shadow", module)
+        permitted = beta.compare(rows, copied, admins)["stringData"]
+        assert set(permitted["allowed"].splitlines()) == set(people[:-1])
+        assert set(permitted["admins"].split(",")) == admins
+        assert records.read(store) == records.ordered(data)
+        target.service.close()
+        print("Beta adapter matched two administrators, learner rules and five collections on reconnect.")
+        snapshot = runtime.snapshot(store)
         store.service.close()
+        types = {"text": "text", "number": "double precision", "whole": "integer"}
+        with restore.isolated() as postgres:
+            schema = "CREATE SCHEMA drill;\n"
+            for name, columns in module.TABLES.items():
+                fields = ", ".join(f'"{key}" {types[kind]} NOT NULL' for key, kind in columns.items())
+                schema += f"CREATE TABLE drill.{name} ({fields});\n"
+            postgres(*restore.PSQL, data=schema.encode())
+            postgres(*restore.PSQL, data=b"INSERT INTO drill.docs VALUES ('example','lesson','{}',12.5);")
+            dump = postgres(*restore.DUMP)
+        original = restore.restored(dump)
+        assert original["docs"] == [dict(owner="example", path="lesson", body="{}", updated_at=12.5)]
+        assert restore.recover_snapshot(snapshot, dump) == records.ordered(data)
+        print("Both the PostgreSQL dump and the Tables backup restored in isolated scratch databases.")
         print("Five-collection copy, multiple batches, exact reread and overwrite refusal verified.")
 
 

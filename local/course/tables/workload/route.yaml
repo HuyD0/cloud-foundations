@@ -1,0 +1,92 @@
+# The separate pod may contact public HTTPS. The app can only ask it for
+# an encrypted connection to Entra or its own storage endpoint.
+apiVersion: v1
+kind: Service
+metadata: {name: course-route}
+spec:
+  type: ClusterIP
+  selector: {app: course-route}
+  ports: [{port: 8128}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: course-route}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: course-route}}
+  template:
+    metadata: {labels: {app: course-route}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: route
+          image: local.invalid/course:unconfigured
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 96Mi}
+          readinessProbe: {tcpSocket: {port: 8128}, periodSeconds: 5}
+          env:
+            - {name: ENDPOINT, valueFrom: {secretKeyRef: {name: course-tables-runtime, key: endpoint}}}
+          command:
+            - python
+            - -I
+            - -B
+            - -c
+            - |
+              import asyncio, ipaddress, logging, os, re, socket
+              logging.disable(logging.CRITICAL)
+              prefix = {"alpha": "stca", "beta": "stcb"}[os.environ.get("COURSE_TIER", "alpha")]
+              target = re.fullmatch(r"https://(" + prefix + r"[0-9a-f]{20}\.table\.core\.windows\.net)", os.environ["ENDPOINT"])
+              if not target: raise ValueError("Unexpected course storage tier")
+              hosts = {target[1], "login.microsoftonline.com"}
+              def allowed(line):
+                  for host in hosts:
+                      for version in ("1.0", "1.1"):
+                          if line == f"CONNECT {host}:443 HTTP/{version}".encode():
+                              return host
+                  raise ValueError("Destination denied")
+              async def relay(src, dst):
+                  while data := await asyncio.wait_for(src.read(32768), 90):
+                      dst.write(data)
+                      await asyncio.wait_for(dst.drain(), 10)
+              async def handle(reader, writer):
+                  peer = None
+                  tasks = []
+                  try:
+                      headers = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+                      host = allowed(headers.split(b"\r\n", 1)[0])
+                      ips = await asyncio.get_running_loop().getaddrinfo(host, 443, family=socket.AF_INET,
+                                                                         type=socket.SOCK_STREAM)
+                      ip = next(x[4][0] for x in ips if ipaddress.ip_address(x[4][0]).is_global)
+                      remote, peer = await asyncio.wait_for(asyncio.open_connection(ip, 443), 8)
+                      writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                      tasks = [asyncio.create_task(relay(reader, peer)), asyncio.create_task(relay(remote, writer))]
+                      await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                  except Exception:
+                      if peer is None:
+                          writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                  finally:
+                      for task in tasks:
+                          task.cancel()
+                      if tasks:
+                          await asyncio.gather(*tasks, return_exceptions=True)
+                      if peer:
+                          peer.close()
+                      writer.close()
+              async def main():
+                  server = await asyncio.start_server(handle, "0.0.0.0", 8128, limit=8192)
+                  async with server:
+                      await server.serve_forever()
+              asyncio.run(main())

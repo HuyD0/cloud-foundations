@@ -1,5 +1,7 @@
 # Release the course website on this Mac
 
+The [optional Beta Tables profile](../../course-beta-tables/README.md) requires a verified standard Beta promotion first. Later releases keep the paired login, the reviewed Beta Tables path and a separate recovery pin for PostgreSQL.
+
 A passing web build on the single `main` branch can update the existing local Alpha.
 Beta stays on the previous image until the owner tests Alpha and approves that exact
 commit and image ID. This never moves a public hostname, creates a cluster, changes
@@ -13,6 +15,20 @@ and login. A newer main commit invalidates that decision.
 The [Alpha readiness setting](README.md#if-alpha-briefly-goes-offline-during-a-build)
 belongs to the web application in Argo CD. An image update preserves it. A Beta
 promotion carries over the image only and keeps Beta's own readiness rule.
+
+## Opting Alpha into Azure Tables
+
+See the [storage switch and recovery guide](../../course-tables/README.md#move-the-mac-alpha).
+The optional profile pins the Alpha application separately from its original login
+and protected PostgreSQL disk. Only this profile uses an Azure Tables backup
+before each image rollout. The controller reads all five collections twice and
+refuses a changing snapshot. It also verifies the storage connection from the pod.
+The checks and backup use a small number of billable transactions. Confirm approval
+for continuing usage before resuming automatic releases. Beta retains its own checks.
+
+An infrastructure switch changes the Alpha selection. A previous image receipt
+alone will no longer qualify that image for Beta. Do not edit the receipt. Wait
+for a fresh eligible main build and a new owner decision.
 
 ## Check before acting
 
@@ -79,7 +95,8 @@ to resume. Pausing leaves the installed release safeguards and data in place.
    rebuilding. A conflicting tag is a stop. Standard setup commands cannot replace
    a managed image. Keep older manual scripts and raw cluster edits out of the workflow.
 4. The existing health and storage checks run first. A private PostgreSQL dump must
-   pass a catalog read. The job checks main again and changes only the image override
+   pass a catalog read on the standard profile. The Tables profile validates a
+   compressed five-collection backup instead. The job checks main again and changes only the image override
    on the target Argo Application, with a version check against concurrent changes.
    The single replica can briefly stop serving during replacement.
 5. Success requires Argo to observe the new selection and report Synced and Healthy.
@@ -108,6 +125,9 @@ an image. Repeat promotion of an already matching Beta makes no change.
 The optional [shared homepage](home/README.md) changes both the Beta course and
 sign-in paths in Argo. An ordinary installation keeps its existing paths. A phone
 preview with test profiles cannot approve this release.
+
+Prepare the [separate sign-in and administrator lists](home/README.md#preserve-both-administrators-and-existing-learners)
+before changing paths. The standard image promotion alone keeps owner-only access.
 
 During an approved maintenance window, pause the controller after any current job
 finishes. Check there is no pending recovery. Verify the private backup, login settings
