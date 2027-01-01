@@ -2,7 +2,7 @@
 # The first group is what the code uses; the rest are what those pull in,
 # pinned so two builds of the same commit install the same thing.
 # Regenerate the rest: uv pip compile --python-version 3.12 --python-platform linux -
-fastapi==0.168.5
+fastapi==0.170.3
 uvicorn==0.58.0
 httpx==0.29.0
 # The table that holds devices and spending. aiohttp is what it sends with.
@@ -19,7 +19,7 @@ mlflow-tracing==3.19.0
 aiohappyeyeballs==2.7.1
 aiosignal==1.4.0
 annotated-doc==0.0.7
-annotated-types==0.8.0
+annotated-types==0.9.0
 anyio==4.16.0
 attrs==26.1.0
 azure-core==1.41.0
