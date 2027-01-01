@@ -107,8 +107,16 @@ the cause and run the same command again.
 
 ## Deploying from GitHub
 
-On the Mac, `make check` reserves one turn across all selected folders. See
-[how to check the shared slot](runners/README.md#check-the-shared-slot) for an offline rehearsal and help with waits.
+On the Mac, `make check` reserves one turn across the selected folders. When the Mac is
+busy, a focused check arriving in the next two minutes can go ahead of a waiting full
+check. A pull request check gets a ten-minute head start over work in arrival order.
+Main and scheduled checks keep their arrival order. An idle slot starts work immediately,
+and a running job always keeps its turn. These rules apply inside the shared Mac queue.
+
+Use `LOCAL_CI_PURPOSE=development make check` for a full check you are waiting on.
+Use `LOCAL_CI_PURPOSE=required` for a mandatory local gate. Both keep normal priority.
+See [how to check the shared slot](runners/README.md#check-the-shared-slot) for an
+offline rehearsal and help with waits.
 
 [Disposable runners on a Mac](runners/README.md) handle selected private Linux checks in a fresh Apple container per job. Public pull requests still run on GitHub.
 

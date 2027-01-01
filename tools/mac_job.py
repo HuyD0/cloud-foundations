@@ -1,6 +1,6 @@
 """One heavy job per Mac account, including worktrees and temporary CI homes.
 
-Shared source: resource-aware-testing/scripts/mac_job.py. Keep copies identical.
+Keep the ticket format and time windows compatible with the shared Mac guard.
 """
 import contextlib
 import os
@@ -15,6 +15,21 @@ from pathlib import Path
 MIN_FREE = 20 * 1024**3
 SWAP_RATE = 64 * 1024**2
 WAIT = 1800
+HEAD_START = 600
+BACKGROUND_DELAY = 120
+
+
+def background(command, kind=None):
+    """Only defer known local work. Explicit development and required jobs keep their place."""
+    purpose = os.environ.get("LOCAL_CI_PURPOSE")
+    if purpose:
+        return purpose in ("background", "rehearsal")
+    if not command or kind in ("alpha", "vm", "docker"):
+        return False
+    tool = Path(os.fsdecode(command[0])).name
+    args = list(command[1:])
+    full = tool == "make" and args in (["check"], ["--no-print-directory", "-j1", "check-all"])
+    return kind == "batch" or full or "--rehearse" in args or "--rehearsal" in args
 
 
 LIMIT = 4 * 1024**3
@@ -44,6 +59,8 @@ class RunStats:
         self.peak = None
         self.failed_limit = False
         self.root = folder.parent if folder.name == "small" else folder
+        self.deferred = (os.environ.get("GITHUB_ACTIONS") != "true"
+                         and background(command, kind) and not (self.root / "strict-fifo").exists())
         self.disabled = (self.root / "logging-off").exists()
         if self.disabled:
             return
@@ -58,7 +75,7 @@ class RunStats:
         filtered = any(w in ("-k", "--filter", "-only-testing") or w.startswith("-only-testing:")
                        or (w == "-m" and args[i+1:i+2] not in (["pytest"], ["unittest"]))
                        for i, w in enumerate(args))
-        self.data = dict(queued_at=int(clock.time()), tool=tool,
+        self.data = dict(background=self.deferred, queued_at=int(clock.time()), tool=tool,
                          task=kind if kind in ("alpha", "vm", "docker", "pytest", "batch") else task,
                          lane="small" if small else "heavy", reason="reviewed" if small else "default",
                          file_args=files, filtered=filtered,
@@ -99,7 +116,7 @@ class RunStats:
 
     def acquire(self, folder, *, seconds=WAIT, nested=True):
         try:
-            fd = reserve(folder, seconds, nested=nested)
+            fd = reserve(folder, seconds, nested=nested, deferred=self.deferred)
         except SystemExit as exc:
             reason = str(exc).lower()
             outcome = ("low_disk" if "gib" in reason else "pressure" if "pressure" in reason
@@ -459,7 +476,7 @@ def ahead(ticket):
     return False
 
 
-def reserve(folder, seconds=WAIT, *, nested=False):
+def reserve(folder, seconds=WAIT, *, nested=False, deferred=False):
     import fcntl
 
     if nested and covered(folder=folder):
@@ -471,6 +488,13 @@ def reserve(folder, seconds=WAIT, *, nested=False):
         fcntl.flock(fd, fcntl.LOCK_EX)
         # Python 3.9 on macOS uses a per-process epoch for monotonic_ns().
         order = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        # Order waiting tickets only. A lone request starts immediately.
+        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            order = max(order // 1000, order - HEAD_START * 10**9)
+        elif deferred:
+            order += BACKGROUND_DELAY * 10**9
+            if seconds:  # Keep a nonblocking probe nonblocking.
+                seconds += BACKGROUND_DELAY
         visible = folder / f"waiting-{order:020d}-{ticket.name}.slot"
         ticket.rename(visible)
         ticket = visible
