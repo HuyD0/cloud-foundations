@@ -61,6 +61,17 @@ def test_home_paths_are_found():
     assert rules(mac + "\n" + linux) == ["home-path", "home-path"]
 
 
+def test_home_paths_joined_to_an_option_or_a_line_break_are_found():
+    path = "/" + "home/" + "somebody/x"
+    assert rules("docker run -v" + path) == ["home-path"]
+    assert rules('"first line\\n' + path + '"') == ["home-path"]
+
+
+def test_folders_called_home_are_ignored():
+    for text in ("local/course/home/backup.py", "https://example.com/home/page", "${repo}/home/workload"):
+        assert rules(text) == [], text
+
+
 def test_placeholder_home_path_is_ignored():
     assert rules("/" + "Users/" + "<you>/Developer") == []
 
@@ -77,6 +88,33 @@ def test_provider_keys_are_found():
     found = rules("\n".join(lines))
     assert len(found) == 5
     assert all(rule.startswith("key") for rule in found)
+
+
+def test_more_kinds_of_key_are_found_one_rule_each():
+    body = "A1b2C3d4E5f6G7h8I9j0K1l2"
+    lines = [
+        "sk-" + "svcacct-" + body,
+        "dapi" + "0123456789abcdef" * 2,
+        "AccountKey=" + body * 2,
+        "ab18" + "Q~" + body * 2,
+        "AIza" + body * 2,
+        "GOCSPX-" + body,
+        "AKIA" + "ABCDEFGH23456789",
+        "xoxb-" + body,
+        "glpat-" + body,
+        "hf_" + body * 2,
+        "-----BEGIN " + "RSA PRIVATE KEY-----",
+    ]
+    for line in lines:
+        found = rules(line)
+        assert len(found) == 1 and found[0].startswith("key"), line[:6]
+
+
+def test_allow_list_works_for_a_public_key_but_never_a_private_key():
+    public = "AccountKey=" + "A1b2C3d4" * 6
+    assert scrub.scan_text(public, {public.lower()}) == []
+    header = "-----BEGIN " + "PRIVATE KEY"
+    assert scrub.scan_text(header, {header.lower()}) != []
 
 
 def test_key_shaped_text_marked_as_fake_is_allowed():

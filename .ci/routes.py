@@ -42,7 +42,8 @@ def probes(root):
                 "Missing required check dependency")
         done.append(gate)
         require("make check WHAT=scripts" in workflow and "check/scripts:" in makefile
-                and "tests/family-hub-test.py" in makefile and "tests/runner-test.py" in makefile,
+                and "tests/family-hub-test.py" in makefile and "tests/runner-test.py" in makefile
+                and "tests/repo-test.py" in makefile,
                 "Missing script checks")
         done.append(scripts)
         for folder in picked:
