@@ -60,6 +60,8 @@ help:
 	@echo "make course-beta-verify                check beta TLS, sign-in, isolation and tunnel rules"
 	@echo "make course-tunnel-check              verify the isolated connector and its default 404"
 	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
+	@echo "make database-check                   check the shared database and the age of its backups"
+	@echo "make database-rehearse                practise its setup and Daily Drill's move with made-up data"
 	@echo "make local-dashboard                   open Argo CD Core on loopback for 30 minutes"
 	@echo "make local-up                          create or update the Mac cluster at this published commit"
 	@echo "make local-follow                      opt in to tracking the shared repo's main branch"
@@ -110,6 +112,17 @@ FAMILY_COMMANDS := family-hub-tables-probe family-hub-tables-switch family-hub-p
 .PHONY: $(FAMILY_COMMANDS)
 $(FAMILY_COMMANDS):
 	@python3 -B local/family-hub/control.py $(@:family-hub-%=%)
+
+# The shared database on the Mac (local/database/README.md). Only check and rehearse need no approval.
+DATABASE_COMMANDS := $(addprefix database-,install check backup timer-on timer-off)
+DATABASE_DRILL := $(addprefix database-drill-,people move open undo)
+.PHONY: $(DATABASE_COMMANDS) $(DATABASE_DRILL) database-rehearse
+$(DATABASE_COMMANDS):
+	@python3 -IB local/database/control.py $(@:database-%=%) $(if $(filter yes,$(APPROVED)),--owner-approved)
+$(DATABASE_DRILL):
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/database/alpha.py $(@:database-drill-%=%) $(if $(COURSE_REPO),--repo "$$COURSE_REPO") $(if $(filter yes,$(APPROVED)),--owner-approved)
+database-rehearse:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/database-rehearsal.py "$$COURSE_REPO" "$$COURSE_REVISION"
 
 COURSE_COMMANDS := course-init course-restore course-prepare course-build course-up course-check course-open course-backup
 COURSE_COMMANDS += course-tunnel-prepare course-tunnel-stage course-tunnel-up course-tunnel-check
@@ -164,6 +177,7 @@ check/scripts:
 	$(UV) run -q --script tests/alpha-test.py
 	python3 -B tests/runner-test.py
 	python3 -B tests/family-hub-test.py
+	$(UV) run -q --script tests/database-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*

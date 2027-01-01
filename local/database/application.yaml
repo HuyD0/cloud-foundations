@@ -1,0 +1,28 @@
+# Applied only by `make database-install APPROVED=yes`. Nothing watches this file.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata: {name: shared-database, namespace: argocd}
+spec:
+  sourceRepos: [REPO_URL]
+  destinations:
+    - {namespace: data, server: https://kubernetes.default.svc}
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: "", kind: Service}
+    - {group: "", kind: ConfigMap}
+    - {group: apps, kind: Deployment}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: shared-database, namespace: argocd}
+spec:
+  project: shared-database
+  source:
+    repoURL: REPO_URL
+    targetRevision: REVISION
+    path: local/database/server
+  destination: {namespace: data, server: https://kubernetes.default.svc}
+  syncPolicy:
+    automated: {selfHeal: true, prune: false, allowEmpty: false}
+    syncOptions: [FailOnSharedResource=true]
+    retry: {limit: 3}

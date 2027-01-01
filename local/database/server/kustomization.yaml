@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: data
+resources: [server.yaml]
+configMapGenerator:
+  - name: door-list
+    files: [pg_hba.conf=door-list.conf]
+generatorOptions:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
