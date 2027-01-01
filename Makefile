@@ -115,7 +115,7 @@ $(FAMILY_COMMANDS):
 
 # The shared database on the Mac (local/database/README.md). Only check and rehearse need no approval.
 DATABASE_COMMANDS := $(addprefix database-,install check backup timer-on timer-off)
-DATABASE_DRILL := $(addprefix database-drill-,people move open undo)
+DATABASE_DRILL := $(addprefix database-drill-,people move open undo clear)
 .PHONY: $(DATABASE_COMMANDS) $(DATABASE_DRILL) database-rehearse
 $(DATABASE_COMMANDS):
 	@python3 -IB local/database/control.py $(@:database-%=%) $(if $(filter yes,$(APPROVED)),--owner-approved)

@@ -56,10 +56,11 @@ Alpha saves, so later updates back up the right database.
 changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
 Then it carries everything back as it is now and compares it: new progress, shopping lists,
 deletions, and every person or connection that was removed. If that is interrupted, Alpha stays
-closed and `undo` can be run again.
+closed and `undo` can be run again. Each try compares everything again. If anyone changed either
+copy meanwhile, it stays closed and stops until a person has compared the two.
 
-After an `undo` that followed `open`, the shared database still holds its copy, shut. Another
-move refuses until someone has looked at it and removed it with the owner's yes.
+`undo` never deletes a database. The copy stays, shut, and another move refuses while it is there.
+Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it.
 
 ## Backups
 

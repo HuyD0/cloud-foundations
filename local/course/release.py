@@ -381,8 +381,8 @@ def backup(ns):
     path = BASE / "backups" / ns
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not path.is_symlink() and not path.stat().st_mode & 0o077, "Check backup permissions.")
-    archives = [x for x in path.iterdir() if not x.name.startswith(".part.")]
-    require(len(archives) < 12 and sum(x.stat().st_size for x in archives) < 2 * 1024**3,
+    archives = list(path.iterdir())  # a copy that was cut off is no backup, but it does take space
+    require(sum(not x.name.startswith(".part.") for x in archives) < 12 and sum(x.stat().st_size for x in archives) < 2 * 1024**3,
             "Review local database backups before another rollout.")
     output = run("/usr/bin/env", "BACKUP=" + str(path), str(BASE / "local/cluster.sh"),
                  "course-backup" if ns == ALPHA else "course-beta-backup", timeout=240)

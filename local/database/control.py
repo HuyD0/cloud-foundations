@@ -198,7 +198,7 @@ def backup(kube, folder, now=None):
     made, failed = [], []
     free = int(kube.run("exec", "deploy/postgres", "--", "df", "-Pk", "/data").decode().splitlines()[-1].split()[3]) * 1024
     if min(free, shutil.disk_usage(pg.private_folder(folder)).free) < FREE:
-        failed.append("space")
+        return made, ["space"]  # a copy and its trial would take more, from the disk the running apps share
     here = databases(kube)
     failed += sorted(needed(folder) - set(here))
     for db in here:

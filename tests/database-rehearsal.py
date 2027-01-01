@@ -367,12 +367,19 @@ def steps(kube, store, module, home, backups, base, other):
     argo.start()
     web = ops.web
     quick = SimpleNamespace(sleep=lambda seconds: time.sleep(min(seconds, 0.5)))  # the same checks, asked more often
+
+    def live(ns, config):
+        source = ops.get("application", ns)["spec"]["source"]
+        return {"commit": "d" * 40, "digest": "sha256:1", "uid": "1", "config": source["targetRevision"],
+                "tables" if source["path"] == web.TABLES_PATH else "shared_database": True}
+
     with patch.object(ops, "time", quick), patch.object(ops, "k", inside["k"]), patch.object(web, "BASE", base), patch.object(control, "SELECTION", base / "alpha-shared.json"), patch.object(alpha, "HOME", home), \
             patch.object(ops, "controller", lambda: None), \
             patch.object(web, "health", lambda ns: kube.run("rollout", "status", "deployment/course", "--timeout=120s", ns=ns, timeout=130)), \
-            patch.object(web, "live", lambda ns, config: {"path": ops.get("application", ns)["spec"]["source"]["path"]}):
+            patch.object(web, "live", live):
         web.save("alpha-tables.json", {"revision": OLD_PIN, "support": SUPPORT})
         os.chmod(base / "alpha-tables.json", 0o600)
+        web.save("local-course.json", {"after": live("local-course", {}), "candidate": {"commit": "d" * 40}})
         site = alpha.Site(ops, {}, kube, NEW_PIN)
         site.server = kube.get("service", "postgres")["spec"]["clusterIP"]  # the real one uses the name; this cluster has no name service
         real_in_app = site.in_app
@@ -410,11 +417,16 @@ def steps(kube, store, module, home, backups, base, other):
         expect(pg.sql(kube, "SELECT count(*) FROM pg_namespace WHERE nspname = 'drill'", alpha.DB) == "0", "Something was left behind.")
         before = old()
 
-        def back(carry=lambda: alpha.carry_back(kube, store, module, runtime.entity, module.TABLES, old, home)):
-            return alpha.undo(site, kube, home, backups, carry)
+        azure = alpha.Azure(store, module, runtime.entity, decode)
+
+        def back():
+            return alpha.undo(site, kube, home, backups, lambda write: alpha.carry_back(kube, azure, home, write))
 
         expect(back() is False and old() == before, "Going back changed the old store.")
         expect((base / "alpha-tables.json").exists() and not (base / "alpha-shared.json").exists(), "The wrong storage choice is recorded.")
+        refused(lambda: alpha.move(site, kube, old, module.TABLES, home, backups), pg.Stop)
+        alpha.clear(kube, home)
+        expect(not alpha.left_over(kube), "The leftover was not cleared.")
         say("The power went half way: nothing was left behind, and Alpha went back to Azure")
 
         # 4. Something still saving during the move.
@@ -427,6 +439,7 @@ def steps(kube, store, module, home, backups, base, other):
 
         expect("changed during" in refused(lambda: alpha.move(site, kube, busy, module.TABLES, home, backups), pg.Stop), "The wrong reason.")
         expect(back() is False, "It should not count as opened.")
+        alpha.clear(kube, home)
         say("A late save was noticed, and the copy was undone")
 
         # 5. The move.
@@ -437,6 +450,7 @@ def steps(kube, store, module, home, backups, base, other):
         expect((base / "alpha-shared.json").exists() and not (base / "alpha-tables.json").exists(), "The wrong storage choice is recorded.")
         expect(kube.get("deployment", "course-route", ns="local-course") is None, "The route to Azure is still there.")
         refused(lambda: alpha.move(site, kube, old, module.TABLES, home, backups), pg.Stop)
+        expect(web.read("local-course.json")["after"] == site.look(), "The release receipt does not match the website.")
 
         # 6. Apart from each other, and from strangers.
         password = json.loads(kube.run("get", "secret", alpha.SECRET, "-o", "json", ns="local-course"))["data"]["database"]
@@ -461,14 +475,14 @@ def steps(kube, store, module, home, backups, base, other):
         for body in (was.replace("removed", "approved"), was):
             pg.sql(kube, f"UPDATE drill.docs SET body = {pg.packed(body)} WHERE path = '{person(SAM)}'", alpha.DB)
             if body != was:
-                expect("changed since" in refused(lambda: alpha.open_site(site, kube, home, backups, module.TABLES, old), pg.Stop), "It opened with someone removed let back in.")
+                expect("changed since" in refused(lambda: alpha.open_site(site, kube, home, backups, old), pg.Stop), "It opened with someone removed let back in.")
         store.for_owner("local").update(person(NEW), {"state": "removed"})
-        expect("Azure changed" in refused(lambda: alpha.open_site(site, kube, home, backups, module.TABLES, old), pg.Stop), "Someone removed on Azure since the move would be let in.")
-        store._tables["docs"].upsert_entity(before_new)
+        expect("Azure changed" in refused(lambda: alpha.open_site(site, kube, home, backups, old), pg.Stop), "Someone removed on Azure since the move would be let in.")
+        store._tables["docs"].upsert_entity(before_new, mode="replace")
         knock = KNOCK.replace("5432", "8787")
         inside_ip = json.loads(ops.k("get", "pods", "-l", "app=course", "-o", "json"))["items"][0]["status"]["podIP"]
         expect(kube.run("exec", "-i", "other", "--", "python", "-", inside_ip, data=knock.encode(), ns="local-course").strip() == b"closed", "Sign-in can reach the closed site.")
-        alpha.open_site(site, kube, home, backups, module.TABLES, old)
+        alpha.open_site(site, kube, home, backups, old)
         time.sleep(2)
         expect(kube.run("exec", "-i", "other", "--", "python", "-", inside_ip, data=knock.encode(), ns="local-course").strip() == b"open", "Sign-in cannot reach the open site.")
         for who, wanted in ((ADMIN, "200"), (ZOE, "200"), (SAM, "403"), (NEW, "403"), ("nobody@made-up.invalid", "403")):
@@ -501,40 +515,37 @@ def steps(kube, store, module, home, backups, base, other):
         expect(ask(ZOE, "GET", "/api/docs/study/none")[0] == "403", "Someone removed still got in.")
         real_in_app(CHANGES)
 
-        def stuck(before):
-            raise ConnectionError
+        def closed():
+            return ops.get("networkpolicy", "course")["spec"].get("ingress", []) == []
 
-        def broken():
-            """The connection drops after a few records have gone back."""
-            table = store._tables["docs"]
-            real, left = table.upsert_entity, iter(range(3))
+        untouched = alpha.exact(old())
+        real, left = azure.write, iter(range(3))
 
-            def drops(*args, **kwargs):
-                if next(left, None) is None:
-                    raise ConnectionError
-                return real(*args, **kwargs)
-            with patch.object(table, "upsert_entity", drops):
-                alpha.carry_back(kube, store, module, runtime.entity, module.TABLES, old, home)
+        def drops(*args):
+            if next(left, None) is None:
+                raise ConnectionError
+            real(*args)
 
-        untouched = old()
-        refused(lambda: back(broken), ConnectionError)
-        expect(ops.get("networkpolicy", "course")["spec"].get("ingress", []) == [], "Alpha opened with half its records.")
+        with patch.object(azure, "write", drops):  # the connection drops after a few records have gone back
+            refused(back, ConnectionError)
+        expect(closed(), "Alpha opened with half its records.")
         shared = store.for_owner("local")
         half = next(e for e in shared._under("/people/") if e["path"] == person(NEW))
-        shared.update(person(NEW), {"state": "removed", "changed": 5})
-        expect("between two tries" in refused(back, pg.Stop), "A removal made between two tries was overwritten.")
-        store._tables["docs"].upsert_entity(half)
-        with patch.object(site, "use_tables", stuck):
-            refused(lambda: back(lambda: None), ConnectionError)
-        expect((home / "now/carried").exists(), "It forgot that the records were already back.")
-        (home / "now/carried").unlink()
+        for act in (lambda: shared.update(person(NEW), {"state": "removed", "changed": 5}), lambda: shared.delete(person(NEW))):
+            act()
+            expect("someone else" in refused(back, pg.Stop) and closed(), "A removal made between two tries was overwritten.")
+            store._tables["docs"].upsert_entity(half, mode="replace")
+        with patch.object(site, "use_tables", side_effect=ConnectionError):
+            refused(back, ConnectionError)
+        expect(closed(), "Alpha opened too early.")
         newest = copying.form(module.TABLES, copying.contents(kube, alpha.DB, module.TABLES))
         expect(back() is True, "It should count as opened.")
         expect(copying.form(module.TABLES, old()) == newest, "Not everything went back.")
         refused(lambda: alpha.move(site, kube, old, module.TABLES, home, backups), pg.Stop)
         expect(alpha.left_over(kube) and not (home / "now/journal.json").exists(), "A second move touched the records kept from the first.")
-        kept, = home.glob("undone-*/azure-before-going-back.json")
-        expect(json.loads(kept.read_bytes()) == untouched, "Azure's own older records were not kept.")
+        kept, = home.glob("undone-*/going-back.json")
+        expect(alpha.exact(json.loads(kept.read_bytes())["old"]) == untouched, "Azure's own older records were not kept.")
+        expect(web.read("local-course.json")["after"] == site.look(), "The release receipt does not match the website.")
         now = copying.decisions({"docs": alpha.people_rows(store, decode)})
         expect(now[person(ZOE)]["state"] == "removed" and now[person(SAM)]["state"] == "removed", "Someone removed after the move would get back in.")
         shared = store.for_owner("local")
