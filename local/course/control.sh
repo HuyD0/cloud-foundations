@@ -87,9 +87,9 @@ tables() {
 # The running website must really save there, or the copy would be of the wrong database.
 saves_in_shared() {
   k exec deploy/course -- python -c '
-import os, urllib.parse
-at = urllib.parse.urlsplit(os.environ["DRILL_DATABASE_URL"])
-if (at.hostname, at.port, at.path, at.username) != ("postgres.data.svc.cluster.local", 5432, "/drill_alpha", "drill_alpha_app"):
+import os, re
+if not re.fullmatch(r"postgresql\+psycopg://drill_alpha_app:[0-9a-f]{64}@postgres\.data\.svc\.cluster\.local:5432/drill_alpha",
+                    os.environ["DRILL_DATABASE_URL"]):
     raise SystemExit("The website saves somewhere else. Nothing was copied.")'
 }
 
@@ -107,15 +107,19 @@ backup() {
     echo "Backup written to $target"
     return
   fi
-  target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
   local where=$ns database=course
   if [[ $profile == shared ]]; then
     where=data
     database=drill_alpha
-    saves_in_shared
+    saves_in_shared || return 1
   fi
-  kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$target"
-  kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null
+  target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
+  if ! kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$target" ||
+    ! kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null; then
+    rm -f -- "$target"
+    echo 'Database backup failed. Keep the current image.' >&2
+    return 1
+  fi
   echo "Backup written to $target"
 }
 

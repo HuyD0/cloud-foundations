@@ -262,32 +262,33 @@ class GoingBack(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "alpha"
         self.home.mkdir(mode=0o700)
-        pg.write_private(self.home / "journal.json", b'{"choice": {}}')
+        self.now = alpha.notes(self.home)
+        pg.write_private(self.now / "journal.json", json.dumps({"choice": {}, "admins": move.digest(["a"])}).encode())
         self.site, self.carry = Mock(), Mock()
-        for name, value in (("databases", []), ("shut_out", None)):
-            fake = patch.object(control, name, return_value=value)
+        self.site.admins.return_value = {"a"}
+        for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (control, "shut_out", None), (pg, "sql", "")):
+            fake = patch.object(where, name, return_value=value)
             setattr(self, name, fake.start())
             self.addCleanup(fake.stop)
-        sql = patch.object(pg, "sql")
-        self.sql = sql.start()
-        self.addCleanup(sql.stop)
 
     def undo(self):
         return self.alpha.undo(self.site, None, self.home, self.home.parent / "backups", self.carry)
 
     def test_a_second_try_never_copies_again_once_the_site_is_open(self):
-        (self.home / "opened").touch()
-        self.databases.side_effect = pg.Refused("down")
+        (self.now / "opened").touch()
+        (self.now / "created").write_text("7 8")
+        self.left_over.side_effect = pg.Refused("down")
         with self.assertRaises(pg.Refused):
             self.undo()
         self.site.open.assert_called_once()  # Azure is back, although the database server is broken
-        self.databases.side_effect = None
+        self.left_over.side_effect = None
         self.undo()
         self.assertEqual((self.carry.call_count, self.site.shut.call_count, self.site.open.call_count), (1, 1, 1))
-        self.assertFalse((self.home / "journal.json").exists())
+        self.sql.assert_not_called()  # people used it, so it is kept
+        self.assertFalse(self.now.exists())
 
     def test_cut_off_after_the_copy(self):
-        (self.home / "opened").touch()
+        (self.now / "opened").touch()
         self.site.open.side_effect = OSError
         with self.assertRaises(OSError):
             self.undo()
@@ -295,15 +296,36 @@ class GoingBack(unittest.TestCase):
         self.undo()
         self.carry.assert_called_once()
 
-    def test_a_database_this_move_did_not_make_is_never_removed(self):
+    def test_the_notes_go_all_at_once(self):
+        (self.now / "opened").touch()
+        (self.now / "created").write_text("7 8")
+        with patch.object(Path, "rename", side_effect=OSError), self.assertRaises(OSError):
+            self.undo()
+        self.assertEqual({p.name for p in self.now.iterdir()}, {"journal.json", "opened", "created", "carried", "back"})
         self.undo()
         self.sql.assert_not_called()
 
+    def test_a_database_this_move_did_not_make_is_never_touched(self):
+        self.undo()
+        self.alpha.notes(self.home)
+        pg.write_private(self.now / "journal.json", json.dumps({"choice": {}, "admins": move.digest(["a"])}).encode())
+        (self.now / "created").write_text("9 9")
+        with patch.object(self.alpha, "now", return_value=NOW):
+            self.undo()
+        self.sql.assert_not_called()
+        self.shut_out.assert_not_called()
+
     def test_an_unopened_move_removes_only_its_own(self):
-        (self.home / "created").touch()
+        (self.now / "created").write_text("7 8")
         self.undo()
         self.assertEqual([c.args[1].split()[:2] for c in self.sql.call_args_list], [["DROP", "DATABASE"], ["DROP", "ROLE"]])
         self.carry.assert_not_called()
+
+    def test_a_new_administrator_keeps_it_closed(self):
+        self.site.admins.return_value = {"a", "b"}
+        with self.assertRaises(SystemExit):
+            self.undo()
+        self.site.open.assert_not_called()
 
     def test_a_storage_choice_is_never_lost(self):
         web_ = Mock(BASE=self.home)
@@ -322,10 +344,13 @@ class GoingBack(unittest.TestCase):
                                                          "ingress": [], "egress": [self.alpha.TO_SHARED]}}
         def site(*others):
             ops = Mock(LOGIN=["login"], ROUTE={}, web=Mock(BASE=self.home))
+            ops.get.return_value = {"spec": {"template": {"metadata": {"labels": {"app": "course", "part": "web"}}}}}
             ops.k.return_value = json.dumps({"items": [mine, *({"metadata": {"name": "x"}, "spec": o} for o in others)]}).encode()
             return self.alpha.Site(ops, {}, None)
-        site({"podSelector": {}}, {"podSelector": {"matchLabels": {"app": "login"}}, "ingress": [{}]}).stays_shut()
-        for other in ({"podSelector": {}, "ingress": [{}]}, {"podSelector": {"matchExpressions": [1]}, "ingress": [{}]}):
+        names = self.alpha.names()
+        site({"podSelector": {}}, {"podSelector": {}, "egress": names}, {"podSelector": {"matchLabels": {"app": "login"}}, "ingress": [{}]}).stays_shut()
+        for other in ({"podSelector": {}, "ingress": [{}]}, {"podSelector": {"matchExpressions": [1]}, "ingress": [{}]},
+                      {"podSelector": {"matchLabels": {"part": "web"}}, "ingress": [{}]}, {"podSelector": {}, "egress": [{}]}):
             with self.assertRaises(SystemExit):
                 site(other).stays_shut()
 
@@ -364,6 +389,14 @@ class Releases(unittest.TestCase):
             web.save("alpha-tables.json", {"revision": pin, "support": support})
             with self.assertRaises(web.Hold):
                 selected(shared, True)  # two choices
+
+    def test_the_site_script_checks_exactly_where_the_site_saves(self):
+        text = (ROOT / "local/course/control.sh").read_text()
+        code = re.search(r"saves_in_shared\(\) \{.*?-c '\n(.*?)'\n\}", text, re.S)[1]
+        good = "postgresql+psycopg://drill_alpha_app:" + "a" * 64 + "@postgres.data.svc.cluster.local:5432/drill_alpha"
+        for url, fine in ((good, True), (good + "?host=other", False), (good.replace("data.svc", "local-course.svc"), False), (good + "2", False)):
+            done = subprocess.run([sys.executable, "-c", code], env={"DRILL_DATABASE_URL": url}, capture_output=True)
+            self.assertEqual(done.returncode == 0, fine, url)
 
     def test_the_site_script_copies_the_database_in_use(self):
         text = (ROOT / "local/course/control.sh").read_text()

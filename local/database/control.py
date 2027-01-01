@@ -25,6 +25,8 @@ HOME = Path.home() / "Library/Application Support/shared-database"
 LABEL = "local.foundations.shared-database"
 PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 FREE = 5 * 1024**3
+# The web update job's private note that Alpha saves here. Where it exists, a missing database is always a fault.
+SELECTION = Path.home() / "Library/Application Support/foundations-web/alpha-shared.json"
 # database: (login, the most connections it may hold). The door list and the network rules name the same ones.
 APPS = {"drill_alpha": ("drill_alpha_app", 5)}
 
@@ -181,6 +183,10 @@ def in_use(folder, db=None, yes=True):
     return names
 
 
+def needed(folder):
+    return in_use(folder) | ({"drill_alpha"} if SELECTION.exists() else set())
+
+
 def databases(kube):
     return [db for db in sql(kube, "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1").splitlines() if db in APPS]
 
@@ -193,7 +199,7 @@ def backup(kube, folder, now=None):
     if min(free, shutil.disk_usage(pg.private_folder(folder)).free) < FREE:
         failed.append("space")
     here = databases(kube)
-    failed += sorted(in_use(folder) - set(here))
+    failed += sorted(needed(folder) - set(here))
     for db in here:
         try:
             made.append(backup_one(kube, db, folder, now))
@@ -299,7 +305,7 @@ def work(action):
             keep_disk(kube)
             check_apart(kube, {})
             here = set(databases(kube))
-            gone = in_use(HOME / "backups") - here
+            gone = needed(HOME / "backups") - here
             require(not gone, "An app needs this database, and it is not there: " + ", ".join(sorted(gone)))
             waiting = late(HOME / "backups", sorted(here))
             print("The database is healthy and only its own apps may enter.")

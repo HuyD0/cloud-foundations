@@ -49,7 +49,8 @@ Alpha saves, so later updates back up the right database.
    collections in one go. It compares every value, starts Alpha on the new database, checks that
    it would let in exactly the same people, saves and restarts, then makes a tested backup. It
    refuses when the copy of people is missing, over a day old or out of date. **Alpha stays closed.**
-3. Look at it. Then `make database-drill-open APPROVED=yes` lets people in.
+3. Look at it. Then `make database-drill-open COURSE_REPO=… APPROVED=yes` lets people in. It refuses if
+   the site, its records, its people, its backup or Azure's copy changed since step 2.
 
 `make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. A move never
 changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
