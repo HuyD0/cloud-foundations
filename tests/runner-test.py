@@ -1,6 +1,7 @@
 """Runner routing and crash cleanup. No Mac services, GitHub or credentials required."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,49 @@ RUN = {
     "actor": {"login": "owner"}, "triggering_actor": {"login": "owner"}, "id": 123, "run_attempt": 2,
 }
 JOB = {"name": "smoke", "labels": LABELS, "status": "queued"}
+
+
+class QueueOrder(unittest.TestCase):
+    """Exercise real ticket creation without sleeping or touching a live queue."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "logging-off").touch()
+
+    def ticket(self, arrival, command, *, purpose="", event="", limit=30):
+        guard = runner._guard["RunStats"]
+        env = {"LOCAL_CI_PURPOSE": purpose, "GITHUB_ACTIONS": "true" if event else "",
+               "GITHUB_EVENT_NAME": event}
+        def inspect(ticket, seconds, nested):
+            return int(ticket.name.split("-")[1]), seconds
+
+        with patch.dict(os.environ, env), patch.dict(guard.acquire.__globals__, admit=inspect), \
+                patch("time.clock_gettime_ns", return_value=arrival * 10**9):
+            return guard(self.root, command).acquire(self.root, seconds=limit, nested=False)
+
+    def test_focused_work_can_pass_a_recent_full_check_but_not_an_old_one(self):
+        full = ["make", "--no-print-directory", "-j1", "check-all"]
+        order, limit = self.ticket(1000, full)
+        self.assertLess(self.ticket(1119, ["make", "test"])[0], order)
+        self.assertGreater(self.ticket(1121, ["make", "test"])[0], order)
+        self.assertEqual(limit, 150)
+        self.assertEqual(self.ticket(1000, full, purpose="required"), (1000 * 10**9, 30))
+        self.assertEqual(self.ticket(1000, full, limit=0)[1], 0)
+
+    def test_queue_windows_and_rollback(self):
+        normal = self.ticket(1000, ["make", "test"])
+        for event in ("schedule", "push"):
+            self.assertEqual(self.ticket(1000, ["make", "check"], event=event), normal)
+        self.assertLess(self.ticket(1599, ["make", "check"], event="pull_request"), normal)
+        self.assertGreater(self.ticket(1601, ["make", "check"], event="pull_request"), normal)
+        self.assertEqual(self.ticket(1000, ["deploy", "--upload"]), normal)
+        self.assertEqual(self.ticket(1000, ["make", "check"], purpose="development"), normal)
+        self.assertEqual(self.ticket(1000, ["make", "check"], purpose="background")[1], 150)
+        (self.root / "strict-fifo").touch()
+        self.assertEqual(self.ticket(1000, ["make", "check"]), normal)
+        self.assertFalse(list(self.root.glob("waiting-*")))
 
 
 class Routing(unittest.TestCase):
