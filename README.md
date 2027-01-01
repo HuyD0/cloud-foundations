@@ -280,12 +280,18 @@ come from the shared CI tool. Refresh them together from a reviewed export.
 ```shell
 make check                  # everything
 make check WHAT=azure       # one folder
-make check WHAT=scripts     # shellcheck, and the tests of stack.sh and the Makefile
+make check WHAT=scripts     # shellcheck, the whole-repository check, and the tests of stack.sh and the Makefile
 ```
 
 They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
 a pull request changes. Shared infrastructure inputs such as `settings.json` check every folder.
 On main, infrastructure changes run the full set. Other pushes keep the scripts and gateway service checks.
+
+The whole-repository check is `tests/repo-test.py`. It fails on an ID, email address, home path or known kind of key
+in the files as they are now, a file over 5 MB, or daily log limits that together pass the free amount. It runs on
+every pull request, guides included. Run `python3 -IB tests/repo-test.py` before you push: it takes under a second,
+and a key that was pushed must be replaced, not just deleted. If it flags a value that is made up, or public and the
+same for everyone, allow it with the reason in the list the message names.
 
 ### Optional local gateway
 

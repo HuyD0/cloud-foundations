@@ -64,6 +64,17 @@ run "groups_hold_the_permissions" {
   }
 }
 
+run "the_warehouse_stays_small_and_stops_itself" {
+  assert {
+    condition     = databricks_sql_endpoint.shared.cluster_size == "2X-Small" && databricks_sql_endpoint.shared.max_num_clusters == 1
+    error_message = "The warehouse must be one cluster of the smallest size. Anything bigger costs more for every query."
+  }
+  assert {
+    condition     = databricks_sql_endpoint.shared.auto_stop_mins == 5
+    error_message = "The warehouse must stop after 5 idle minutes. 0 means it never stops and is paid for all day."
+  }
+}
+
 run "tags_match_azure" {
   assert {
     condition     = toset(keys(databricks_entity_tag_assignment.catalog)) == toset(["workload", "env", "owner", "cost_center", "managed_by", "repo"])

@@ -60,7 +60,8 @@ SAFE_EMAIL_SUFFIXES = (
 )
 
 HOME_PATH = re.compile(
-    r"(?:/Users/|/home/|[A-Za-z]:\\Users\\)(?!Shared\b)[A-Za-z0-9._-]+"
+    # A folder called home inside another path or a web address is not somebody's home folder.
+    r"(?:/Users/|(?<![\w.}-])/home/|(?<=\s-[A-Za-z])/home/|(?<=\\n)/home/|[A-Za-z]:\\Users\\)(?!Shared\b)[A-Za-z0-9._-]+"
 )
 
 # Each pattern needs a long run of key-like characters after the prefix, so a
@@ -68,6 +69,17 @@ HOME_PATH = re.compile(
 KEYS = [
     ("anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}")),
     ("openai project key", re.compile(r"sk-proj-[A-Za-z0-9_-]{16,}")),
+    ("openai service key", re.compile(r"sk-(?:svcacct|admin)-[A-Za-z0-9_-]{16,}")),
+    ("databricks token", re.compile(r"dapi[0-9a-f]{32}")),
+    ("azure storage key", re.compile(r"AccountKey=[A-Za-z0-9+/]{40,}")),
+    ("azure client secret", re.compile(r"(?<![\w~])[A-Za-z0-9_-]{3}[0-9]Q~[A-Za-z0-9_.~-]{31,}")),
+    ("google key", re.compile(r"AIza[A-Za-z0-9_-]{30,}")),
+    ("google client secret", re.compile(r"GOCSPX-[A-Za-z0-9_-]{20,}")),
+    ("aws key", re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}")),
+    ("slack token", re.compile(r"xox[abeprs]-[A-Za-z0-9-]{10,}")),
+    ("gitlab token", re.compile(r"glpat-[A-Za-z0-9_-]{20,}")),
+    ("hugging face token", re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}")),
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
     ("sk- key", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}")),
     ("github token", re.compile(r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}")),
     ("github token", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
@@ -117,13 +129,15 @@ def scan_text(text: str, allowed: set[str]) -> list[tuple[int, str, str]]:
             if not email_is_safe(value) and value.lower() not in allowed:
                 found.append((number, "email", short(value)))
         for match in HOME_PATH.finditer(line):
-            value = match.group(0)
+            value = match.group(0).rstrip(".")
             if value.lower() not in allowed:
                 found.append((number, "home-path", short(value)))
         for name, pattern in KEYS:
             for match in pattern.finditer(line):
                 value = match.group(0)
-                if not any(word in value for word in FAKE_WORDS):
+                # A private key is found by its first line, which is the same in all of them, so it is never allowed.
+                known = value.lower() in allowed and name != "private key"
+                if not known and not any(word in value for word in FAKE_WORDS):
                     found.append((number, "key (" + name + ")", short(value)))
     return found
 

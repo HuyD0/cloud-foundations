@@ -148,6 +148,7 @@ check-ci-dispatch:
 
 check/scripts:
 	docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK) $$(git ls-files --cached --others --exclude-standard '*.sh')
+	python3 -IB tests/repo-test.py
 	tests/stack-test.sh
 	tests/make-test.sh
 	tests/local-test.sh
