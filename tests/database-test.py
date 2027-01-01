@@ -67,6 +67,14 @@ class NothingByItself(unittest.TestCase):
         code = (HERE / "alpha.py").read_text()
         self.assertLess(code.index('require(args.owner_approved, "Ask the owner'), code.index("with pg.this_mac()"))
 
+    def test_no_real_move_before_a_copy_off_the_mac(self):
+        import alpha
+        self.assertFalse(alpha.OFF_THE_MAC)
+        with patch.object(sys, "argv", ["alpha.py", "move", "--owner-approved"]), patch.object(pg, "this_mac") as mac, \
+                self.assertRaisesRegex(SystemExit, "encrypted copy"):
+            alpha.main()
+        mac.assert_not_called()
+
     def test_only_this_mac(self):
         for name in ("GITHUB_ACTIONS", "CI", "DOCKER_HOST", "DOCKER_CONTEXT"):
             with patch.dict(os.environ, {name: "true"}), patch.object(subprocess, "run") as run, self.assertRaises(SystemExit):
@@ -183,6 +191,16 @@ class Backups(unittest.TestCase):
                 fcntl.flock(held, fcntl.LOCK_EX)
                 self.assertEqual(night(**good), "told")
 
+    def test_a_database_that_disappeared_is_told(self):
+        kube = Mock()
+        kube.run.return_value = b"head\n/dev/x 1 1 99999999 1% /data\n"
+        os.chmod(self.folder, 0o700)
+        control.in_use(self.folder, "drill_alpha")
+        with patch.object(control, "databases", return_value=[]):
+            self.assertEqual(control.backup(kube, self.folder, NOW), ([], ["drill_alpha"]))
+            control.in_use(self.folder, "drill_alpha", False)
+            self.assertEqual(control.backup(kube, self.folder, NOW), ([], []))
+
     def test_a_full_disk_is_told(self):
         kube = Mock()
         kube.run.return_value = b"head\n/dev/x 1 1 1000 99% /data\n"
@@ -217,6 +235,12 @@ class Moving(unittest.TestCase):
     def test_a_persons_words_never_become_a_command(self):
         self.assertRegex(pg.packed("'); DROP TABLE docs; -- é"), r"^convert_from\(decode\('[0-9a-f]+', 'hex'\), 'UTF8'\)$")
 
+    def test_an_interrupted_file_never_gets_the_real_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(os, "fsync", side_effect=OSError), self.assertRaises(OSError):
+                pg.write_private(Path(tmp) / "x", b"one")
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_a_private_file_is_never_replaced_or_shared(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pg.write_private(Path(tmp) / "x", b"one")
@@ -226,6 +250,84 @@ class Moving(unittest.TestCase):
             os.chmod(tmp, 0o755)
             with self.assertRaises(SystemExit):
                 pg.private_folder(tmp)
+
+
+class GoingBack(unittest.TestCase):
+    """Every part can be cut off, and a second try must not undo what people did in between."""
+
+    def setUp(self):
+        import alpha
+        self.alpha = alpha
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "alpha"
+        self.home.mkdir(mode=0o700)
+        pg.write_private(self.home / "journal.json", b'{"choice": {}}')
+        self.site, self.carry = Mock(), Mock()
+        for name, value in (("databases", []), ("shut_out", None)):
+            fake = patch.object(control, name, return_value=value)
+            setattr(self, name, fake.start())
+            self.addCleanup(fake.stop)
+        sql = patch.object(pg, "sql")
+        self.sql = sql.start()
+        self.addCleanup(sql.stop)
+
+    def undo(self):
+        return self.alpha.undo(self.site, None, self.home, self.home.parent / "backups", self.carry)
+
+    def test_a_second_try_never_copies_again_once_the_site_is_open(self):
+        (self.home / "opened").touch()
+        self.databases.side_effect = pg.Refused("down")
+        with self.assertRaises(pg.Refused):
+            self.undo()
+        self.site.open.assert_called_once()  # Azure is back, although the database server is broken
+        self.databases.side_effect = None
+        self.undo()
+        self.assertEqual((self.carry.call_count, self.site.shut.call_count, self.site.open.call_count), (1, 1, 1))
+        self.assertFalse((self.home / "journal.json").exists())
+
+    def test_cut_off_after_the_copy(self):
+        (self.home / "opened").touch()
+        self.site.open.side_effect = OSError
+        with self.assertRaises(OSError):
+            self.undo()
+        self.site.open.side_effect = None
+        self.undo()
+        self.carry.assert_called_once()
+
+    def test_a_database_this_move_did_not_make_is_never_removed(self):
+        self.undo()
+        self.sql.assert_not_called()
+
+    def test_an_unopened_move_removes_only_its_own(self):
+        (self.home / "created").touch()
+        self.undo()
+        self.assertEqual([c.args[1].split()[:2] for c in self.sql.call_args_list], [["DROP", "DATABASE"], ["DROP", "ROLE"]])
+        self.carry.assert_not_called()
+
+    def test_a_storage_choice_is_never_lost(self):
+        web_ = Mock(BASE=self.home)
+        site = self.alpha.Site(Mock(web=web_), {}, None)
+        (self.home / "alpha-tables.json").write_text("{}")
+        with patch.object(pg, "replace_private", side_effect=OSError), self.assertRaises(OSError):
+            site.pin(True, {"revision": "a"})
+        self.assertTrue((self.home / "alpha-tables.json").exists())
+        site.pin(True, {"revision": "a"})
+        self.assertEqual([p.name for p in self.home.glob("alpha-*")], ["alpha-shared.json"])
+        site.pin(False, {"revision": "b"})
+        self.assertEqual([p.name for p in self.home.glob("alpha-*")], ["alpha-tables.json"])
+
+    def test_another_rule_that_lets_people_in_stops_it(self):
+        mine = {"metadata": {"name": "course"}, "spec": {"podSelector": {"matchLabels": {"app": "course"}}, "policyTypes": ["Ingress", "Egress"],
+                                                         "ingress": [], "egress": [self.alpha.TO_SHARED]}}
+        def site(*others):
+            ops = Mock(LOGIN=["login"], ROUTE={}, web=Mock(BASE=self.home))
+            ops.k.return_value = json.dumps({"items": [mine, *({"metadata": {"name": "x"}, "spec": o} for o in others)]}).encode()
+            return self.alpha.Site(ops, {}, None)
+        site({"podSelector": {}}, {"podSelector": {"matchLabels": {"app": "login"}}, "ingress": [{}]}).stays_shut()
+        for other in ({"podSelector": {}, "ingress": [{}]}, {"podSelector": {"matchExpressions": [1]}, "ingress": [{}]}):
+            with self.assertRaises(SystemExit):
+                site(other).stays_shut()
 
 
 class Releases(unittest.TestCase):

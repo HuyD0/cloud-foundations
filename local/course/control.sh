@@ -84,6 +84,15 @@ tables() {
   fi
 }
 
+# The running website must really save there, or the copy would be of the wrong database.
+saves_in_shared() {
+  k exec deploy/course -- python -c '
+import os, urllib.parse
+at = urllib.parse.urlsplit(os.environ["DRILL_DATABASE_URL"])
+if (at.hostname, at.port, at.path, at.username) != ("postgres.data.svc.cluster.local", 5432, "/drill_alpha", "drill_alpha_app"):
+    raise SystemExit("The website saves somewhere else. Nothing was copied.")'
+}
+
 backup() {
   umask 077
   [[ -n ${BACKUP:-} && -d $BACKUP && $BACKUP == /* ]] || { echo 'Set BACKUP to a private absolute directory outside Git.' >&2; exit 1; }
@@ -103,6 +112,7 @@ backup() {
   if [[ $profile == shared ]]; then
     where=data
     database=drill_alpha
+    saves_in_shared
   fi
   kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$target"
   kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null
@@ -151,6 +161,7 @@ check() {
     tables check
     return
   fi
+  if [[ $profile == shared ]]; then saves_in_shared; fi
   k exec deploy/course -- python -c '
 import json, os, urllib.request, psycopg
 with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=10) as response:

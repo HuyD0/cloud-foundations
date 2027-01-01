@@ -6,8 +6,8 @@
 
 people   Copy who was let in or removed, and prove the copy by restoring it. Reads only. Do this first.
 move     Close Alpha, copy everything, compare, start it on the new database and test it. Alpha stays closed.
-open     Let people in again. From here, going back loses the progress made since.
-undo     Go back to Azure tables. After `open`, it first carries every decision about people back.
+open     Let people in again.
+undo     Go back to Azure tables. After `open`, it first carries everything back as it is now, and compares it.
 """
 import argparse
 from contextlib import contextmanager
@@ -34,6 +34,8 @@ from pg import require
 DB = "drill_alpha"
 LOGIN = control.APPS[DB][0]
 SECRET = "course-shared-database"
+# No such copy is built yet. Change this only together with the command that makes and restores it.
+OFF_THE_MAC = False
 HOME = control.HOME / "daily-drill-alpha"
 TO_SHARED = {"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "data"}},
                      "podSelector": {"matchLabels": {"app": "postgres"}}}],
@@ -97,15 +99,11 @@ def keep_people(rows, folder, restored):
     """A private file on this Mac. It can hold names and emails. `restored` loads it somewhere empty and reads it back."""
     wanted = copying.decisions({"docs": rows})
     data = json.dumps({"made": now().isoformat(), "rows": rows}, ensure_ascii=False, allow_nan=False).encode()
-    path = pg.write_private(pg.private_folder(folder) / f"people-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json", data)
-    try:
-        back = restored(json.loads(path.read_bytes())["rows"])
-        require(sorted(back, key=lambda row: row["path"]) == rows and copying.decisions({"docs": back}) == wanted,
-                "The restored copy is different.")
-    except BaseException:
-        path.unlink()  # a copy that was not proved must not look like one that was
-        raise
-    return path, wanted
+    back = restored(json.loads(data)["rows"])
+    require(sorted(back, key=lambda row: row["path"]) == rows and copying.decisions({"docs": back}) == wanted,
+            "The restored copy is different.")
+    # Saved only now, and read back, so a copy that was not proved never looks like one that was.
+    return pg.write_private(pg.private_folder(folder) / f"people-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json", data), wanted
 
 
 def saved_people(folder, within=timedelta(hours=24)):
@@ -139,24 +137,40 @@ def expected_standing(decided):
 
 
 def same_people(site, decided, admins):
+    """`admins` is who ran the site before. Someone made one meanwhile would pass any check against today's list."""
+    require(site.admins() == admins, "The list of administrators changed. The site stays closed.")
     told = json.loads(site.in_app(WHO_IS_IN))
     wanted = expected_standing(decided)
     for path, d in decided.items():
         if d["key"] in admins:
             wanted[path] = "admin"
     require({path: state for path, (state, _) in told.items()} == wanted, "The app would let in the wrong people. It stays closed.")
+    return told
+
+
+def whole(kube):
+    with pg.talk(kube, DB) as t:
+        t.run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        return pg.fingerprint(t)
+
+
+def left_over(kube):
+    return pg.sql(kube, f"SELECT (SELECT count(*) FROM pg_database WHERE datname = '{DB}') + (SELECT count(*) FROM pg_roles WHERE rolname = '{LOGIN}')") != "0"
 
 
 def move(site, kube, read_old, columns, home, backups, step=lambda name: None):
     home = pg.private_folder(home)
     decided = saved_people(home / "people")
     require(not (home / "journal.json").exists(), "A move was started before. Use undo, or ask for help.")
-    before = site.look()
+    # After an earlier undo it can hold the only copy of something. This move must not start, or a later undo would remove it.
+    require(not left_over(kube), "The database from an earlier move is still here. Look at it first. Nothing was changed.")
+    before, admins = site.look(), site.admins()
     ddl = site.in_app(TABLES)
     require(copying.decisions(read_old()) == decided, "Someone was let in or removed since that copy. Make a new copy of people.")
-    pg.write_private(home / "journal.json", json.dumps({"before": before}).encode())
+    pg.write_private(home / "journal.json", json.dumps({"before": before, "choice": site.choice()}).encode())
     site.shut()
     site.stop()
+    pg.write_private(home / "created", b"")  # from here on, the database is this move's own
     password = control.add(kube, DB)
     counts = copying.copy(kube, DB, LOGIN, ddl, columns, read_old, step)
     records = copying.contents(kube, DB, columns)
@@ -169,58 +183,87 @@ def move(site, kube, read_old, columns, home, backups, step=lambda name: None):
     site.use_shared(f"postgresql+psycopg://{LOGIN}:{password}@{site.server}:5432/{DB}")
     wanted = copying.form(columns, records)
     require(copying.form(columns, copying.contents(kube, DB, columns)) == wanted, "Starting the app changed its records.")
-    same_people(site, decided, site.admins())
+    same_people(site, decided, admins)
     owner = "trial-" + uuid.uuid4().hex
     site.in_app(TRIAL, "save", owner)
     site.restart()
     site.in_app(TRIAL, "recover", owner)
     require(copying.form(columns, copying.contents(kube, DB, columns)) == wanted, "The records changed after a restart.")
+    told = same_people(site, decided, admins)
     copy = control.backup_one(kube, DB, backups, now())
-    pg.write_private(home / "verified.json", json.dumps({"backup": copy.name, "image": site.look()}).encode())
+    control.in_use(backups, DB)
+    pg.write_private(home / "verified.json", json.dumps({"backup": copy.name, "image": site.look(), "records": whole(kube),
+                                                         "people": copying.digest(told), "admins": copying.digest(sorted(admins))}).encode())
     return counts
 
 
-def open_site(site, home):
+def open_site(site, kube, home):
     proof = json.loads((Path(home) / "verified.json").read_bytes())
     require(not (Path(home) / "opened").exists(), "Alpha was opened before.")
-    require(site.look() == proof["image"], "The site changed since it was tested.")
+    site.stays_shut()
+    require(site.look() == proof["image"] and whole(kube) == proof["records"]
+            and copying.digest(sorted(site.admins())) == proof["admins"]
+            and copying.digest(json.loads(site.in_app(WHO_IS_IN))) == proof["people"],
+            "The site, its records or who may enter changed since it was tested. Use undo, then move again.")
     pg.write_private(Path(home) / "opened", b"")  # before the first visitor, so an interrupted step still counts as opened
     site.open()
 
 
-def carry_people_back(kube, store, module, encode, columns):
-    """Every decision made since the move, written over the old one and read back. Progress is not carried."""
-    rows = [row for row in copying.contents(kube, DB, columns)["docs"] if row["path"].startswith(copying.PEOPLE)]
-    table = store._tables["docs"]
-    there = {entry["path"] for entry in store.for_owner("local")._under(copying.PEOPLE)}
-    require(there <= {row["path"] for row in rows}, "The old store knows someone the new one does not. Stay closed and look.")
+def carry_back(kube, store, module, encode, columns, read_old, folder):
+    """Everything as it is now: new progress, changed lists, deletions, and who or what was let in or removed."""
+    records = copying.contents(kube, DB, columns)
+    # Every record is prepared before the first is written, so one that Azure cannot hold stops this with Azure unchanged.
+    new = {name: {(e["PartitionKey"], e["RowKey"]): e for e in (encode(module, name, row) for row in rows)} for name, rows in records.items()}
+    require(all(len(new[name]) == len(rows) for name, rows in records.items()), "Two records would share one place in Azure.")
+    kept = pg.private_folder(folder) / "azure-before-going-back.json"
+    if not kept.exists():  # a second try must not replace the original with a half-changed one
+        part = kept.with_suffix(".part")
+        part.unlink(missing_ok=True)
+        pg.write_private(part, json.dumps(read_old(), allow_nan=False).encode()).rename(kept)
     from azure.data.tables import UpdateMode
-    for row in rows:
-        table.upsert_entity(encode(module, "docs", row), mode=UpdateMode.REPLACE)
-    return copying.decisions({"docs": rows})
+    for name, entities in new.items():
+        table = store._tables[name]
+        there = [(e["PartitionKey"], e["RowKey"]) for e in table.list_entities(select=["PartitionKey", "RowKey"])]
+        for item in entities.values():
+            table.upsert_entity(item, mode=UpdateMode.REPLACE)
+        for place in there:
+            if place not in entities:
+                table.delete_entity(*place)
+    require(copying.form(columns, read_old()) == copying.form(columns, records), "Azure does not hold the same records. Alpha stays closed. Run undo again.")
 
 
-def undo(site, kube, home, carry, read_people):
-    """`carry` writes the decisions back. `read_people` reads them from the old store again."""
+def undo(site, kube, home, backups, carry):
+    """`carry` writes everything back to the old store and compares it. It is only needed once people have been let in.
+
+    Each finished part is noted, so a second try never repeats one that the reopened site has since moved past.
+    """
     home = Path(home)
     journal = json.loads((home / "journal.json").read_bytes())
     opened = (home / "opened").exists()
-    site.shut()
-    site.stop()
-    if opened:
-        decided = carry()
-        require(copying.decisions({"docs": read_people()}) == decided, "The decisions about people did not arrive. Alpha stays closed.")
-    site.use_tables(journal["before"])
-    here = control.databases(kube)
-    if DB in here:
+
+    def once(name, work):
+        if not (home / name).exists():
+            work()
+            pg.write_private(home / name, b"")
+
+    def go_back():
+        site.shut()
+        site.stop()
+        if opened:
+            once("carried", carry)
+        site.use_tables(journal["choice"])
+        site.open()
+    once("back", go_back)
+    # Azure is in use again and open. If the database server is what broke, this can wait for a second try.
+    if DB in control.databases(kube):
         control.shut_out(kube, DB)
-    if not opened:  # an exact copy that nobody used, and the original is back in use
+    if not opened and (home / "created").exists():  # an exact copy that nobody used, made by this very move
         pg.sql(kube, f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
         pg.sql(kube, f"DROP ROLE IF EXISTS {LOGIN}")
-    site.open()
+    control.in_use(backups, DB, False)
     place = home / f"undone-{now():%Y-%m-%dT%H%M%S}"
     place.mkdir(mode=0o700)
-    for name in ("journal.json", "verified.json", "opened"):
+    for name in ("verified.json", "opened", "created", "carried", "azure-before-going-back.json", "back", "journal.json"):  # the journal last
         if (home / name).exists():
             (home / name).rename(place / name)
     return opened
@@ -242,7 +285,8 @@ class Site:
         return self.ops.k("exec", "-i", "deploy/course", "-c", "course", "--", "python", "-B", "-", *args, data=script.encode()).decode()
 
     def admins(self):
-        return set(self.in_app("import os; print(os.environ['DRILL_ADMINS'].lower())").strip().split(","))
+        """As the running website has it, not as the settings say it will be after the next start."""
+        return {who.strip() for who in self.ops.k("exec", "deploy/course", "-c", "course", "--", "printenv", "DRILL_ADMINS").decode().lower().split(",")}
 
     def app(self):
         return self.ops.get("application", self.ops.NS)
@@ -253,18 +297,31 @@ class Site:
             self.ops.change("application", current, [{"op": "replace", "path": "/spec", "value": spec}])
         self.ops.wait(spec, stopped=stopped)
 
-    def rule(self, egress, people):
-        """Who may come in, and the one place the app may save. Any other rule stops this."""
-        rule = self.ops.get("networkpolicy", "course")
+    def rule(self, egress=None, people=None):
+        """Who may come in, and the one place the app may save. Any other rule stops this. With nothing to set, it only looks."""
+        rules = json.loads(self.ops.k("get", "networkpolicy", "-o", "json"))["items"]
+        for other in rules:  # rules add up, so another one could let people in
+            chosen = other["spec"]["podSelector"]
+            fits = chosen.get("matchExpressions") or all({"app": "course"}.get(k) == v for k, v in chosen.get("matchLabels", {}).items())
+            require(other["metadata"]["name"] == "course" or not fits or not other["spec"].get("ingress"), "Another rule lets someone reach the site.")
+        rule, = [r for r in rules if r["metadata"]["name"] == "course"]
         spec = rule["spec"]
+        require(spec["podSelector"] == {"matchLabels": {"app": "course"}} and set(spec["policyTypes"]) == {"Ingress", "Egress"},
+                "The network rule does not cover the site.")
         require(spec.get("ingress", []) in ([], self.ops.LOGIN) and spec["egress"] in ([self.ops.ROUTE], [TO_SHARED]),
                 "The network rules are not the ones expected.")
+        if people is None:
+            return bool(spec.get("ingress"))
         self.ops.change("networkpolicy", rule, [
             {"op": "add", "path": "/spec/ingress", "value": self.ops.LOGIN if people else []},
             {"op": "replace", "path": "/spec/egress", "value": [egress or spec["egress"][0]]}])
 
     def shut(self):
         self.rule(None, False)
+        self.stays_shut()
+
+    def stays_shut(self):
+        require(not self.rule(), "The site is not closed.")
 
     def open(self):
         self.rule(None, True)
@@ -284,20 +341,17 @@ class Site:
         self.choose(spec)
         self.ops.web.health(self.ops.NS)
 
-    def pin(self, shared):
-        """Exactly one of the two private choices exists. The release job reads it, and refuses anything else."""
-        old, new = self.pins[not shared], self.pins[shared]
+    def choice(self):
+        """Exactly how Alpha is set up before the move, kept in the journal so undo can put it back."""
         spec = self.app()["spec"]
-        if new.exists():
-            require(not old.exists(), "Two storage choices.")
-            return
-        support = json.loads(old.read_bytes())["support"]
-        kept = pg.private_folder(HOME) / old.name
-        kept.unlink(missing_ok=True)
-        old.rename(kept)
-        pg.write_private(new, json.dumps({"revision": self.revision if shared else self.tables["source"]["targetRevision"],
-                                          "support": support}).encode())
-        return spec
+        require(spec["source"]["path"] == self.ops.web.TABLES_PATH and "replicas" not in spec["source"]["kustomize"]
+                and not self.pins[True].exists(), "Alpha is not running on Azure tables.")
+        return {"spec": spec, "pin": json.loads(self.pins[False].read_bytes())}
+
+    def pin(self, shared, value):
+        """The release job reads the one private choice, and does nothing while there are two. So the new one is written first."""
+        pg.replace_private(self.pins[shared], json.dumps(value).encode())
+        self.pins[not shared].unlink(missing_ok=True)
 
     def use_shared(self, url):
         old = self.app()["spec"]
@@ -310,25 +364,17 @@ class Site:
                           "immutable": True, "stringData": {"database": url}}, ns=self.ops.NS)
         self.rule(TO_SHARED, False)
         self.ops.controller()
-        self.pin(True)
+        self.pin(True, {"revision": self.revision, "support": json.loads(self.pins[False].read_bytes())["support"]})
         self.choose(new)
         self.ops.web.health(self.ops.NS)
 
-    def remember(self):
-        """The exact choice before the move, kept in the journal folder so undo can put it back."""
-        spec = self.app()["spec"]
-        require(spec["source"]["path"] == self.ops.web.TABLES_PATH and "replicas" not in spec["source"]["kustomize"], "Alpha is not running on Azure tables.")
-        path = pg.private_folder(HOME) / "tables-choice.json"
-        path.unlink(missing_ok=True)
-        pg.write_private(path, json.dumps(spec).encode())
-
     def use_tables(self, before):
-        self.tables = json.loads((HOME / "tables-choice.json").read_bytes())
+        spec = deepcopy(before["spec"])
         self.rule(self.ops.ROUTE, False)
         # The job may have put a newer, tested website on since. Keep that one.
-        self.tables["source"]["kustomize"]["images"] = self.app()["spec"]["source"]["kustomize"]["images"]
-        self.pin(False)
-        self.choose(self.tables)
+        spec["source"]["kustomize"]["images"] = self.app()["spec"]["source"]["kustomize"]["images"]
+        self.pin(False, before["pin"])
+        self.choose(spec)
         self.kube.run("delete", "secret", SECRET, "--ignore-not-found", ns=self.ops.NS)
         self.ops.web.health(self.ops.NS)
 
@@ -352,6 +398,8 @@ def main():
     parser.add_argument("--owner-approved", action="store_true")
     args = parser.parse_args()
     require(args.owner_approved, "Ask the owner first, then add APPROVED=yes. Reading Azure costs a little, and a move closes the site.")
+    require(args.action != "move" or OFF_THE_MAC, "Alpha holds names, emails and shopping lists. It may not move until an encrypted copy "
+            "off this Mac's own disk exists and was restored.")
     import cutover as ops
     import records
     import runtime
@@ -371,7 +419,7 @@ def main():
             return
         require(not ops.installer.active() and not ops.web.read("pending.json"), "Pause the automatic web updates first.")
         if args.action == "open":
-            open_site(Site(ops, config, kube), HOME)
+            open_site(Site(ops, config, kube), kube, HOME)
             print("Alpha is open and saves in the shared database. Azure's copy was not changed.")
             return
         require(args.repo, "Set COURSE_REPO to the Daily Drill checkout.")
@@ -379,15 +427,12 @@ def main():
             if args.action == "move":
                 control.wait_ready(kube, 30)
                 site = Site(ops, config, kube, control.published()[1])
-                require(not (HOME / "journal.json").exists(), "A move was started before. Use undo, or ask for help.")
-                site.remember()
                 counts = move(site, kube, lambda: records.read(store), module.TABLES, HOME, control.HOME / "backups")
                 print("Copied and compared:", counts, "\nAlpha is still closed. Look at it, then run open or undo.")
             else:
-                lost = undo(Site(ops, config, kube), kube, HOME,
-                            lambda: carry_people_back(kube, store, module, runtime.entity, module.TABLES),
-                            lambda: people_rows(store, decode))
-                print("Alpha is back on Azure tables." + (" Progress made since the move stays behind in the shared database." if lost else ""))
+                undo(Site(ops, config, kube), kube, HOME, control.HOME / "backups", lambda: carry_back(
+                    kube, store, module, runtime.entity, module.TABLES, lambda: records.read(store), HOME))
+                print("Alpha is back on Azure tables, with everything saved since.")
 
 
 if __name__ == "__main__":

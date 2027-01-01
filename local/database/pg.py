@@ -174,8 +174,22 @@ def private_folder(path):
 
 def write_private(path, data):
     """A new file only this account can read, safely on the disk before this returns. Never replaces one."""
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
-        out.write(data)
-        out.flush()
-        os.fsync(out.fileno())
-    return Path(path)
+    path = Path(path)
+    part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")  # an interrupted file never gets the real name
+    try:
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        require(part.read_bytes() == data, "The disk did not keep the file.")
+        os.link(part, path)  # refuses when the name is taken
+    finally:
+        part.unlink(missing_ok=True)
+    return path
+
+
+def replace_private(path, data):
+    """The same, for the few small notes that may change. The old note stays until the new one is whole."""
+    path = Path(path)
+    os.replace(write_private(path.with_name(f".{path.name}.{secrets.token_hex(4)}.new"), data), path)
+    return path

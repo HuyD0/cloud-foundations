@@ -32,6 +32,10 @@ Only `check` and `rehearse` can run without the owner's yes. The rest refuse unt
 
 ## Move Daily Drill's web Alpha
 
+**This is switched off for now.** Alpha is mostly test progress, but it also holds names, emails,
+visits, decisions about who may enter, and personal shopping lists. The `move` command refuses
+until an encrypted copy off this Mac's own disk exists and was restored. That is not built yet.
+
 Before the move: install the server, turn on the nightly backup, and run a Daily Drill
 version that has `DRILL_DB_POOL`. Pause the web updates. The move teaches the update job where
 Alpha saves, so later updates back up the right database.
@@ -47,10 +51,14 @@ Alpha saves, so later updates back up the right database.
    refuses when the copy of people is missing, over a day old or out of date. **Alpha stays closed.**
 3. Look at it. Then `make database-drill-open APPROVED=yes` lets people in.
 
-`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. Azure's copy is never
-changed by a move. Before `open`, nothing is lost. After `open`, going back loses progress made
-since the move, but every decision about people is carried back first, so someone removed stays
-out.
+`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. A move never
+changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
+Then it carries everything back as it is now and compares it: new progress, shopping lists,
+deletions, and every person or connection that was removed. If that is interrupted, Alpha stays
+closed and `undo` can be run again.
+
+After an `undo` that followed `open`, the shared database still holds its copy, shut. Another
+move refuses until someone has looked at it and removed it with the owner's yes.
 
 ## Backups
 
@@ -59,7 +67,9 @@ newest of 7 days, 4 weeks and 6 months in `~/Library/Application Support/shared-
 A failed night shows a notice on the Mac.
 
 These copies are on the same Mac as the database, and they are not locked with a password. They
-help after a mistake. They do not help if the Mac is lost. A copy on an external disk comes later.
+help after a mistake. They do not help if the Mac is lost. Restoring one also brings back people
+and connections removed after it was made, so a restored site stays closed until those are
+removed again. A list of removals kept elsewhere does not exist yet.
 
 ## Limits
 

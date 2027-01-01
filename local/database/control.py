@@ -170,6 +170,17 @@ def old_ones(folder):
     return [path for _, path in newest_first if path not in keep]
 
 
+def in_use(folder, db=None, yes=True):
+    """The databases an app depends on, noted outside the server, so one that disappears is missed."""
+    note = Path(folder) / "in-use.json"
+    names = set(json.loads(note.read_bytes())) if note.exists() else set()
+    if db:
+        names = names | {db} if yes else names - {db}
+        pg.private_folder(folder)
+        pg.replace_private(note, json.dumps(sorted(names)).encode())
+    return names
+
+
 def databases(kube):
     return [db for db in sql(kube, "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1").splitlines() if db in APPS]
 
@@ -181,7 +192,9 @@ def backup(kube, folder, now=None):
     free = int(kube.run("exec", "deploy/postgres", "--", "df", "-Pk", "/data").decode().splitlines()[-1].split()[3]) * 1024
     if min(free, shutil.disk_usage(pg.private_folder(folder)).free) < FREE:
         failed.append("space")
-    for db in databases(kube):
+    here = databases(kube)
+    failed += sorted(in_use(folder) - set(here))
+    for db in here:
         try:
             made.append(backup_one(kube, db, folder, now))
             for path in old_ones(Path(folder) / db):
@@ -285,7 +298,10 @@ def work(action):
             wait_ready(kube, 30)
             keep_disk(kube)
             check_apart(kube, {})
-            waiting = late(HOME / "backups", databases(kube))
+            here = set(databases(kube))
+            gone = in_use(HOME / "backups") - here
+            require(not gone, "An app needs this database, and it is not there: " + ", ".join(sorted(gone)))
+            waiting = late(HOME / "backups", sorted(here))
             print("The database is healthy and only its own apps may enter.")
             require(not waiting, "No good backup in the last 26 hours for: " + ", ".join(waiting))
         else:
