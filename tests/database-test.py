@@ -266,7 +266,8 @@ class GoingBack(unittest.TestCase):
         pg.write_private(self.now / "journal.json", json.dumps({"choice": {}, "admins": move.digest(["a"])}).encode())
         self.site, self.carry = Mock(), Mock()
         self.site.admins.return_value = {"a"}
-        for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (control, "shut_out", None), (pg, "sql", "")):
+        pg.write_private(self.now / "verified.json", b'{"records": "same"}')
+        for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (alpha, "whole", "same"), (control, "shut_out", None), (pg, "sql", "")):
             fake = patch.object(where, name, return_value=value)
             setattr(self, name, fake.start())
             self.addCleanup(fake.stop)
@@ -277,11 +278,11 @@ class GoingBack(unittest.TestCase):
     def test_a_second_try_never_copies_again_once_the_site_is_open(self):
         (self.now / "opened").touch()
         (self.now / "created").write_text("7 8")
-        self.left_over.side_effect = pg.Refused("down")
+        self.shut_out.side_effect = pg.Refused("down")
         with self.assertRaises(pg.Refused):
             self.undo()
         self.site.open.assert_called_once()  # Azure is back, although the database server is broken
-        self.left_over.side_effect = None
+        self.shut_out.side_effect = None
         self.undo()
         self.assertEqual((self.carry.call_count, self.site.shut.call_count, self.site.open.call_count), (1, 1, 1))
         self.sql.assert_not_called()  # people used it, so it is kept
@@ -289,6 +290,7 @@ class GoingBack(unittest.TestCase):
 
     def test_cut_off_after_the_copy(self):
         (self.now / "opened").touch()
+        (self.now / "created").write_text("7 8")
         self.site.open.side_effect = OSError
         with self.assertRaises(OSError):
             self.undo()
@@ -301,7 +303,7 @@ class GoingBack(unittest.TestCase):
         (self.now / "created").write_text("7 8")
         with patch.object(Path, "rename", side_effect=OSError), self.assertRaises(OSError):
             self.undo()
-        self.assertEqual({p.name for p in self.now.iterdir()}, {"journal.json", "opened", "created", "carried", "back"})
+        self.assertEqual({p.name for p in self.now.iterdir()}, {"journal.json", "verified.json", "opened", "created", "admins", "carried", "back"})
         self.undo()
         self.sql.assert_not_called()
 
@@ -320,6 +322,29 @@ class GoingBack(unittest.TestCase):
         self.undo()
         self.assertEqual([c.args[1].split()[:2] for c in self.sql.call_args_list], [["DROP", "DATABASE"], ["DROP", "ROLE"]])
         self.carry.assert_not_called()
+
+    def test_nothing_is_copied_from_another_database(self):
+        (self.now / "opened").touch()
+        (self.now / "created").write_text("9 9")
+        with self.assertRaises(SystemExit):
+            self.undo()
+        self.carry.assert_not_called()
+        self.site.open.assert_not_called()
+
+    def test_a_changed_database_is_kept(self):
+        (self.now / "created").write_text("7 8")
+        self.whole.return_value = "other"
+        self.undo()
+        self.shut_out.assert_called_once()
+        self.sql.assert_not_called()
+
+    def test_an_administrator_added_while_it_goes_back_keeps_it_closed(self):
+        (self.now / "opened").touch()
+        (self.now / "created").write_text("7 8")
+        self.site.admins.side_effect = [{"a", "on purpose"}, {"a", "on purpose", "late"}]
+        with self.assertRaises(SystemExit):
+            self.undo()
+        self.site.open.assert_not_called()
 
     def test_a_new_administrator_keeps_it_closed(self):
         self.site.admins.return_value = {"a", "b"}
@@ -345,12 +370,15 @@ class GoingBack(unittest.TestCase):
         def site(*others):
             ops = Mock(LOGIN=["login"], ROUTE={}, web=Mock(BASE=self.home))
             ops.get.return_value = {"spec": {"template": {"metadata": {"labels": {"app": "course", "part": "web"}}}}}
-            ops.k.return_value = json.dumps({"items": [mine, *({"metadata": {"name": "x"}, "spec": o} for o in others)]}).encode()
+            rules = [mine, *({"metadata": {"name": "x"}, "spec": o} for o in others)]
+            pods = [{"metadata": {"labels": {"app": "course", "added": "later"}}}]
+            ops.k.side_effect = lambda _, kind, *a: json.dumps({"items": pods if kind == "pods" else rules}).encode()
             return self.alpha.Site(ops, {}, None)
         names = self.alpha.names()
         site({"podSelector": {}}, {"podSelector": {}, "egress": names}, {"podSelector": {"matchLabels": {"app": "login"}}, "ingress": [{}]}).stays_shut()
         for other in ({"podSelector": {}, "ingress": [{}]}, {"podSelector": {"matchExpressions": [1]}, "ingress": [{}]},
-                      {"podSelector": {"matchLabels": {"part": "web"}}, "ingress": [{}]}, {"podSelector": {}, "egress": [{}]}):
+                      {"podSelector": {"matchLabels": {"part": "web"}}, "ingress": [{}]},
+                      {"podSelector": {"matchLabels": {"added": "later"}}, "ingress": [{}]}, {"podSelector": {}, "egress": [{}]}):
             with self.assertRaises(SystemExit):
                 site(other).stays_shut()
 

@@ -107,16 +107,19 @@ backup() {
     echo "Backup written to $target"
     return
   fi
-  local where=$ns database=course
+  local part where=$ns database=course
   if [[ $profile == shared ]]; then
     where=data
     database=drill_alpha
     saves_in_shared || return 1
   fi
-  target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
-  if ! kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$target" ||
-    ! kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null; then
-    rm -f -- "$target"
+  # A copy that was cut off keeps a name nothing counts as a backup.
+  part=$(mktemp "$BACKUP/.part.XXXXXXXX")
+  target="$BACKUP/${ns#local-}.dump.${part##*.}"
+  if ! kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$part" ||
+    ! kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$part" >/dev/null ||
+    ! mv -f -- "$part" "$target"; then
+    rm -f -- "$part"
     echo 'Database backup failed. Keep the current image.' >&2
     return 1
   fi

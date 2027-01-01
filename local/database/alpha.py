@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import fcntl
-import gzip
+import hashlib
 import json
 import logging
 import os
@@ -204,10 +204,11 @@ def move(site, kube, read_old, columns, home, backups, step=lambda name: None):
     require(copying.form(columns, copying.contents(kube, DB, columns)) == wanted, "The records changed after a restart.")
     told = same_people(site, decided, admins)
     tested = {"image": site.look(), "records": whole(kube), "people": copying.digest(told), "admins": copying.digest(sorted(admins))}
-    copy = control.backup_one(kube, DB, backups, now())
+    copy = control.backup_one(kube, DB, backups, now(), tested["records"])
+    os.link(copy, now_ / "verified.dump")  # its own hold on the file, so clearing out old copies cannot remove it
     require(tested["image"] == site.look() and tested["records"] == whole(kube), "Something changed during the backup.")
     control.in_use(backups, DB)
-    pg.write_private(now_ / "verified.json", json.dumps({"backup": copy.name, **tested}).encode())
+    pg.write_private(now_ / "verified.json", json.dumps({"backup": hashlib.sha256(copy.read_bytes()).hexdigest(), **tested}).encode())
     return counts
 
 
@@ -221,7 +222,8 @@ def open_site(site, kube, home, backups, columns, read_old):
     proof = json.loads((now_ / "verified.json").read_bytes())
     require(not (now_ / "opened").exists(), "Alpha was opened before.")
     site.stays_shut()
-    require((Path(backups) / DB / proof["backup"]).is_file() and not control.late(backups, [DB]) and DB in control.in_use(backups),
+    kept = now_ / "verified.dump"
+    require(kept.is_file() and hashlib.sha256(kept.read_bytes()).hexdigest() == proof["backup"] and not control.late(backups, [DB]) and DB in control.in_use(backups),
             "There is no good backup from the last 26 hours. Make one first.")
     require(site.look() == proof["image"] and whole(kube) == proof["records"]
             and copying.digest(sorted(site.admins())) == proof["admins"]
@@ -242,6 +244,13 @@ def carry_back(kube, store, module, encode, columns, read_old, home):
     if not kept.exists():  # a second try must not replace the original with a half-changed one
         azure_is_the_same(home, columns, read_old)
         pg.write_private(kept, json.dumps(read_old(), allow_nan=False).encode())
+    # After a first try was cut off, each record must be the old one or the new one. Anything else was written by someone.
+    places = {name: {(e["PartitionKey"], e["RowKey"]): e for e in (encode(module, name, row) for row in rows)}
+              for name, rows in json.loads(kept.read_bytes()).items()}
+    for name, rows in read_old().items():
+        for item in (encode(module, name, row) for row in rows):
+            at = (item["PartitionKey"], item["RowKey"])
+            require(item in (places[name].get(at), new[name].get(at)), "Azure was changed between two tries. Stay closed and compare the two first.")
     from azure.data.tables import UpdateMode
     for name, entities in new.items():
         table = store._tables[name]
@@ -268,21 +277,34 @@ def undo(site, kube, home, backups, carry):
             work()
             pg.write_private(now_ / name, b"")
 
+    def own():
+        return (now_ / "created").exists() and left_over(kube) and mine(kube) == (now_ / "created").read_text()
+
     def go_back():
+        # Once people are in, the list may have been changed on purpose, so the running site's own list counts.
+        if opened and not (now_ / "admins").exists():
+            try:
+                running = copying.digest(sorted(site.admins()))
+            except Exception:  # a site that is down cannot say, and must still be able to go back
+                running = journal["admins"]
+            pg.write_private(now_ / "admins", running.encode())
+        admins = (now_ / "admins").read_text() if opened else journal["admins"]
         site.shut()
         site.stop()
-        if opened:
+        if opened and not (now_ / "carried").exists():
+            require(own(), "This is not the database that was moved. Nothing was copied to Azure. Alpha stays closed.")
             once("carried", carry)
         site.use_tables(journal["choice"])
-        # Once people are in, the list may have been changed on purpose. Before that, nobody should have.
-        require(opened or copying.digest(sorted(site.admins())) == journal["admins"],
+        require(copying.digest(sorted(site.admins())) == admins,
                 "The list of administrators changed. Put it back, or agree on it first. Alpha stays closed.")
         site.open()
     once("back", go_back)
     # Azure is in use again and open. If the database server is what broke, this can wait for a second try.
-    if (now_ / "created").exists() and left_over(kube) and mine(kube) == (now_ / "created").read_text():
+    if own():
         control.shut_out(kube, DB)
-        if not opened:  # an exact copy that nobody used, made by this very move
+        proof = now_ / "verified.json"
+        same = not proof.exists() or whole(kube) == json.loads(proof.read_bytes())["records"]
+        if not opened and same:  # an exact copy that nobody used, made by this very move. A changed one is kept, shut
             pg.sql(kube, f"DROP DATABASE {DB} WITH (FORCE)")
             pg.sql(kube, f"DROP ROLE {LOGIN}")
     control.in_use(backups, DB, False)
@@ -328,10 +350,11 @@ class Site:
     def rule(self, egress=None, people=None):
         """Who may come in, and the one place the app may save. Any other rule stops this. With nothing to set, it only looks."""
         rules = json.loads(self.ops.k("get", "networkpolicy", "-o", "json"))["items"]
-        labels = self.ops.get("deploy", "course")["spec"]["template"]["metadata"]["labels"]
+        pods = json.loads(self.ops.k("get", "pods", "-l", "app=course", "-o", "json"))["items"]
+        labels = [self.ops.get("deploy", "course")["spec"]["template"]["metadata"]["labels"], *(p["metadata"]["labels"] for p in pods)]
         for other in rules:  # rules add up, so another one could let people in, or let the site save elsewhere
             chosen = other["spec"]["podSelector"]
-            fits = chosen.get("matchExpressions") or all(labels.get(k) == v for k, v in chosen.get("matchLabels", {}).items())
+            fits = chosen.get("matchExpressions") or any(all(one.get(k) == v for k, v in chosen.get("matchLabels", {}).items()) for one in labels)
             require(other["metadata"]["name"] == "course" or not fits or not other["spec"].get("ingress")
                     and other["spec"].get("egress") in (None, [], names()), "Another rule opens a way in or out of the site.")
         rule, = [r for r in rules if r["metadata"]["name"] == "course"]

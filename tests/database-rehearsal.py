@@ -519,6 +519,11 @@ def steps(kube, store, module, home, backups, base, other):
         untouched = old()
         refused(lambda: back(broken), ConnectionError)
         expect(ops.get("networkpolicy", "course")["spec"].get("ingress", []) == [], "Alpha opened with half its records.")
+        shared = store.for_owner("local")
+        half = next(e for e in shared._under("/people/") if e["path"] == person(NEW))
+        shared.update(person(NEW), {"state": "removed", "changed": 5})
+        expect("between two tries" in refused(back, pg.Stop), "A removal made between two tries was overwritten.")
+        store._tables["docs"].upsert_entity(half)
         with patch.object(site, "use_tables", stuck):
             refused(lambda: back(lambda: None), ConnectionError)
         expect((home / "now/carried").exists(), "It forgot that the records were already back.")

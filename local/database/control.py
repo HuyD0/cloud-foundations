@@ -133,13 +133,14 @@ def check_apart(kube, passwords, apps=APPS):
                 require(entered == (other == db and may), f"{login} on {other} is not as it should be.")
 
 
-def backup_one(kube, db, folder, now):
+def backup_one(kube, db, folder, now, expected=None):
     """A copy counts only after it was restored into an empty trial database and compared."""
     trial = name_ok(db) + "_trial"
     with talk(kube, db) as t:  # the sums and the copy see the same moment, even while people are saving
         t.run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         moment = t.run("SELECT pg_export_snapshot()")
         before = pg.fingerprint(t)
+        require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
     require(sql(kube, f"SELECT count(*) FROM pg_database WHERE datname = '{trial}'") == "0", "A trial database was left behind. Look at it first.")
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
