@@ -97,3 +97,31 @@ if [ "$(tools/changed-folders.sh HEAD)" != '[]' ]; then echo "FAIL empty compari
 if [ "$(tools/changed-folders.sh)" != "$every" ]; then echo "FAIL no base means every folder"; exit 1; fi
 if tools/changed-folders.sh no-such-commit >/dev/null 2>&1; then echo "FAIL an unknown base was accepted"; exit 1; fi
 echo "ok   no base means every folder, and an unknown one is an error"
+
+# A cloud machine gets its tools from tools/cloud-setup.sh. The versions must be the ones GitHub and the Mac use.
+setup="$repo/tools/cloud-setup.sh"
+pinned() { sed -n "s/^$1=//p" "$setup"; }
+grep -qF "terraform_version: \"$(pinned TERRAFORM)\"" "$repo/.github/workflows/checks.yml" || { echo "FAIL cloud setup has another Terraform than GitHub"; exit 1; }
+grep -qF "koalaman/shellcheck:v$(pinned SHELLCHECK)@" Makefile || { echo "FAIL cloud setup has another shellcheck than the Makefile"; exit 1; }
+grep -qF "version: $(pinned SHELLCHECK)'" Makefile || { echo "FAIL the Makefile looks for another shellcheck"; exit 1; }
+grep -qF "uv==$(pinned UV)" Makefile || { echo "FAIL cloud setup has another uv than the Makefile"; exit 1; }
+echo "ok   cloud tools have the versions used everywhere else"
+if [ -n "$(env -u CLAUDE_CODE_REMOTE bash "$setup" --hook 2>&1)" ]; then echo "FAIL the session hook did something outside the cloud"; exit 1; fi
+echo "ok   the session hook does nothing outside the cloud"
+
+stubs="$work/stubs"; mkdir "$stubs"
+stub() { printf '#!/bin/sh\necho "%s"\n' "$2" >"$stubs/$1"; chmod +x "$stubs/$1"; }
+plain() { PATH="$stubs:$PATH" make -n --no-print-directory "$@" 2>/dev/null; }
+mkdir -p tests; touch tests/one.sh
+stub shellcheck "version: $(pinned SHELLCHECK)"
+case "$(plain check/scripts)" in shellcheck\ *) ;; *) echo "FAIL the pinned shellcheck was not used"; exit 1 ;; esac
+stub shellcheck "version: 0.9.0"
+case "$(plain check/scripts)" in docker\ run\ *) ;; *) echo "FAIL another shellcheck version was used"; exit 1 ;; esac
+echo "ok   only the pinned shellcheck replaces Docker"
+# make -n still runs lines that call make, so stand-ins take the place of both.
+stub python3 "waited for a turn"
+stub uname Linux
+case "$(PATH="$stubs:$PATH" make --no-print-directory check WHAT=services/ai-gateway 2>/dev/null)" in "service check"*) ;; *) echo "FAIL Linux waited for the Mac's turn"; exit 1 ;; esac
+stub uname Darwin
+case "$(PATH="$stubs:$PATH" make --no-print-directory check WHAT=services/ai-gateway 2>/dev/null)" in "waited for a turn") ;; *) echo "FAIL the Mac did not wait for its turn"; exit 1 ;; esac
+echo "ok   only the Mac takes turns"

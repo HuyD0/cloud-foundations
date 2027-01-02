@@ -1,0 +1,76 @@
+# Working from the cloud
+
+You can change, check and deploy this repo from a browser or phone, with your Mac off. A temporary Linux machine
+holds the code while you work. The apps and services on your Mac stay there: this moves the work, not what is running.
+
+## Set up once, in Claude
+
+1. Open [claude.ai/code](https://claude.ai/code) and connect GitHub, if you have not. Give it this repository.
+2. Open the settings of your cloud environment. Keep network access on **Limited** with package managers allowed.
+3. Under **Allowed domains** add `registry.terraform.io`. Terraform finds its plugins there, and it is not on the
+   standard list. Without it only the infrastructure checks fail.
+4. Leave the setup script and environment variables empty. Never put a password or key there: no check needs one.
+
+Then start a session on this repository. [`.claude/settings.json`](../.claude/settings.json) runs
+[`tools/cloud-setup.sh`](../tools/cloud-setup.sh), which installs the missing tools at the versions GitHub uses. It
+ends with "Cloud machine ready" and says whether the plugin address is reachable. On your Mac it does nothing.
+
+There is no separate charge for the machine. A session counts toward your Claude plan's usage, like any other.
+
+## Set up once, in Codex
+
+1. In the ChatGPT desktop app, open **Settings**, then **Codex Cloud**. Edit the environment for this repository, or
+   create one.
+2. Leave unrestricted internet access off. Allow package manager domains. If the setup says the plugin registry is
+   blocked, add `registry.terraform.io` to the additional domains.
+3. Turn on **SSH access**, and save.
+4. Start a task in that environment. In its summary panel select **SSH connection**, name the profile
+   `foundations-cloud` and create it. The app adds it to your SSH settings.
+5. Connect, and install the tools once:
+
+```shell
+ssh foundations-cloud
+bash tools/cloud-setup.sh     # in this repository's folder, under /workspace
+```
+
+Open a new connection afterwards, so that it finds the new tools. To have every new task do this by itself, run that
+same line in the environment's install script.
+
+A profile belongs to one task's machine. Codex keeps a task's files for up to seven days after you last used the task,
+so later you can need a new task and profile. Cloud tasks use your ChatGPT plan's allowance. OpenAI's
+[guide](https://learn.chatgpt.com/docs/environments/cloud-environments) does not say whether an open SSH connection
+uses more.
+
+## From a change to live
+
+1. Ask for the change. The session runs `make check WHAT=<folder>`.
+2. Create the pull request with the button in the session. GitHub runs the checks again.
+3. Merge it on GitHub.
+4. For Azure, Databricks and the gateway's code, approve the job that starts
+   ([which ones](../README.md#deploying-from-github)). GitHub signs in by itself, so no key is ever on the cloud machine.
+
+## What still needs your Mac
+
+| What | Why | From the cloud |
+|---|---|---|
+| The website, Family Hub and gateway running on the Mac, and every `local-`, `course-`, `family-` and `gateway-` command | They run there, with their data | Change and check the code. Install it at the Mac |
+| `make query`, `make sync` | The copy of the traces is on the Mac | Nothing |
+| `make plan`, `make logs`, `make settings-save` and `make settings-restore` | They sign in as you | Start `infrastructure` on GitHub: it shows the changes before you approve. For logs, use the Azure portal |
+| `bootstrap/`, `ai-gateway-foundation/`, `app-hosting/`, `gcp/`, and the folders deployed by name | They need your own, wider rights | Change and check the code |
+| iPhone builds and the alpha apps | They need Xcode | Nothing here |
+| Private issue findings | They are kept out of this public repo | The session lists new ones in its last message. Ask for them to be saved when you are at the Mac |
+
+Your personal instructions and skills on the Mac do not reach a cloud session. It follows [`AGENTS.md`](../AGENTS.md)
+and the skills in this repository.
+
+## When something goes wrong
+
+| You see | Do this |
+|---|---|
+| "Terraform plugin registry: BLOCKED" | Add `registry.terraform.io` to the allowed domains, then start a new session |
+| No "Cloud machine ready", or a tool is missing | Ask the session to run `bash tools/cloud-setup.sh` and show the error. Running it again is safe. Threads in a Claude project do not run it by themselves |
+| A checksum does not match | Stop. The download is not the file we chose. Do not change the checksum to get past it |
+| SSH to Codex closes at once, or the tunnel says 503 | The machine could not be reached, most likely because it is asleep or expired. Open its task in the app and send a message, then try again. If it still fails, set up SSH again from a new task |
+| `gh pr` fails with 403 | Claude's connection to GitHub does not allow it. Use the button, or `gh api` |
+
+The machine is temporary. Work that is not pushed to a branch can be lost.
