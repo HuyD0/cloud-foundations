@@ -64,8 +64,11 @@ They need no sign-in and create nothing.
 
 ## Changing a model
 
-The phone apps ask for a feature, such as `botlane-capture`, and the gateway decides which model answers. So a
-change needs no new app.
+**In BotLane, the person picks the model** in Settings › AI & Models › Model. Their pick answers every online
+feature, or the app says why it can't. The gateway never swaps in another one. What they can pick from is `choices`
+in [`models.auto.tfvars`](../ai-gateway/models.auto.tfvars), cheapest first. Until they pick, `default` answers, and
+a test checks that it is one of the cheapest. Adding or removing a choice needs no new app. BotLane Play and Daily Drill
+have no such setting yet: they ask for a feature, such as `play-planner`, and `default` or `by_feature` answers.
 
 Pick from the names in [`prices.py`](../services/ai-gateway/service/prices.py):
 
@@ -81,8 +84,11 @@ Pick from the names in [`prices.py`](../services/ai-gateway/service/prices.py):
    in Foundry must also be in `models` in [`foundry/`](../foundry/README.md). Before the first Foundry model is
    chosen, run `make deploy WHAT=foundry` once: it records the account's ID for the gateway.
    Before the first Google model, set up and deploy [`gcp/`](../gcp/README.md), which needs a Google billing account.
-2. Try it on one feature: a line in `by_feature`, in a pull request. Say why, with the test scores once there are any.
-3. `make deploy WHAT=ai-gateway`, then use that feature on a phone. After the first Foundry or
+2. To offer it in BotLane, add it to `choices` in a pull request, with a name to show in `NAMES` in `prices.py`. For an
+   app with no setting, try it on one feature with a line in `by_feature`. Say why, with the test scores once there are
+   any. Never give a `botlane-` feature its own line: the person's pick would seem not to work. A test refuses it.
+3. On the Mac gateway, [stage and install it](../local/gateway/README.md#change-the-models).
+   In Azure run `make deploy WHAT=ai-gateway`. Then use that feature on a phone. After the first Foundry or
    Google model, wait a few minutes: a new permission needs them to be passed on.
 4. To go back, undo the line and run the same command.
 
