@@ -1,6 +1,6 @@
 # Working from the cloud
 
-You can change, check and deploy this repo from a browser or phone, with your Mac off. A temporary Linux machine
+You can change and check this repo, and approve deployments, from a browser or phone with your Mac off. A temporary Linux machine
 holds the code while you work. The apps and services on your Mac stay there: this moves the work, not what is running.
 
 ## Set up once, in Claude
@@ -49,7 +49,9 @@ uses more.
 4. For Azure, Databricks and the gateway's code, approve the job that starts
    ([which ones](../README.md#deploying-from-github)). GitHub signs in by itself, so no key is ever on the cloud machine.
 
-To go back, revert the pull request on GitHub, merge that, and approve the job again. `make rollback` needs the Mac.
+To go back, revert the pull request on GitHub, merge that, and approve the job again. If that
+removes or replaces something in Azure or Databricks, start `infrastructure` by hand instead, with **Allow deleting and
+replacing things** ticked. Until then it stays, and can keep costing money. `make rollback` needs the Mac.
 
 ## What still needs your Mac
 
@@ -70,7 +72,7 @@ and the skills in this repository.
 | You see | Do this |
 |---|---|
 | "Terraform plugin registry: BLOCKED" | Add `registry.terraform.io` to the allowed domains, then start a new session |
-| "Cloud machine NOT ready", or neither line | Ask the session to run `bash tools/cloud-setup.sh` and show the error. Running it again is safe. Its downloads come from `releases.hashicorp.com` and `github.com`, so the network settings must allow both. Threads in a Claude project do not run it by themselves |
+| "Cloud machine NOT ready", or neither line | Ask the session to run `bash tools/cloud-setup.sh` and show the error. Running it again is safe. Its downloads come from `releases.hashicorp.com`, `github.com` and `release-assets.githubusercontent.com`, so the network settings must allow all three. Threads in a Claude project do not run it by themselves |
 | A checksum does not match | Stop. The download is not the file we chose. Do not change the checksum to get past it |
 | SSH to Codex closes at once, or the tunnel says 503 | The machine could not be reached, most likely because it is asleep or expired. Open its task in the app and send a message, then try again. If it still fails, set up SSH again from a new task |
 | `gh pr` fails with 403 | Claude's connection to GitHub does not allow it. Use the button, or `gh api` |

@@ -141,11 +141,22 @@ stub python3.12 "Python 3.12.3"
 printf '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n' >"$stubs/uname"
 printf '#!/bin/sh\nexit 6\n' >"$stubs/curl"
 chmod +x "$stubs/uname" "$stubs/curl"
-install() { env -u CLAUDE_ENV_FILE HOME="$work/home" CLAUDE_CODE_REMOTE=true PATH="$stubs:$PATH" bash "$setup" "$@" 2>/dev/null; }
-case "$(install)" in "Cloud machine ready: "*BLOCKED*) ;; *) echo "FAIL a complete machine was not ready"; exit 1 ;; esac
+run_setup() { env -u CLAUDE_ENV_FILE HOME="$work/home" CLAUDE_CODE_REMOTE=true PATH="$stubs:$PATH" bash "$setup" "$@" 2>/dev/null; }
+if ! got="$(run_setup)"; then echo "FAIL a complete machine was refused"; exit 1; fi
+case "$got" in "Cloud machine ready: "*BLOCKED*) ;; *) echo "FAIL a complete machine was not ready"; exit 1 ;; esac
 stub terraform "Terraform v1.0.0"
 stub shellcheck "version: 0.9.0"
-if got="$(install)"; then echo "FAIL setup hid a failed download"; exit 1; fi
+if got="$(run_setup)"; then echo "FAIL setup hid a failed download"; exit 1; fi
 case "$got" in "Cloud machine NOT ready: Terraform shellcheck."*) ;; *) echo "FAIL setup did not name every missing tool"; exit 1 ;; esac
-case "$(install --hook)" in "Cloud machine NOT ready: "*) ;; *) echo "FAIL the session was not told what is missing"; exit 1 ;; esac
+if ! got="$(run_setup --hook)"; then echo "FAIL the hook failed, so the session is not shown why"; exit 1; fi
+case "$got" in "Cloud machine NOT ready: "*) ;; *) echo "FAIL the session was not told what is missing"; exit 1 ;; esac
 echo "ok   setup says ready only when every tool is right, and one failure does not stop the others"
+
+# A download that arrives but is not the chosen file must never be unpacked or installed.
+stub terraform "Terraform v$(pinned TERRAFORM)"
+# shellcheck disable=SC2016 # expanded later, by the stand-in
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo wrong >"$2"; fi; shift; done\n' >"$stubs/curl"
+for tool in tar install; do printf '#!/bin/sh\necho %s >>"%s"\n' "$tool" "$work/used" >"$stubs/$tool"; chmod +x "$stubs/$tool"; done
+if run_setup >/dev/null; then echo "FAIL setup accepted a wrong file"; exit 1; fi
+if [ -e "$work/used" ]; then echo "FAIL a file with a wrong checksum was used"; exit 1; fi
+echo "ok   a download with a wrong checksum is never used"

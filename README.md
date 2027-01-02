@@ -38,7 +38,7 @@ These folders are infrastructure only. Code that runs on it is kept apart:
 The apps are not here. BotLane, BotLane Play and Daily Drill each have a repo of their own, and an app's own
 infrastructure stays in that repo, under `infra/`.
 
-Away from your Mac? [Work from the cloud](docs/CLOUD.md): change, check and deploy from a browser or phone.
+Away from your Mac? [Work from the cloud](docs/CLOUD.md): change and check this repo, and approve deployments, from a browser or phone.
 
 New here? Read [how it fits together](docs/ARCHITECTURE.md), then [why it is built this way](docs/DECISIONS.md).
 Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? See [common changes](docs/MAINTAINING.md).
