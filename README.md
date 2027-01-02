@@ -38,6 +38,8 @@ These folders are infrastructure only. Code that runs on it is kept apart:
 The apps are not here. BotLane, BotLane Play and Daily Drill each have a repo of their own, and an app's own
 infrastructure stays in that repo, under `infra/`.
 
+Away from your Mac? [Work from the cloud](docs/CLOUD.md): change and check this repo, and approve deployments, from a browser or phone.
+
 New here? Read [how it fits together](docs/ARCHITECTURE.md), then [why it is built this way](docs/DECISIONS.md).
 Unfamiliar words are in the [glossary](docs/GLOSSARY.md). Changing something? See [common changes](docs/MAINTAINING.md).
 
@@ -291,7 +293,8 @@ make check WHAT=azure       # one folder
 make check WHAT=scripts     # shellcheck, the whole-repository check, and the tests of stack.sh and the Makefile
 ```
 
-They sign in to nothing and need Terraform, Python 3.12 and Docker. The `checks` workflow runs them for the folders
+They sign in to nothing and need Terraform, Python 3.12 and Docker. On a Linux cloud machine without Docker,
+[`tools/cloud-setup.sh`](docs/CLOUD.md) installs what they need. The `checks` workflow runs them for the folders
 a pull request changes. Shared infrastructure inputs such as `settings.json` check every folder.
 On main, infrastructure changes run the full set. Other pushes keep the scripts and gateway service checks.
 
