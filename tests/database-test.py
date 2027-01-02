@@ -6,8 +6,10 @@
 
 `make database-rehearse` tries the same code for real, in a cluster that is removed afterwards.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,6 +31,7 @@ import move
 import pg
 import release as web
 
+move_digest = move.digest
 NOW = datetime(2027, 1, 31, 3, 30, tzinfo=timezone.utc)
 COLUMNS = {"docs": {"owner": "text", "path": "text", "body": "text", "updated_at": "number"}, "lessons": {"id": "text", "position": "whole"}}
 
@@ -132,6 +135,9 @@ class Backups(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
+        fake = patch.object(control, "SELECTION", self.folder / "no-choice")  # never this Mac's own
+        fake.start()
+        self.addCleanup(fake.stop)
 
     def fill(self, days):
         for day in range(days):
@@ -244,6 +250,25 @@ class Moving(unittest.TestCase):
                 pg.write_private(Path(tmp) / "x", b"one")
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_a_note_is_on_the_disk_with_its_name(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pg, "settle") as settled:
+            path = Path(tmp) / "x"
+            settled.side_effect = lambda folder: self.assertEqual((folder, path.exists()), (path.parent, True))
+            pg.write_private(path, b"one")
+            settled.assert_called_once()
+            settled.side_effect = lambda folder: None
+            pg.replace_private(path, b"two")
+            self.assertEqual((path.read_bytes(), settled.call_args.args), (b"two", (path.parent,)))
+
+    def test_an_app_in_use_must_be_able_to_enter(self):
+        for answer, fine in (("t", True), ("f", False), ("", False)):
+            with patch.object(control, "sql", return_value=answer):
+                if fine:
+                    control.check_ways_in(None, {"drill_alpha"})
+                else:
+                    with self.assertRaisesRegex(SystemExit, "no longer enter"):
+                        control.check_ways_in(None, {"drill_alpha"})
+
     def test_a_private_file_is_never_replaced_or_shared(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pg.write_private(Path(tmp) / "x", b"one")
@@ -312,22 +337,36 @@ class GoingBack(unittest.TestCase):
         self.home = Path(temp.name) / "alpha"
         self.home.mkdir(mode=0o700)
         self.now = alpha.notes(self.home)
-        pg.write_private(self.now / "journal.json", json.dumps({"choice": {}, "admins": move.digest(["a"])}).encode())
+        self.journal = {"id": "m1", "choice": {}, "admins": move.digest(["a"]), "people": "x", "open": True}
+        pg.write_private(self.now / "journal.json", json.dumps(self.journal).encode())
         pg.write_private(self.now / "verified.json", b'{"records": "same"}')
         (self.now / "created").write_text("7 8")
         self.site = Mock()
         self.site.admins.return_value = {"a"}
+        self.site.saves_in.return_value = ("here", "drill")
         self.site.open_on_tables.return_value = False
         core = Mock()
         fake = patch.dict(sys.modules, {"azure": Mock(core=core), "azure.core": core})
         fake.start()
         self.addCleanup(fake.stop)
-        for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (alpha, "whole", "same"), (control, "shut_out", None),
-                                   (pg, "sql", ""), (move, "contents", None)):
+        # `marks` is what the shared database holds; `held` is whether nobody else can write there.
+        self.mark, self.held = "same", False
+        for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (alpha, "whole", None), (control, "shut_out", None),
+                                   (pg, "sql", ""), (alpha, "seen", None), (alpha, "frozen", None)):
             fake = patch.object(where, name, return_value=value)
             setattr(self, name, fake.start())
             self.addCleanup(fake.stop)
-        self.contents.side_effect = lambda *_: {"docs": [dict(row) for row in self.newer]}
+        self.whole.side_effect = lambda *_: self.mark
+        self.seen.side_effect = lambda *_: ({"docs": [dict(row) for row in self.newer]}, self.mark)
+
+        @contextmanager
+        def hold(*_):
+            self.held = True
+            try:
+                yield lambda: None
+            finally:
+                self.held = False
+        self.frozen.side_effect = hold
         # Azure as it was at the move, and the shared database as it is when Alpha closes again.
         self.table = Table()
         for path, body in (("/people/a", "approved"), ("/people/b", "approved"), ("gone", "x"), ("list", "milk")):
@@ -335,8 +374,8 @@ class GoingBack(unittest.TestCase):
         self.newer = [self.row("/people/a", "approved"), self.row("/people/b", "removed"), self.row("list", "bread"), self.row("new", "y")]
         module = Mock(TABLES={"docs": COLUMNS["docs"]})
         self.azure = alpha.Azure(Mock(_tables={"docs": self.table}), module, lambda _, name, row: self.entity(row),
-                                 lambda name, item: {k: v for k, v in item.items() if k not in ("PartitionKey", "RowKey")})
-        pg.write_private(self.now / "azure", alpha.exact(self.azure.rows(self.azure.look())).encode())
+                                 lambda name, item: {k: v for k, v in item.items() if k not in ("PartitionKey", "RowKey")}, "here")
+        pg.write_private(self.now / "azure", alpha.exact(self.azure.read()).encode())
 
     @staticmethod
     def row(path, body, **more):
@@ -349,9 +388,8 @@ class GoingBack(unittest.TestCase):
     def bodies(self):
         return {item["path"]: item["body"] for item in self.table.list_entities()}
 
-    def undo(self):
-        return self.alpha.undo(self.site, None, self.home, self.home.parent / "backups",
-                               lambda write: self.alpha.carry_back(None, self.azure, self.home, write))
+    def undo(self, **answer):
+        return self.alpha.undo(self.site, None, self.azure, self.home, self.home.parent / "backups", **answer)
 
     def stays_closed(self, kind=SystemExit):
         with self.assertRaises(kind):
@@ -378,7 +416,7 @@ class GoingBack(unittest.TestCase):
             self.table.left = left
             self.stays_closed(ConnectionError)
         self.table.left = None
-        self.undo()
+        self.undo(looked=True)  # the last one is a new record that never arrived
         self.assertEqual(self.bodies(), self.WANTED)
 
     def test_any_change_between_two_tries_stops_it(self):
@@ -422,7 +460,7 @@ class GoingBack(unittest.TestCase):
             self.assertEqual(self.bodies()[path], "removed just now")
             self.table.items = before
             (self.now / "going-back.json").unlink()
-            (self.now / "written").unlink(missing_ok=True)
+            (self.now / "progress").unlink(missing_ok=True)
 
     def test_azure_must_be_as_it_was_at_the_move(self):
         self.opened()
@@ -439,15 +477,15 @@ class GoingBack(unittest.TestCase):
         self.table.put(self.entity(self.row("/people/a", "removed", saves="s1")))
         self.stays_closed()
         self.table.items["local", "-people-a"] = item
-        self.whole.return_value = "changed"
+        self.mark = "changed"
         self.stays_closed()
-        self.whole.return_value = "same"
+        self.mark = "same"
         self.undo()
         self.site.open.assert_called_once()
 
     def test_a_change_while_the_site_starts_on_azure_keeps_it_closed(self):
         self.opened()
-        self.site.use_tables.side_effect = lambda _: self.table.put(self.entity(self.row("list", "eggs")))
+        self.site.use_tables.side_effect = lambda *_: self.table.put(self.entity(self.row("list", "eggs")))
         self.stays_closed()
 
     def test_once_people_may_be_saving_nothing_is_written_again(self):
@@ -478,10 +516,12 @@ class GoingBack(unittest.TestCase):
     def test_nobody_was_let_in(self):
         """Azure is the only truth then. It is never written, and the other copy is kept whatever it holds."""
         before = dict(self.table.items)
-        self.whole.return_value = "changed"
+        self.mark = "changed"
         self.stays_closed()
         self.whole.side_effect = pg.Refused("down")
-        self.undo()
+        with self.assertRaises(pg.Refused):
+            self.undo()
+        self.site.open.assert_called_once()  # Azure is back. Shutting the other copy waits for a second try
         self.assertEqual(self.table.items, before)
         self.sql.assert_not_called()
 
@@ -512,36 +552,206 @@ class GoingBack(unittest.TestCase):
         self.stays_closed()
 
     def test_only_clear_deletes_and_only_what_undo_left(self):
+        def clear(can_enter="f", half="f"):
+            self.sql.side_effect = lambda _, text: {"SELECT has": can_enter, "SELECT cou": "0", "SELECT NOT": half}.get(text[:10], "")
+            self.alpha.clear(None, self.home)
+        def dropped():
+            return [c.args[1].split()[1] for c in self.sql.call_args_list if "DROP" in c.args[1]]
         with self.assertRaises(SystemExit):
-            self.alpha.clear(None, self.home)  # a move is under way
+            clear()  # a move is under way
         self.undo()
-        self.sql.side_effect = lambda _, text: {"SELECT has": "t", "SELECT cou": "0"}.get(text[:10], "")
         with self.assertRaises(SystemExit):
-            self.alpha.clear(None, self.home)  # not shut
-        self.sql.side_effect = lambda _, text: {"SELECT has": "f", "SELECT cou": "0"}.get(text[:10], "")
+            clear(can_enter="t")  # not shut
         self.mine.return_value = "9 9"
         with self.assertRaises(SystemExit):
-            self.alpha.clear(None, self.home)  # another database
-        self.assertFalse([c for c in self.sql.call_args_list if "DROP" in c.args[1]])
+            clear()  # another database
         self.mine.return_value = "7 8"
-        self.alpha.clear(None, self.home)
-        self.assertEqual(len([c for c in self.sql.call_args_list if "DROP" in c.args[1]]), 2)
+        self.mark = "someone added a record"
+        with self.assertRaises(SystemExit):
+            clear()
+        self.assertEqual(dropped(), [])
+        self.mark = "same"
+        clear()
+        self.assertEqual(dropped(), ["DATABASE", "ROLE"])
+        self.sql.reset_mock()
+        clear(half="t")  # cut off between the two
+        self.assertEqual(dropped(), ["ROLE"])
 
-    def test_the_release_receipt_follows_the_same_website_only(self):
-        store = {}
-        web_ = Mock(BASE=self.home, read=lambda name: store.get(name, {}), save=store.__setitem__)
+    def test_a_write_that_arrived_and_was_then_put_back_is_not_done_again(self):
+        """Azure takes the write, then everything stops before that is noted. Meanwhile an administrator reverses it."""
+        self.opened()
+        real = self.azure.write
+        start = dict(self.table.items)
+        order = ["/people/b", "gone", "list", "new"]
+        for count, path in enumerate(order):
+            for name in ("going-back.json", "progress"):
+                (self.now / name).unlink(missing_ok=True)
+            self.table.items = dict(start)
+            writes = iter(range(count))
+
+            def cut(*args):
+                real(*args)
+                if next(writes, None) is None:
+                    raise ConnectionError
+            with patch.object(self.azure, "write", cut):
+                self.stays_closed(ConnectionError)
+            at = ("local", path.replace("/", "-"))
+            arrived = dict(self.table.items)
+            if at in start:
+                self.table.put(dict(start[at]))  # the same words again, as a new version
+            else:
+                del self.table.items[at]
+            before = self.bodies()
+            self.stays_closed()
+            self.assertEqual(self.bodies(), before, path)
+            self.table.items = arrived
+            self.site.reset_mock()
+            with patch.object(Path, "rename"):
+                self.undo()
+            self.assertEqual(self.bodies(), self.WANTED, path)
+            self.site.reset_mock()
+            (self.now / "opening").unlink()
+
+    def test_a_cut_off_new_record_needs_a_person(self):
+        self.opened()
+        self.table.left = 3
+        self.stays_closed(ConnectionError)  # the fourth write, the new record, never arrived
+        self.table.left = None
+        with self.assertRaisesRegex(SystemExit, "LOOKED=yes"):
+            self.undo()
+        self.undo(looked=True)
+        self.assertEqual(self.bodies(), self.WANTED)
+
+    def test_looked_never_passes_a_certain_difference(self):
+        self.opened()
+        self.table.left = 3
+        self.stays_closed(ConnectionError)
+        self.table.left = None
+        half = dict(self.table.items)
+        for path in ("/people/a", "/people/b", "list"):
+            self.table.items = dict(half)
+            self.table.put(self.entity(self.row(path, "other", saves="s1")))
+            with self.assertRaises(SystemExit):
+                self.undo(looked=True)
+            self.assertEqual(self.bodies()[path], "other")
+        self.table.items = dict(half)
+        self.mark = "changed"
+        with self.assertRaises(SystemExit):
+            self.undo(looked=True)
+        self.site.open.assert_not_called()
+
+    def test_an_older_shared_database_put_back_between_two_tries(self):
+        self.opened()
+        before = self.bodies()
+        with patch.object(self.alpha, "planned", side_effect=OSError):
+            self.stays_closed(OSError)
+        self.newer, self.mark = self.newer[:1], "older"
+        self.stays_closed()
+        self.assertEqual(self.bodies(), before)
+        self.mark = "same"
+        (self.now / "closed").unlink()  # cut off before the sums were noted
+        with self.assertRaisesRegex(SystemExit, "LOOKED=yes"):
+            self.undo()
+        self.assertEqual(self.bodies(), before)
+
+    def test_azure_changed_before_anyone_was_let_in(self):
+        self.table.put(self.entity(self.row("/people/a", "changed by hand", saves="s1")))
+        self.stays_closed()
+        self.undo(looked=True)  # a person says that Azure is right as it is
+        self.assertEqual(self.bodies()["/people/a"], "changed by hand")
+        self.site.open.assert_called_once()
+
+    def test_a_move_cut_off_before_azure_was_noted_compares_the_people(self):
+        (self.now / "verified.json").unlink()
+        (self.now / "azure").unlink()
+        with patch.object(move, "decisions", return_value="other"):
+            self.stays_closed()
+        with patch.object(move, "decisions", return_value="p"), patch.object(move, "digest", side_effect=lambda v: "x" if v == "p" else move_digest(v)):
+            self.undo()
+        self.site.open.assert_called_once()
+
+    def test_a_site_that_is_down_cannot_name_its_administrators(self):
+        self.opened()
+        self.site.admins.side_effect = [OSError]
+        self.stays_closed()
+        self.site.shut.assert_not_called()
+        self.site.admins.side_effect = [OSError, {"confirmed"}]
+        self.undo(looked=True)
+        self.site.open.assert_called_once()
+
+    def test_the_website_must_save_where_it_was_compared(self):
+        for opened in (False, True):
+            if opened:
+                self.opened()
+            self.site.saves_in.return_value = ("elsewhere", "drill")
+            self.stays_closed()
+
+    def test_nobody_can_write_from_the_first_look_until_it_is_open(self):
+        self.opened()
+        held = []
+        for name in ("use_tables", "open", "look"):
+            getattr(self.site, name).side_effect = lambda *_: held.append(self.held)
+        self.whole.side_effect = lambda *_: held.append(self.held or self.site.open.called) or self.mark
+        self.undo()
+        self.assertEqual(set(held), {True})
+
+    def test_an_untested_website_never_opens(self):
+        for opened in (False, True):
+            if opened:
+                self.opened()
+            for results in ([SystemExit], [None, SystemExit]):  # before anything is closed, and after it started on Azure
+                self.site.tested.side_effect = results
+                self.stays_closed()
+
+    def test_only_the_released_version_counts_as_tested(self):
+        image = web.OVERRIDE + web.IMAGE
+        store = {"alpha.json": {"after": {"commit": "c", "digest": "d"}, "candidate": "x"}}
+        web_ = Mock(BASE=self.home, OVERRIDE=web.OVERRIDE, IMAGE=web.IMAGE, read=lambda name: store.get(name, {}))
         site = self.alpha.Site(Mock(web=web_, NS="alpha"), {}, None)
-        look = {"commit": "c", "digest": "d", "uid": "1", "config": "old", "tables": True}
-        moved = {"commit": "c", "digest": "d", "uid": "1", "config": "new", "shared_database": True}
-        for other, wanted in ((look, moved), ({**look, "digest": "x"}, None)):
-            store["alpha.json"] = {"after": other, "candidate": "same"}
-            with patch.object(site, "look", return_value=moved):
-                site.same_release()
-            self.assertEqual(store["alpha.json"], {"after": wanted or other, "candidate": "same"})
-        store.clear()
-        with patch.object(site, "look", return_value=moved):
-            site.same_release()
-        self.assertEqual(store, {})
+        def check(image, **running):
+            with patch.object(site, "app", return_value={"spec": {"source": {"kustomize": {"images": [image]}}}}):
+                site.tested(running or None)
+        check(image + "c")
+        check(image + "c", commit="c", digest="d")
+        for bad in (lambda: check(image + "e"), lambda: check(image + "c", commit="c", digest="other"), lambda: store.clear() or check(image + "c")):
+            with self.assertRaises(SystemExit):
+                bad()
+        web_.save.assert_not_called()
+
+    def test_a_site_that_was_closed_before_stays_closed(self):
+        (self.now / "journal.json").write_text(json.dumps({**self.journal, "open": False}))
+        self.undo()
+        self.site.open.assert_not_called()
+        self.assertFalse(self.now.exists())
+
+    def test_opening_needs_the_very_database_that_was_moved(self):
+        (self.now / "verified.dump").write_bytes(b"d")
+        (self.now / "verified.json").write_text(json.dumps({"backup": hashlib.sha256(b"d").hexdigest(), "image": 1, "records": "same",
+                                                            "admins": move.digest(["a"]), "people": move.digest({})}))
+        self.site.look.return_value, self.site.in_app.return_value = 1, "{}"
+        opened = []
+        self.site.open.side_effect = lambda: opened.append(self.held)
+        with patch.object(control, "late", return_value=[]), patch.object(control, "in_use", return_value={self.alpha.DB}):
+            def try_it():
+                self.alpha.open_site(self.site, None, self.azure, self.home, self.home.parent / "backups")
+            self.mine.return_value = "9 9"
+            with self.assertRaises(SystemExit):
+                try_it()
+            self.mine.return_value = "7 8"
+            self.mark = "changed"
+            with self.assertRaises(SystemExit):
+                try_it()
+            self.assertFalse((self.now / "opened").exists())
+            self.mark = "same"
+            try_it()
+        self.assertEqual(opened, [True])
+
+    def test_only_the_password_of_this_move_is_removed(self):
+        kube = Mock()
+        site = self.alpha.Site(MagicMock(), {}, kube)
+        with patch.object(site, "rule"), patch.object(site, "pin"), patch.object(site, "choose"), patch.object(site, "app", return_value=MagicMock()):
+            site.use_tables({"spec": {"source": {"kustomize": {}}}, "pin": {}}, "m1")
+        self.assertEqual(kube.run.call_args.args, ("delete", "secret", "-l", "shared-database/move=m1"))
 
     def test_a_storage_choice_is_never_lost(self):
         web_ = Mock(BASE=self.home)
@@ -632,6 +842,23 @@ class Releases(unittest.TestCase):
         for url, fine in ((good, True), (good + "?host=other", False), (good.replace("data.svc", "local-course.svc"), False), (good + "2", False)):
             done = subprocess.run([sys.executable, "-c", code], env={"DRILL_DATABASE_URL": url}, capture_output=True)
             self.assertEqual(done.returncode == 0, fine, url)
+
+    def test_the_site_script_never_replaces_a_backup(self):
+        text = (ROOT / "local/course/control.sh").read_text()
+        body = text[text.index("backup() {"):text.index("storage() {")]
+        for answer, older, works in (("echo data", False, True), ("echo data", True, False), ("echo half; false", False, False)):
+            with self.subTest(answer, older=older), tempfile.TemporaryDirectory() as tmp:
+                if older:
+                    (Path(tmp) / "course.dump.same").write_text("older")
+                script = f"""set -euo pipefail; ns=local-course profile=postgres
+                    mktemp() {{ : >"$BACKUP/.part.same"; echo "$BACKUP/.part.same"; }}
+                    kubectl() {{ if [[ "$*" == *pg_dump* ]]; then {answer}; else cat >/dev/null; fi; }}
+                    {body}
+                    backup"""
+                done = subprocess.run(["bash", "-c", script], env={**os.environ, "BACKUP": tmp}, capture_output=True, text=True)
+                self.assertEqual(done.returncode == 0, works, done.stderr)
+                self.assertEqual({p.name: p.read_text() for p in Path(tmp).iterdir()},
+                                 {"course.dump.same": "older"} if older else {"course.dump.same": "data\n"} if works else {})
 
     def test_the_site_script_copies_the_database_in_use(self):
         text = (ROOT / "local/course/control.sh").read_text()

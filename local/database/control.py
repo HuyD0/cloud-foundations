@@ -133,6 +133,14 @@ def check_apart(kube, passwords, apps=APPS):
                 require(entered == (other == db and may), f"{login} on {other} is not as it should be.")
 
 
+def check_ways_in(kube, dbs, apps=APPS):
+    """An app that is in use must be able to enter: its login is there, may log in and may connect."""
+    for db in sorted(dbs):
+        login, _ = apps[db]
+        require(sql(kube, f"SELECT rolcanlogin AND has_database_privilege(oid, '{name_ok(db)}', 'CONNECT') FROM pg_roles WHERE rolname = '{login}'") == "t",
+                f"{db} is in use, but its app can no longer enter it.")
+
+
 def backup_one(kube, db, folder, now, expected=None):
     """A copy counts only after it was restored into an empty trial database and compared."""
     trial = name_ok(db) + "_trial"
@@ -308,6 +316,7 @@ def work(action):
             here = set(databases(kube))
             gone = needed(HOME / "backups") - here
             require(not gone, "An app needs this database, and it is not there: " + ", ".join(sorted(gone)))
+            check_ways_in(kube, needed(HOME / "backups"))
             waiting = late(HOME / "backups", sorted(here))
             print("The database is healthy and only its own apps may enter.")
             require(not waiting, "No good backup in the last 26 hours for: " + ", ".join(waiting))

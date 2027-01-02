@@ -3,6 +3,7 @@
 Everything here takes a `Kube`, so the practice run can use its own throwaway cluster and the same code.
 """
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -82,12 +83,14 @@ def this_mac():
 class Talk:
     """One connection kept open, so a move is one transaction. Commands go in by the keyboard line, not as arguments."""
 
-    def __init__(self, kube, db, login="", password=""):
+    def __init__(self, kube, db, login="", password="", patient=False):
+        # A hold has to outlast kubectl's own limit on one request.
+        command = [word for word in kube.command if not (patient and word.startswith("--request-timeout"))]
         shell = ('read -r PGPASSWORD; export PGPASSWORD; exec psql -h 127.0.0.1 -U "$1" -d "$2" "$3" "$4" "$5" "$6" "$7"' if login
                  else 'exec psql -U "$1" -d "$2" "$3" "$4" "$5" "$6" "$7"')
         self.said = tempfile.TemporaryFile()
         self.psql = subprocess.Popen(
-            [*kube.command, "-n", NAMESPACE, "exec", "-i", "deploy/postgres", "--", "sh", "-c", shell, "sh",
+            [*command, "-n", NAMESPACE, "exec", "-i", "deploy/postgres", "--", "sh", "-c", shell, "sh",
              login or "postgres", db, "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.said, text=True, encoding="utf-8")
         if login:
@@ -125,8 +128,8 @@ class Talk:
 
 
 @contextmanager
-def talk(kube, db="postgres", login="", password=""):
-    made = Talk(kube, db, login, password)
+def talk(kube, db="postgres", login="", password="", patient=False):
+    made = Talk(kube, db, login, password, patient)
     try:
         yield made
     finally:
@@ -164,9 +167,27 @@ def fingerprint(t):
     return hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()
 
 
+def to_the_disk(handle):
+    """Past the drive's own memory too, so a power cut cannot lose it."""
+    os.fsync(handle)
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+
+
+def settle(folder):
+    """A new, replaced or moved name is only safe once its folder is on the disk."""
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        to_the_disk(handle)
+    finally:
+        os.close(handle)
+
+
 def private_folder(path):
     path = Path(path)
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.is_dir():
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        settle(path.parent)
     info = path.lstat()
     require(not path.is_symlink() and info.st_uid == os.getuid() and not info.st_mode & 0o077, "That folder is not private.")
     return path
@@ -180,11 +201,12 @@ def write_private(path, data):
         with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(data)
             out.flush()
-            os.fsync(out.fileno())
+            to_the_disk(out.fileno())
         require(part.read_bytes() == data, "The disk did not keep the file.")
         os.link(part, path)  # refuses when the name is taken
     finally:
         part.unlink(missing_ok=True)
+    settle(path.parent)
     return path
 
 
@@ -192,4 +214,5 @@ def replace_private(path, data):
     """The same, for the few small notes that may change. The old note stays until the new one is whole."""
     path = Path(path)
     os.replace(write_private(path.with_name(f".{path.name}.{secrets.token_hex(4)}.new"), data), path)
+    settle(path.parent)
     return path

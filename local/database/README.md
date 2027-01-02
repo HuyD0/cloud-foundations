@@ -46,7 +46,8 @@ Alpha saves, so later updates back up the right database.
    `~/Library/Application Support/shared-database/daily-drill-alpha/people/`, readable only by
    this Mac account. Never put it in Git or Google Drive. Reading Azure costs a fraction of a cent.
 2. `make database-drill-move COURSE_REPO=… APPROVED=yes` closes Alpha and copies all five
-   collections in one go. It compares every value, starts Alpha on the new database, checks that
+   collections in one go. It first checks that the website saves in the same Azure store as the one
+   it reads, and runs the version the release job tested. It compares every value, starts Alpha on the new database, checks that
    it would let in exactly the same people, saves and restarts, then makes a tested backup. It
    refuses when the copy of people is missing, over a day old or out of date. **Alpha stays closed.**
 3. Look at it. Then `make database-drill-open COURSE_REPO=… APPROVED=yes` lets people in. It refuses if
@@ -55,12 +56,31 @@ Alpha saves, so later updates back up the right database.
 `make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. A move never
 changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
 Then it carries everything back as it is now and compares it: new progress, shopping lists,
-deletions, and every person or connection that was removed. If that is interrupted, Alpha stays
-closed and `undo` can be run again. Each try compares everything again. If anyone changed either
-copy meanwhile, it stays closed and stops until a person has compared the two.
+deletions, and every person or connection that was removed. Meanwhile nobody can write in the
+shared database. Before Alpha opens, it checks the website's version, its administrators, and that
+it saves in the store that was compared. An Alpha that was closed before the move stays closed.
+
+If `undo` is interrupted, Alpha stays closed and `undo` can be run again. Each try compares
+everything again and notes each write before and after it. If anyone changed either copy
+meanwhile, it stops until a person has compared the two.
+
+**`LOOKED=yes`** is for the few times `undo` stops with a question that only a person can answer. It then
+says so. Look first, and add it to that one run only when the answer is the one it describes:
+
+| `undo` says | Look at |
+|---|---|
+| It was cut off before it noted what the shared database holds | Did anyone change that database since? |
+| One record it was adding to Azure is not there | Did anyone delete a record in Azure since? |
+| The website is down and cannot name its administrators | Is the list in its settings right? |
+| Azure is not as it was when Alpha closed, and nobody was let in yet | Is Azure right as it is now? |
 
 `undo` never deletes a database. The copy stays, shut, and another move refuses while it is there.
-Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it.
+Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it. It
+refuses when anyone changed that copy since the `undo`.
+
+A change of storage never changes the release job's receipt. So Beta cannot take the running
+version after a move or an `undo`. It waits for the next tested build, as
+[the release guide](../course/RELEASES.md#opting-alpha-into-azure-tables) explains.
 
 ## Backups
 
@@ -84,7 +104,8 @@ removed again. A list of removals kept elsewhere does not exist yet.
 
 It uses real PostgreSQL, Kubernetes network rules, Daily Drill's own code and Microsoft's stand-in
 for Azure tables. A small script plays Argo CD. It does not test the real Argo CD, the cluster's
-name service, its real disk, or reading real Azure. Alpha is closed while those are tried for the
+name service, its real disk, reading real Azure, or how long the Mac's own connection keeps the
+shared database closed to writing. If that is lost, `undo` stops with Alpha closed. Alpha is closed while those are tried for the
 first time, and `undo` is the way back.
 
 Daily Drill's Beta has its own PostgreSQL. Moving it is not built yet.
