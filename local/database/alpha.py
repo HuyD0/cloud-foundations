@@ -36,7 +36,7 @@ import pg
 from pg import require
 
 DB = "drill_alpha"
-LOGIN = control.APPS[DB][0]
+LOGIN, = control.APPS[DB]
 SECRET = "course-shared-database"
 MOVE = "shared-database/move"  # the label that says which move made it
 HOME = control.HOME / "daily-drill-alpha"
@@ -213,7 +213,7 @@ def move(site, kube, azure, home, backups, step=lambda name: None):
     site.stop()
     old = exact(azure.read())
     pg.write_private(now_ / "azure", old.encode())
-    password = control.add(kube, DB)
+    password = control.add(kube, DB)[LOGIN]
     pg.write_private(now_ / "created", mine(kube).encode())  # cut off before this line, undo leaves the empty database for someone to look at
     counts = copying.copy(kube, DB, LOGIN, ddl, columns, azure.read, step)
     records = copying.contents(kube, DB, columns)

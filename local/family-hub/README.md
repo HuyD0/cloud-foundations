@@ -15,7 +15,8 @@ unchanged. Follow the
 [Azure Table Storage guide](../../family-tables/README.md) for the separate stack,
 costs, private keys, migration checks and recovery. Only an approved switch changes
 the store. With Tables selected, the check and backup commands use Azure and the
-service no longer needs a PostgreSQL bridge. A missing selector after the switch
+service no longer needs a PostgreSQL bridge. The [move to the shared
+database](#move-to-the-shared-database) is ready and practised, and has not been done. A missing selector after the switch
 stops the service. Restore the correct private settings before reopening.
 
 ## Operator checks
@@ -39,7 +40,117 @@ All files in the following list belong under `~/Library/Application Support/Fami
 4. Migrate or restore the private database first. For subsequent code updates, run `make family-hub-install`. Verify the new tunnel has connections and the target hostname is unused before running `make family-hub-route` with `TUNNEL_ORIGIN_CERT` set to the temporary certificate path. This creates a proxied record without an overwrite option. Remove the local setup certificate and setup logs after use, including after a failure. No account certificate is needed by either agent.
 5. Check public discovery, anonymous denial and an unknown route. In Gemini web open Connected Apps, select Create custom app, and use the HTTPS hostname with `/mcp`. Each person connects separately. Never share login links or cookies. Revoke a connection from Connected Apps.
 
-## Shared PostgreSQL on the Mac before the switch
+## Move to the shared database
+
+This moves the list and the sign-ins from Azure tables to the [shared database](../database/README.md)
+on this Mac. **Every step needs the owner's yes**, given as `APPROVED=yes` for that one step.
+
+Know this first:
+
+- **Azure's copy stops being current** the moment the list opens on the Mac. It is not updated and not
+  deleted. Keep it at least 90 days. Deleting it later is a separate decision.
+- After the move, every current copy is on this Mac: the database and its nightly backups. If the Mac is
+  lost, only Azure's older copy is left. An encrypted copy away from this Mac does not exist yet.
+- The list is down while the Mac sleeps, as it is today. It now also needs Docker and the cluster running.
+
+### What the two shoppers do first
+
+1. Open the Shopping app on each phone with a connection, and wait until nothing is left to send. Do the
+   same in BotLane on a phone that shows the list.
+2. Do not sign out. Everyone stays signed in.
+3. Stop using the list until the operator says it is open. Then check that the last few items are right.
+
+A change made without a connection stays on the phone and is sent later. It is safer to send it first.
+
+### The steps
+
+Use a clean checkout of the newest `main`. Close other Family Hub programs on this Mac, such as a
+development server or the price companion.
+
+| Step | Command | What it does |
+|---|---|---|
+| 1 | `make database-upgrade APPROVED=yes` | Lets Family Hub's two logins in at the server, and teaches the nightly backup about it. Restarts PostgreSQL once |
+| 2 | `make family-hub-check` | Shows that the list is healthy on Azure before anything changes |
+| 3 | `make database-family-move APPROVED=yes` | Closes the list, copies, compares, and starts it on the new database. **It stays closed** |
+| 4 | `make database-family-open APPROVED=yes` | Lets people in again |
+| 5 | `make family-hub-check` | Shows that the public page works |
+
+**Step 3** stops the price check, the tunnel and the website, in that order. It saves a private copy of
+Azure and compares it. Then one transaction creates the tables, the rights, every record and the next
+item number, and compares all of it. If anything differs, nothing is kept. It checks that neither login
+can enter another database, starts the website, tries a save that it takes back, and makes a backup that
+was restored and compared. Azure is only read. The list was closed for about 17 seconds in
+practice, plus the time until step 4. Reading real Azure is slower than the stand-in used there.
+
+**Step 4** refuses if a record or Azure changed since step 3, or if the backup is over 26 hours old. If it
+is cut off, run it again. It says the list is open only after the public address answered too.
+
+The old PostgreSQL settings are renamed to `postgres-course.json` and kept. That copy on the course's
+server is out of date, and nothing can select it by accident: the new database has its own socket,
+settings and agent. While a move is under way, the install, backup and price commands refuse to run.
+
+### Going back
+
+`make database-family-undo APPROVED=yes` follows one rule: **the store people used last is right.**
+
+- **Before step 4**, Azure is right. Undo starts the list there again and writes nothing to it. Only when
+  something did change on the new database, such as an operator signing out a lost phone, does it go back
+  as after step 4, so that phone stays out.
+- **After step 4**, the shared database is right. Undo closes the list, keeps a private copy of Azure's
+  older records, and makes Azure the same: items, purchases, sign-outs and the next item number. It
+  compares before it opens. Someone who signed out stays signed out.
+- **If it is cut off, run it again.** Once the list was open on Azure again, Azure is never written again.
+
+Some things need a person. Undo then says what it found and changes nothing:
+
+| What it found | What going on means |
+|---|---|
+| Something saved in Azure after the move | That copy is kept on this Mac. The list goes back over it, and everyone signs in again |
+| The list is too big for Azure | Flyer prices stay behind first, then things bought long ago, then sign-ins. What is open, a favourite or has a deal goes back. Everything stays in the copy on this Mac |
+| The shared database is lost | Azure's older copy is used. What was saved since the move is missing, and everyone signs in again |
+
+Run it with `AGREED=look` to close the list and get a code. Then run it again with that code. The code fits
+only what was described.
+
+**If the database itself is gone**, `make database-family-restore APPROVED=yes` brings back its newest
+backup instead. Everyone signs in again, because that copy could also hold a phone that was signed out
+later. What was saved after that backup is missing. The list stays closed until step 4. If it is cut off,
+run it again: it uses the same backup, and the nightly backup leaves the half restored database alone.
+
+Undo starts the release that ran before the move. If a later release changed the tables, undo stops before
+it closes anything, and the way back needs its own plan. So decide before such a release.
+
+Undo leaves the database on the Mac, shut. Another move refuses while it is there.
+`make database-family-clear APPROVED=yes` deletes it, unless someone changed it since.
+
+### After the move
+
+`make database-backup APPROVED=yes` makes a backup now. `make family-hub-backup` refuses and says so. The
+private copies that a move and an undo make stay in
+`~/Library/Application Support/shared-database/family-hub/`. Never put them in Git.
+
+### What the practice run shows, and what it cannot
+
+`make database-family-rehearse HUB_REPO=… HUB_REVISION=…` uses a temporary home folder, made-up shoppers,
+a throwaway cluster, the real bridge and Family Hub's own code. Microsoft's stand-in plays Azure, and small
+scripts play launchd and Argo CD. It does not test real Azure and its keys, the real launch agents, the
+tunnel, a Google sign-in, or a phone.
+
+`make database-family-practise HUB_REPO=… HUB_REVISION=… APPROVED=yes` moves a copy of one real backup there
+and back. **It reads household records, so ask the owner first.**
+
+- It takes the newest file that `make family-hub-backup` made, by the time in its name. `BACKUP=…` names
+  another. The file must be private and outside every repository.
+- Family Hub's own code first checks that the file is whole. The original is only read.
+- It prints only counts, pass or fail. A failure tells the step and its kind, never the words of an error.
+- The copy is in one private folder in `/private/tmp` and in the throwaway server. Both go after success,
+  failure, Control+C or a normal stop. After a forced stop or a power cut they stay, and the next run refuses
+  until someone has looked.
+- The live list and Azure are never contacted.
+
+`make database-family-practise-test HUB_REPO=… HUB_REVISION=…` tries that command on made-up files.
+
+## The older PostgreSQL copy on the course's server
 
 The protected app uses the existing local course PostgreSQL instance. Its database has separate shopping and identity logins. The schema stays under operator control. Neither app login can connect to the course database. The course login cannot connect to the household database. Database and cluster administrators retain operator privileges. The services share capacity, disk, maintenance and downtime. Keep an independent household dump before touching the cluster or the underlying volume. The course backup excludes this database.
 

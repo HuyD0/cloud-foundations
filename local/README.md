@@ -6,8 +6,8 @@ The cluster has no public website. An [optional tunnel rehearsal](course/tunnel/
 
 For a private course with local PostgreSQL, see [the optional alpha setup](course/README.md). It has separate Argo CD applications for PostgreSQL, the website and sign-in. The disk stays outside Argo CD.
 
-A [shared database](database/README.md) for several apps is prepared and tested. It is not
-installed, and a merge does not install it.
+A [shared database](database/README.md) serves several apps, each with its own logins. A merge does
+not install or change it.
 
 The optional [Mac AI gateway](gateway/README.md) runs outside Kubernetes. MLflow uses its own
 database and login on the course PostgreSQL instance. Pausing the cluster also pauses local
