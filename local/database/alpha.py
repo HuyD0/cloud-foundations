@@ -525,8 +525,8 @@ class Site:
         return self.ops.k("exec", "-i", "deploy/course", "-c", "course", "--", "python", "-B", "-", *args, data=script.encode()).decode()
 
     def admins(self):
-        """As the running website has it, not as the settings say it will be after the next start."""
-        return {who.strip() for who in self.ops.k("exec", "deploy/course", "-c", "course", "--", "printenv", "DRILL_ADMINS").decode().lower().split(",")}
+        """As the running website has it, not as the settings say it will be after the next start. A stopped one is no reason to wait a minute."""
+        return {who.strip() for who in self.ops.k("exec", "--pod-running-timeout=5s", "deploy/course", "-c", "course", "--", "printenv", "DRILL_ADMINS").decode().lower().split(",")}
 
     def app(self):
         return self.ops.get("application", self.ops.NS)
