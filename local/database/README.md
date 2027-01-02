@@ -70,6 +70,8 @@ store that people used last is right, and it is never changed.**
 - **Someone removed stays removed.** If either store was changed by hand, or a try was cut off after
   it began to write, everyone but the administrators loses access until an administrator lets them
   in again. Their progress is kept.
+- **A document too big for Azure** cannot go back. `undo` says how many there are, and after the
+  owner agrees it leaves them out. They stay in the shared database's copy.
 - **The shared database is lost or unreadable after `open`:** if it is only stopped, start it first.
   Otherwise `undo` can go back to Azure's older copy, with everything saved since the move missing.
   Everyone but the administrators must be let in again here too.

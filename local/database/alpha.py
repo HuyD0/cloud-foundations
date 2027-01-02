@@ -366,6 +366,18 @@ def nobody_in(records, other):
     return {**records, "docs": [row for row in records["docs"] if row["owner"] != "local" or row["path"] not in people] + [out(row) for row in people.values()]}
 
 
+def that_fit(azure, new):
+    """Azure holds less in one record than PostgreSQL. A bigger one cannot go back, and must not keep the site closed for good."""
+    def fits(row):
+        try:
+            return bool(azure.encode(azure.module, "docs", row))
+        except ValueError:
+            require(not access({"docs": [row]}), "A record of who may enter cannot go back. Look at it first.")
+            return False
+    docs = [row for row in new["docs"] if fits(row)]
+    return {**new, "docs": docs}, len(new["docs"]) - len(docs)
+
+
 def steps_to(azure, found, new):
     """What must change in Azure, in words only Azure's own code makes, so 1 and 1.0 and true are never the same."""
     def text(item):
@@ -532,6 +544,9 @@ def undo(site, kube, azure, home, backups, agreed=None):
                 doubts.append("Azure changed since the move, perhaps by hand. Those changes would be lost.")
         if reset:
             doubts.append("It is not certain who was removed. So everyone but the administrators loses access and must be let in again.")
+        new, too_big = that_fit(azure, new)
+        if too_big:
+            doubts.append(f"{too_big} documents are too big for Azure. They are left out there, and stay in the shared database's copy.")
         steps = steps_to(azure, found, new)
         if doubts:
             doubts.append(f"Going on makes Azure the same as the shared database: {how_many(new)}. Azure now: {how_many(old)}. "
@@ -800,9 +815,9 @@ def main():
             else:
                 done = undo(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups", args.agreed)
                 print("Alpha is back on Azure tables.", {
-                    "lost": "Nothing saved since the move is there. Everyone but the administrators must be let in again.",
-                    "reset": "Everything saved since is there. Everyone but the administrators must be let in again.",
-                    True: "Everything saved since is there. The shared database keeps its copy, shut.",
+                    "lost": "It is the older copy, so what was saved since the move is missing or not complete. Everyone but the administrators must be let in again.",
+                    "reset": "What was saved since is there, except what undo said it would leave out. Everyone but the administrators must be let in again.",
+                    True: "What was saved since is there, except what undo said it would leave out. The shared database keeps its copy, shut.",
                     False: "Nobody had been let in on the shared database."}[done])
 
 

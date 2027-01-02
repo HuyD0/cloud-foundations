@@ -554,6 +554,22 @@ class GoingBack(unittest.TestCase):
         new = self.alpha.nobody_in({"docs": [mine, theirs]}, {"docs": []})["docs"]
         self.assertEqual([(row["owner"], json.loads(row["body"])["state"]) for row in new], [("someone", "approved"), ("local", "removed")])
 
+    def test_a_document_too_big_for_azure_is_left_out_after_a_question(self):
+        self.opened()
+        real = self.azure.encode
+        def encode(module, name, row):
+            if row["path"] == "new" or "huge" in row["path"]:
+                raise ValueError("too large")
+            return real(module, name, row)
+        with patch.object(self.azure, "encode", encode):
+            said, code = self.asks()
+            self.assertIn("1 documents are too big", said)
+            self.newer.append(self.row("/people/huge", "approved"))
+            self.stays_closed(agreed=code)  # never for a record of who may enter
+            self.newer.pop()
+            self.assertIs(self.undo(code), True)
+        self.assertEqual(self.bodies(), {path: body for path, body in self.WANTED.items() if path != "new"})
+
     def test_another_list_of_administrators_on_a_later_try_is_a_question(self):
         self.opened()
         with patch.object(self.site, "use_tables", side_effect=ConnectionError):
