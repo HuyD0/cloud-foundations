@@ -58,7 +58,8 @@ The steps, and what the shoppers do first, are in
 
 **Every step needs the owner's yes.** Alpha is a proof of concept, and the owner accepts that its
 records may be lost. That is why this move does not wait for a copy outside this Mac. It counts for
-this site only: any other app needs an encrypted copy off this Mac's own disk, restored once, before
+this site only. For Family Hub the owner decided on 2 January 2027 to move without waiting for one. They do not accept
+losing its records, and an encrypted copy off this Mac is still wanted soon. Any other app needs one, restored once, before
 it moves. Alpha also holds names, emails, visits and decisions about who may enter. Those stay
 private, and a person who was removed must stay removed.
 
