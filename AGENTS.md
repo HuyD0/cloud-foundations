@@ -14,3 +14,10 @@ For people and for coding agents. [README.md](README.md) has the layout, and `ma
 - **Log issues.** Use the [issue-logger skill](.agents/skills/issue-logger/SKILL.md) on every request. Search past issues before changing anything (`python3 scripts/issues.py --find TERM`), save every problem the owner reports or you notice with `--add`, and tell the owner each one in plain words. For code, data, infrastructure or AI calls, answer its technical questions for the owner (growth, cost, access, data loss, failure), who is not a coder. A plain question with no problem needs no entry. New findings stay private on this computer because the repo is public. Security findings always do: never put them in a file here, a commit or a pull request.
 - **Course web releases** use the [Mac controller](local/course/RELEASES.md). Keep CI isolated from the persistent cluster. Promote the exact verified main Alpha image only after explicit owner approval for web Beta. Never rebuild for promotion or use a merge as permission.
 - **Finish with `make check`.**
+
+## Keep the guides current
+
+For every addition, fix, change or removal, read the [documentation skill](.agents/skills/maintain-docs/SKILL.md)
+before editing. Follow the affected example from the README, check the callers and update the
+beginner, reference and support instructions in the same change. Verify the steps or report what
+remains untested. If the guides still match, say why. Keep review-only requests read-only.
