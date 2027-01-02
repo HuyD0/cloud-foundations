@@ -333,7 +333,7 @@ def practise(kube, module, address, home, backups, base):
     made_up(module, store)
 
     # 1. The empty server, with one made-up neighbour so that two apps can be kept apart.
-    apps = {**control.APPS, "neighbour": ("neighbour_app", 2)}
+    apps = {**control.APPS, "neighbour": {"neighbour_app": 2}}
 
     def apply_server():
         items = rendered("local/database/server")
@@ -343,13 +343,13 @@ def practise(kube, module, address, home, backups, base):
                 item["data"]["pg_hba.conf"] = text.replace("host  all ", "host neighbour neighbour_app all scram-sha-256\nhost  all ", 1)
             kube.run("apply", "-f", "-", data=json.dumps(item).encode())
 
-    with patch.object(control, "APPS", apps), patch.object(control.check_apart, "__defaults__", (apps,)), \
+    with patch.object(control, "APPS", apps), patch.object(control.check_apart, "__defaults__", (apps,)), patch.object(control.named, "__defaults__", (apps,)), \
             patch.object(control.add, "__defaults__", (apps,)):
         control.install(kube, apply_server, (ROOT / "local/course/storage-class.yaml").read_bytes())
         control.check_apart(kube, {})
         expect(control.databases(kube) == [], "The new server is not empty.")
         refused(lambda: control.install(kube, apply_server, b""), pg.Stop)
-        other = control.add(kube, "neighbour")
+        other = control.add(kube, "neighbour", apps)["neighbour_app"]
         control.let_in(kube, "neighbour", apps)
         say("An empty server is installed, and a second install is refused")
         steps(kube, store, module, address, home, backups, base, other)

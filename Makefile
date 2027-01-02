@@ -62,6 +62,7 @@ help:
 	@echo "make course-open / course-backup       sign in on localhost or save a private dump"
 	@echo "make database-check                   check the shared database and the age of its backups"
 	@echo "make database-rehearse                practise its setup and Daily Drill's move with made-up data"
+	@echo "make database-family-rehearse         practise Family Hub's move to it with made-up data"
 	@echo "make local-dashboard                   open Argo CD Core on loopback for 30 minutes"
 	@echo "make local-up                          create or update the Mac cluster at this published commit"
 	@echo "make local-follow                      opt in to tracking the shared repo's main branch"
@@ -114,13 +115,26 @@ $(FAMILY_COMMANDS):
 	@python3 -B local/family-hub/control.py $(@:family-hub-%=%)
 
 # The shared database on the Mac (local/database/README.md). Only check and rehearse need no approval.
-DATABASE_COMMANDS := $(addprefix database-,install check backup timer-on timer-off)
+DATABASE_COMMANDS := $(addprefix database-,install upgrade check backup timer-on timer-off)
 DATABASE_DRILL := $(addprefix database-drill-,people move open undo clear)
 .PHONY: $(DATABASE_COMMANDS) $(DATABASE_DRILL) database-rehearse
 $(DATABASE_COMMANDS):
 	@python3 -IB local/database/control.py $(@:database-%=%) $(if $(filter yes,$(APPROVED)),--owner-approved)
 $(DATABASE_DRILL):
 	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/database/alpha.py $(@:database-drill-%=%) $(if $(AGREED),--agreed "$$AGREED") $(if $(COURSE_REPO),--repo "$$COURSE_REPO") $(if $(filter yes,$(APPROVED)),--owner-approved)
+# Family Hub's move. HUB_REPO is its checkout, for the practice run only: a real move uses the installed release.
+DATABASE_FAMILY := $(addprefix database-family-,move open undo restore clear)
+.PHONY: $(DATABASE_FAMILY) database-family-rehearse database-family-practise database-family-practise-test
+$(DATABASE_FAMILY):
+	@python3 -IB tools/mac_job.py python3 -IB local/database/household.py $(@:database-family-%=%) $(if $(AGREED),--agreed "$$AGREED") $(if $(filter yes,$(APPROVED)),--owner-approved)
+database-family-rehearse:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/household-rehearsal.py "$$HUB_REPO" "$$HUB_REVISION"
+# On a copy of one real backup. Prints only counts, pass or fail. Needs the owner's yes.
+database-family-practise:
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/household-rehearsal.py "$$HUB_REPO" "$$HUB_REVISION" --real-backup "$${BACKUP:-newest}" $(if $(filter yes,$(APPROVED)),--owner-approved)
+# The command above on made-up files only: it says nothing it should not, and leaves nothing behind.
+database-family-practise-test:
+	@python3 -IB tools/mac_job.py python3 -IB tests/household-practise-test.py "$$HUB_REPO" "$$HUB_REVISION"
 database-rehearse:
 	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/database-rehearsal.py "$$COURSE_REPO" "$$COURSE_REVISION"
 
@@ -178,6 +192,7 @@ check/scripts:
 	python3 -B tests/runner-test.py
 	python3 -B tests/family-hub-test.py
 	$(UV) run -q --script tests/database-test.py
+	python3 -IB tests/household-test.py
 
 $(addprefix check/,$(TERRAFORM)): check/%:
 	@tools/check-terraform.sh $*

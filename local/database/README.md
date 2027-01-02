@@ -1,11 +1,11 @@
 # One small database for the apps on the Mac
 
-**Not installed.** A merge, a check or Argo CD never installs it. It appears only when someone
-runs the install command below, after the owner says yes.
+**A merge never changes it.** Argo CD runs one chosen commit. The server is installed, or moved to a
+newer commit, only when someone runs a command below after the owner says yes.
 
 It is one PostgreSQL server in its own space on the Mac's cluster. Each app gets its own database
-and its own login. It has no address outside the cluster. The first app will be Daily Drill's
-web Alpha, which saves in Azure tables today.
+and its own logins. It has no address outside the cluster. The first app is Daily Drill's web Alpha.
+The second is Family Hub, which still saves in Azure tables until its own move.
 
 | Part | What it does |
 |---|---|
@@ -13,22 +13,46 @@ web Alpha, which saves in Azure tables today.
 | [server/](server/server.yaml) | PostgreSQL, and [the door list](server/door-list.conf) of which login may enter which database |
 | [control.py](control.py), [pg.py](pg.py) | Install, check, back up |
 | [move.py](move.py), [alpha.py](alpha.py) | Copy Daily Drill's records, compare them, and go back |
+| [household.py](household.py), [household_store.py](household_store.py) | Move Family Hub, and go back |
 | [daily-drill/](daily-drill/kustomization.yaml) | Web Alpha, changed only in where it saves |
 
 ## Commands
 
-Only `check` and `rehearse` can run without the owner's yes. The rest refuse until you add
+Only `check` and the two `rehearse` commands can run without the owner's yes. The rest refuse until you add
 `APPROVED=yes`, which means the owner agreed to that one step.
 
 | I want to | Run |
 |---|---|
 | Practise everything with made-up data | `make database-rehearse COURSE_REPO=… COURSE_REVISION=…` |
+| Practise Family Hub's move with made-up data | `make database-family-rehearse HUB_REPO=… HUB_REVISION=…` |
 | Install the empty server | `make database-install APPROVED=yes` |
+| Bring the installed server to this checkout | `make database-upgrade APPROVED=yes` |
 | Check it, and the age of its backups | `make database-check` |
 | Make a backup now | `make database-backup APPROVED=yes` |
 | Back up every night at 03:30, or stop | `make database-timer-on APPROVED=yes`, `make database-timer-off APPROVED=yes` |
 
 `COURSE_REPO` is a Daily Drill checkout. `COURSE_REVISION` is a full commit in it.
+
+## Update the installed server
+
+A new app needs a line in the door list, and the nightly backup must know it too.
+`make database-upgrade APPROVED=yes` does both, from a clean checkout of the newest `main`:
+
+1. It makes a tested backup of every database. If one fails, nothing changes.
+2. It points Argo CD at the new commit, only if nobody changed those settings meanwhile.
+3. It waits for the new door list, and checks that every database is still the same one.
+4. It gives the nightly backup the new code.
+
+**This restarts PostgreSQL when the door list changed.** The disk and every record stay. Apps on it
+cannot save while it restarts: about 4 seconds in practice, so allow a minute. If the new version does not start
+within five minutes, the old commit is put back by itself and the command says so.
+
+Until this has run, `make database-check` from a newer checkout says that the door list is different.
+
+## Move Family Hub
+
+The steps, and what the shoppers do first, are in
+[Family Hub's guide](../family-hub/README.md#move-to-the-shared-database).
 
 ## Move Daily Drill's web Alpha
 
@@ -110,7 +134,10 @@ removed again. A list of removals kept elsewhere does not exist yet.
 ## Limits
 
 - The server may use 384 MB. It used 112 MB at most in practice with a small amount of data.
+- With both apps, and far more made-up records than a small household has, it used 156 MB at most.
 - It allows 60 connections. Each app has its own share. Alpha's share is 5 and the website uses 3.
+  Family Hub has two logins with 5 each: one for groceries, one for sign-ins. It uses up to 4, and the
+  price check a few more for a moment.
 - While the Mac sleeps, the database and everything that uses it are down.
 - If the database is lost while a web update is under way, `undo` refuses until that update's own
   note is settled by hand. That has no command yet. Pause updates before any work here.

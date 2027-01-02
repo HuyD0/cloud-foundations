@@ -1,6 +1,7 @@
 """Install an isolated, Google-authenticated MCP origin and named tunnel on macOS."""
 
 import argparse
+import fcntl
 import json
 import os
 import plistlib
@@ -23,6 +24,12 @@ APP = Path(
 WEB = "local.foundations.family-hub"
 TUNNEL = WEB + ".tunnel"
 PRICES = WEB + ".prices"
+# The shared database (../database/household.py). Its own socket and its own agent, so nothing made for the old copy
+# on the course's server can open it, and nothing made for this one can open the old copy.
+SHARED_BRIDGE = WEB + ".shared"
+SHARED_PORT = 56433
+# Here while a move or an undo keeps the list closed.
+CLOSED = Path.home() / "Library/Application Support/shared-database/family-hub/closed"
 SOCKET = ROOT / "origin.sock"
 CONFIG = ROOT / "connector.yml"
 PATHS = r"^/(|sign-in|sign-out|shopping|shopping\.js|shopping\.css|mcp|authorize|register|token|revoke|oauth/consent|oauth/google/callback|\.well-known/oauth-(authorization-server|protected-resource(/mcp)?))$"
@@ -156,7 +163,7 @@ def prices(enable):
     release = Path(web["WorkingDirectory"])
     if (release.parent != ROOT / "releases" or not re.fullmatch(r"[a-f0-9]{40}", release.name)
             or not (release / "family_hub/mac_import.py").is_file()
-            or not registered(WEB) or (active_store().name == "postgres.json" and not registered(postgres().BRIDGE))
+            or not registered(WEB) or (active_store().name == "postgres.json" and not registered(bridge_name()))
             or web["EnvironmentVariables"]["FAMILY_HUB_DATABASE"] != str(active_store())):
         raise SystemExit("Install the reviewed shopping release and check its database first.")
     inbox = ROOT / "public-flyers"
@@ -297,12 +304,34 @@ def active_store():
     marker = ROOT / "tables-active"
     if pointer.exists() or pointer.is_symlink():
         name = json.loads(private(pointer).read_bytes())["store"]
-        if name != "tables.json":
+        if name == "postgres.json" and json.loads(private(ROOT / name).read_bytes())["port"] != SHARED_PORT:
+            raise SystemExit("These settings are for the old copy on the course's server. Its records are out of date.")
+        if name not in ("tables.json", "postgres.json"):
             raise SystemExit("Unexpected private store selection.")
         return ROOT / name
     if marker.exists() or marker.is_symlink():
         raise SystemExit("Missing active store setting.")
     return ROOT / "postgres.json"
+
+
+def shared():
+    """Only the move to the shared database writes this choice. An installation that never left PostgreSQL has no such file."""
+    return (ROOT / "active-store.json").exists() and active_store().name == "postgres.json"
+
+
+def bridge_name():
+    return SHARED_BRIDGE if shared() else postgres().BRIDGE
+
+
+def shared_bridge():
+    """A socket on this Mac only. Nothing listens on a network."""
+    return job(SHARED_BRIDGE, ["/usr/bin/python3", "-IB", ROOT / "shared-bridge.py", "data", SHARED_PORT],
+               {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"})
+
+
+def install_shared_bridge():
+    save(ROOT / "shared-bridge.py", Path(__file__).with_name("bridge.py").read_bytes())
+    start(shared_bridge())
 
 
 def table_operation(release, action, *args):
@@ -324,6 +353,8 @@ def installed():
 
 def switch_tables(host, tunnel):
     """Requires separate approval to transfer data and restart the agents."""
+    if shared():
+        raise SystemExit("The list is in the shared database. Use make database-family-undo to go back to Azure.")
     pg = postgres()
     marker = ROOT / "tables-active"
     pointer = ROOT / "active-store.json"
@@ -566,11 +597,23 @@ def main():
     )
     action = parser.parse_args().command
     pg = postgres()
+    if CLOSED.exists() and action not in ("check", "stop"):
+        raise SystemExit("A move keeps the list closed. Finish it first with make database-family-open or database-family-undo.")
+    with (private(ROOT) / "operator.lock").open("a") as lock:
+        # One change at a time, also while the shared database's own commands run.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Another Family Hub command is running.") from None
+        act(action, pg)
+
+
+def act(action, pg):
     if action == "tables-probe":
         private(ROOT)
         print(table_operation(APP, "probe"))
         return
-    if action in ("prepare", "migrate") and active_store() != pg.CONFIG:
+    if action in ("prepare", "migrate") and (shared() or active_store() != pg.CONFIG):
         raise SystemExit("Refusing a legacy migration after the switch.")
     if action in ("prices", "prices-stop"):
         prices(action == "prices")
@@ -582,12 +625,15 @@ def main():
         prices(False)
         stop(TUNNEL)
         stop(WEB)
-        stop(pg.BRIDGE)
-        for name in (TUNNEL, WEB, pg.BRIDGE):
+        for name in (pg.BRIDGE, SHARED_BRIDGE):
+            stop(name)
+        for name in (TUNNEL, WEB, pg.BRIDGE, SHARED_BRIDGE):
             (AGENTS / (name + ".plist")).unlink(missing_ok=True)
         return
     if action == "backup":
         private(ROOT)
+        if shared():
+            raise SystemExit("The list is in the shared database, which makes a tested copy every night. For one now: make database-backup APPROVED=yes")
         if active_store().name == "tables.json":
             folder = ROOT / "backups"
             folder.mkdir(mode=0o700, exist_ok=True)
@@ -612,12 +658,12 @@ def main():
     database = private(active_store())
     if action == "install":
         release = stage()
-        if database == pg.CONFIG and not registered(pg.BRIDGE):
-            pg.install_bridge()
+        if database == pg.CONFIG and not registered(bridge_name()):
+            (install_shared_bridge if shared() else pg.install_bridge)()
         check_database(release, database)
         install(host, tunnel, release)
         return
-    if database == pg.CONFIG and not registered(pg.BRIDGE):
+    if database == pg.CONFIG and not registered(bridge_name()):
         raise SystemExit("Database bridge unavailable.")
     check_database(installed(), database)
     if not registered(WEB) or not registered(TUNNEL):
