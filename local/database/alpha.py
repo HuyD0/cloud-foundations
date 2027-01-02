@@ -173,7 +173,10 @@ def seen(kube, columns):
             there = json.loads(t.run("SELECT coalesce(json_object_agg(n.nspname || '.' || c.relname, (SELECT json_agg(attname ORDER BY attname) FROM pg_attribute "
                                      "WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped)), '{}') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                                      "WHERE c.relkind IN ('r', 'p', 'm', 'f') AND n.nspname !~ '^pg_|^information_schema$'"))
-            require(there == {"drill." + name: sorted(kinds) for name, kinds in columns.items()},
+            known = {"drill." + name: sorted(kinds) for name, kinds in columns.items()}
+            if any(not set(kinds) <= set(there.get(name, [])) for name, kinds in known.items()):
+                raise pg.Refused("A table or column of the shared database is gone.")
+            require(there == known,
                     "The shared database has a table or column that this does not know, so it would be left behind. Stop here.")
         return copying.read(t, columns), pg.fingerprint(t)
 
@@ -346,38 +349,21 @@ ACCESS = ("/people/", "/shopping-requests/")
 OUT = ("removed", "revoked", "declined")
 
 
-def access(row):
-    """What a record says about who may enter, and when that was decided. None for any other record."""
-    if row["owner"] != "local" or not row["path"].startswith(ACCESS):
-        return None
-    said = json.loads(row["body"])
-    times = [said.get(key) for key in ("out", "changed", "decided", "requested")]
-    return said, max((t for t in times if type(t) in (int, float)), default=0)
+def access(records):
+    """The records that say who may enter."""
+    return {row["path"]: row for row in records["docs"] if row["owner"] == "local" and row["path"].startswith(ACCESS)}
 
 
-def removals_win(new, old):
-    """Someone removed in Azure stays out, unless the shared database let them in later than that. Returns also how many."""
-    there = {(row["owner"], row["path"]): row for row in new["docs"]}
-    kept = {}
-    for row in old["docs"]:
-        azure, shared = access(row), there.get((row["owner"], row["path"]))
-        if azure and azure[0].get("state") in OUT:
-            now_says = access(shared) if shared else ({}, 0)
-            if now_says[0].get("state") not in OUT and now_says[1] <= azure[1]:
-                kept[row["owner"], row["path"]] = row
-    return {**new, "docs": [row for at, row in there.items() if at not in kept] + list(kept.values())}, len(kept)
-
-
-def nobody_in(old):
-    """Azure's older copy does not know who was removed since. So everyone is out until an administrator lets them in again."""
+def nobody_in(records, other):
+    """Everyone who had access in either store is out, until an administrator lets them in again. Other records stay."""
     def out(row):
-        said = access(row)
-        if not said or said[0].get("state") in OUT:
+        said, at = json.loads(row["body"]), now().timestamp()
+        if said.get("state") in OUT:
             return row
-        at = now().timestamp()
         people = row["path"].startswith(ACCESS[0])
-        return {**row, "body": json.dumps({**said[0], **({"state": "removed", "out": at} if people else {"state": "revoked", "decided": at})})}
-    return {**old, "docs": [out(row) for row in old["docs"]]}
+        return {**row, "body": json.dumps({**said, **({"state": "removed", "out": at} if people else {"state": "revoked", "decided": at})})}
+    people = {**access(other), **access(records)}
+    return {**records, "docs": [row for row in records["docs"] if row["path"] not in access(records)] + [out(row) for row in people.values()]}
 
 
 def steps_to(azure, found, new):
@@ -411,24 +397,33 @@ def undo(site, kube, azure, home, backups, agreed=None):
     Once people were let in, the shared database is the only truth, and nothing here changes it. Azure is then an older
     copy that is made the same again. Before that, Azure is the only truth, and nothing here changes it.
     A try that was cut off is never picked up by itself: the next one looks at both again and asks a person.
-    Nobody who was removed comes back in by this, on any way through it.
+    If the two do not agree on who may enter, or someone changed one by hand, nobody is let in but the administrators.
     """
     now_, columns = notes(home), azure.module.TABLES
     journal = json.loads((now_ / "journal.json").read_bytes())
     require(copying.digest(azure.where) == journal["where"], "This is not the Azure store that Alpha came from. Nothing was read or changed.")
     opened = (now_ / "opened").exists()
 
+    outcome = opened
+
     def finish():
         # Azure is in use again. If the database server is what broke, this can wait for a second try.
-        if not (now_ / "lost").exists() and own(kube, home):
-            control.shut_out(kube, DB)
-            if not (now_ / "left").exists():
-                pg.write_private(now_ / "left", whole(kube).encode())
+        try:
+            if own(kube, home):
+                control.shut_out(kube, DB)
+                if not (now_ / "left").exists():
+                    pg.write_private(now_ / "left", whole(kube).encode())
+        except (pg.Refused, OSError, subprocess.SubprocessError):
+            if not (now_ / "lost").exists():
+                raise
         control.in_use(backups, DB, False)
         now_.rename(Path(home) / f"undone-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
         pg.settle(home)
-        return opened
+        return outcome
 
+    for word in ("lost", "reset"):
+        if (now_ / word).exists():
+            outcome = word
     maybe_used = (now_ / "opening").exists()  # people may have saved in Azure since, so it is never written again
     if maybe_used and site.open_on_tables():
         return finish()
@@ -443,7 +438,9 @@ def undo(site, kube, azure, home, backups, agreed=None):
             doubts.append(f"The website is not running, so its settings had to say who its {len(admins)} administrator(s) are.")
     admins = copying.digest(sorted(admins))
     if not (now_ / "trying").exists():
-        pg.write_private(now_ / "trying", json.dumps({"open": site.is_open()}).encode())  # before anything closes
+        pg.write_private(now_ / "trying", json.dumps({"open": site.is_open(), "admins": admins}).encode())  # before anything closes
+    elif admins != json.loads((now_ / "trying").read_bytes())["admins"]:
+        doubts.append("The list of administrators changed since the earlier try. Check that everyone on it should be one.")
     reopen = journal["open"] or (now_ / "was-open").exists() or json.loads((now_ / "trying").read_bytes())["open"]
     if not opened and admins != journal["admins"]:
         doubts.append("The list of administrators is not the one from before the move.")
@@ -490,19 +487,20 @@ def undo(site, kube, azure, home, backups, agreed=None):
         pg.write_private(later if first.exists() else first, json.dumps(old, allow_nan=False).encode())
 
     try:
-        ours = own(kube, home)
+        ours = own(kube, home) and bool(seen(kube, columns))
     except (pg.Refused, OSError, subprocess.SubprocessError):
         ours = False
     if not ours:
         found = azure.look()
         old = azure.rows(found)
-        doubts.append("The shared database does not answer, or it is not the one that was moved. If it is only stopped, start it and run undo again.")
+        doubts.append("The shared database cannot be read, or it is not the one that was moved. If it is only stopped or busy, put that right and run undo again.")
         doubts.append(f"Going on uses Azure's older copy: {how_many(old)}. Nothing saved since the move is in it. Nobody knows who was removed since, "
                       "so everyone but the administrators loses access and must be let in again. Someone who came first after the move is not known at all.")
         agree(doubts, [journal["id"], "lost", exact(old), admins], agreed)
         keep(old)
         (now_ / "lost").touch(mode=0o600)
-        new = nobody_in(old)
+        outcome = "lost"
+        new = nobody_in(old, old)
         for step in steps_to(azure, found, new):
             azure.write(*step)
         start(exact(new))
@@ -517,26 +515,37 @@ def undo(site, kube, azure, home, backups, agreed=None):
                for name, rows in new.items()}
         found = azure.look()
         old = azure.rows(found)
+        reset = (now_ / "reset").exists()
         if not (now_ / "closed").exists():
             pg.write_private(now_ / "closed", mark.encode())
         elif mark != (now_ / "closed").read_text():
+            reset = True
             doubts.append("The shared database changed since an earlier try, while Alpha was closed.")
         before = now_ / "azure-before.json"
         if before.exists():
-            new = with_receipts(new, json.loads(before.read_bytes()))
+            first = json.loads(before.read_bytes())
+            new = with_receipts(new, first)
+            # Each of these records is still as it was, or is what an earlier try made of it. Anything else was done by hand.
+            one, two, three = access(first), access(old), access(new)
+            reset |= any(two.get(path) not in (one.get(path), three.get(path)) for path in {*one, *two, *three})
         else:
             new = with_receipts(new, old)
             if not as_it_was(home, old):
-                doubts.append("Azure changed since the move, perhaps by hand. Those changes would be lost, but not a removal.")
-        new, stay_out = removals_win(new, old)
-        if stay_out:
-            doubts.append(f"{stay_out} people or connections were removed in Azure, and not let in again later. They stay removed.")
+                reset = True
+                doubts.append("Azure changed since the move, perhaps by hand. Those changes would be lost.")
+        if reset:
+            doubts.append("It is not certain who was removed. So everyone but the administrators loses access and must be let in again.")
         steps = steps_to(azure, found, new)
         if doubts:
             doubts.append(f"Going on makes Azure the same as the shared database: {how_many(new)}. Azure now: {how_many(old)}. "
                           f"{sum(version is None for *_, version in steps)} to add, {sum(item is None for _, item, _ in steps)} to delete, "
                           f"{sum(item is not None and version is not None for _, item, version in steps)} to replace.")
-        agree(doubts, [journal["id"], exact(old), exact(new), mark, admins], agreed)
+        agree(doubts, [journal["id"], exact(old), exact(new), mark, reset, admins], agreed)
+        if reset:
+            (now_ / "reset").touch(mode=0o600)  # first, so a later try cannot forget it
+            outcome = "reset"
+            new = nobody_in(new, old)
+            steps = steps_to(azure, found, new)
         keep(old)
         for step in steps:
             azure.write(*step)
@@ -792,8 +801,12 @@ def main():
                 open_site(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups")
                 print("Alpha is open and saves in the shared database. Azure's copy was not changed.")
             else:
-                undo(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups", args.agreed)
-                print("Alpha is back on Azure tables, with everything saved since. The shared database keeps its copy, shut.")
+                done = undo(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups", args.agreed)
+                print("Alpha is back on Azure tables.", {
+                    "lost": "Nothing saved since the move is there. Everyone but the administrators must be let in again.",
+                    "reset": "Everything saved since is there. Everyone but the administrators must be let in again.",
+                    True: "Everything saved since is there. The shared database keeps its copy, shut.",
+                    False: "Nobody had been let in on the shared database."}[done])
 
 
 if __name__ == "__main__":

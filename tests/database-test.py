@@ -357,6 +357,7 @@ class GoingBack(unittest.TestCase):
         self.addCleanup(fake.stop)
         # `marks` is what the shared database holds; `held` is whether nobody else can write there.
         self.mark, self.held = "same", False
+        self.real_seen = alpha.seen
         for where, name, value in ((alpha, "left_over", True), (alpha, "mine", "7 8"), (alpha, "whole", None), (control, "shut_out", None),
                                    (pg, "sql", ""), (alpha, "seen", None), (alpha, "frozen", None)):
             fake = patch.object(where, name, return_value=value)
@@ -498,34 +499,58 @@ class GoingBack(unittest.TestCase):
         self.by_hand("/people/a", "removed")
         said, code = self.asks()
         self.assertIn("would be lost", said)
-        self.assertIn("1 people or connections were removed", said)
-        self.undo(code)  # one look is enough, although the first try has closed the site
-        self.assertEqual(self.bodies(), {**self.WANTED, "/people/a": "removed"})
+        self.assertIn("must be let in again", said)
+        self.assertEqual(self.undo(code), "reset")  # one look is enough, although the first try has closed the site
+        self.assertEqual(self.bodies(), self.NOBODY)
 
-    def test_a_removal_wins_unless_they_were_let_in_again_later(self):
-        def row(path, **said):
-            return {**self.row(path, ""), "body": json.dumps(said)}
-        yes, no = {"state": "approved"}, {"state": "removed"}
-        for azure, shared, stays_out in (((no | {"out": 5}), (yes | {"out": 4}), 1), ((no | {"out": 5}), yes, 1), ((no | {"out": 5}), (yes | {"out": 6, "changed": 6}), 0),
-                                         (no, yes, 1), ((no | {"out": 5}), None, 1), ((no | {"out": 5}), no, 0), (yes, no, 0)):
-            new, count = self.alpha.removals_win({"docs": [row("/people/a", **shared)] if shared is not None else []}, {"docs": [row("/people/a", **azure)]})
-            self.assertEqual(count, stays_out, (azure, shared))
-            self.assertEqual(json.loads(new["docs"][0]["body"]), azure if stays_out else shared)
-        revoked = {"docs": [row("/shopping-requests/a", state="revoked", decided=5)]}
-        self.assertEqual(self.alpha.removals_win({"docs": [row("/shopping-requests/a", state="connected", decided=4)]}, revoked), (revoked, 1))
-        own_words = {"docs": [row("study/a", state="approved")]}
-        self.assertEqual(self.alpha.removals_win(own_words, {"docs": [row("study/a", state="removed")]}), (own_words, 0))
+    NOBODY = {**WANTED, "/people/a": "removed"}
 
-    def test_an_older_copy_put_back_after_a_cut_off_lets_nobody_in(self):
+    def test_when_the_two_disagree_on_access_nobody_is_let_in(self):
+        """Every way a removal could be forgotten: an older copy put back, or a change by hand, before or after the first write."""
         self.opened()
-        self.site.use_tables.side_effect = ConnectionError
-        self.stays_closed(ConnectionError)  # the removal of b has reached Azure
-        self.site.use_tables.side_effect = None
-        self.newer[1] = self.row("/people/b", "approved")
-        self.mark = "older"
-        _, code = self.asks()
-        self.undo(code)
-        self.assertEqual(self.bodies()["/people/b"], "removed")
+        start, newer = dict(self.table.items), self.newer
+        older = [self.row("/people/a", "approved"), self.row("/people/b", "approved"), self.row("list", "bread"), self.row("new", "y")]
+        def put_back():
+            self.newer, self.mark = older, "older"
+        def by_hand():
+            self.by_hand("/people/a", "removed")
+        def someone_else():
+            self.by_hand("/people/c", "removed")
+        for cut in ("use_tables", "write"):
+            for change in (put_back, by_hand, someone_else):
+                with self.subTest(cut, change=change.__name__), patch.object(Path, "rename"):
+                    self.table.items, self.newer, self.mark = dict(start), newer, "same"
+                    with patch.object(self.site if cut == "use_tables" else self.azure, cut, side_effect=ConnectionError):
+                        self.stays_closed(ConnectionError)
+                    change()
+                    said, code = self.asks()
+                    self.assertIn("must be let in again", said)
+                    with patch.object(self.site, "use_tables", side_effect=ConnectionError):
+                        self.stays_closed(ConnectionError, code)
+                    self.assertEqual(self.undo(self.asks()[1]), "reset")  # a later try remembers it
+                    self.assertEqual({state for path, state in self.bodies().items() if "people" in path}, {"removed"})
+                    self.assertEqual(self.bodies()["list"], "bread")
+                    self.site.open.assert_called_once()
+                self.site.open.reset_mock()
+                for note in ("trying", "closed", "left", "opening", "reset"):
+                    (self.now / note).unlink()
+                for copy in self.now.glob("azure-before*.json"):
+                    copy.unlink()
+
+    def test_another_list_of_administrators_on_a_later_try_is_a_question(self):
+        self.opened()
+        with patch.object(self.site, "use_tables", side_effect=ConnectionError):
+            self.stays_closed(ConnectionError)
+        self.site.admins.return_value = {"a", "someone removed"}
+        self.assertIn("administrators changed", self.asks()[0])
+
+    def test_a_table_that_is_gone_counts_as_lost_and_one_too_many_does_not(self):
+        for there, kind in (({}, pg.Refused), ({"drill.docs": ["a", "b"], "drill.more": ["x"]}, pg.Stop), ({"drill.docs": ["a"]}, pg.Refused)):
+            talk = Mock()
+            talk.run.side_effect = lambda text: json.dumps(there) if "json_object_agg" in text else ""
+            with patch.object(pg, "talk") as opened, self.assertRaises(kind):
+                opened.return_value.__enter__.return_value = talk
+                self.real_seen(None, {"docs": {"a": "text", "b": "text"}})
 
     def test_a_whole_second_is_the_same_time_in_both(self):
         self.opened()
@@ -539,17 +564,17 @@ class GoingBack(unittest.TestCase):
         """There is a way out, but nobody except an administrator is let in by it."""
         self.opened()
         self.by_hand("/shopping-requests/a", "connected")
-        for broken in ({"return_value": "9 9"}, {"side_effect": pg.Refused("down")}):
+        for name, broken in (("mine", {"return_value": "9 9"}), ("mine", {"side_effect": pg.Refused("down")}), ("seen", {"side_effect": pg.Refused("gone")})):
             start = dict(self.table.items)
-            with self.subTest(**broken), patch.object(self.alpha, "mine", **broken), patch.object(Path, "rename"):
+            self.shut_out.side_effect = pg.Refused("down")
+            with self.subTest(name, **broken), patch.object(self.alpha, name, **broken), patch.object(Path, "rename"):
                 said, code = self.asks()
                 self.assertIn("run undo again", said)
                 with patch.object(self.azure, "write", side_effect=ConnectionError):
                     self.stays_closed(ConnectionError, code)
-                self.undo(self.asks()[1])
+                self.assertEqual(self.undo(self.asks()[1]), "lost")
                 self.assertEqual(self.bodies(), {"/people/a": "removed", "/people/b": "removed", "/shopping-requests/a": "revoked", "gone": "x", "list": "milk"})
                 self.site.open.assert_called_once()
-                self.shut_out.assert_not_called()
             self.site.open.reset_mock()
             self.table.items = start
             for note in ("trying", "opening", "lost"):
@@ -691,7 +716,7 @@ class GoingBack(unittest.TestCase):
         for name in ("use_tables", "open", "look"):
             getattr(self.site, name).side_effect = lambda *_: held.append(self.held)
         self.undo()
-        self.assertEqual(set(held), {True})
+        self.assertEqual((held[0], set(held[1:])), (False, {True}))  # the first only asks whether it can be read at all
 
     def test_administrators(self):
         self.site.admins.return_value = {"a", "b"}

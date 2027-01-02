@@ -67,12 +67,12 @@ store that people used last is right, and it is never changed.**
   database, keeps a private copy of Azure's older records, and makes Azure the same: new progress,
   shopping lists, deletions, and every person or connection that was removed. Then it compares all
   of it, starts Alpha there, compares again and lets people in.
-- **Someone removed stays removed.** If either store says so, and nobody let them in again later,
-  they stay out.
-- **The shared database is lost after `open`:** if it is only stopped, start it first. Otherwise
-  `undo` can go back to Azure's older copy, with everything saved since the move missing. Nobody
-  knows who was removed since, so everyone but the administrators loses access until an
-  administrator lets them in again.
+- **Someone removed stays removed.** If the two stores do not agree on who may enter, or either was
+  changed by hand, everyone but the administrators loses access until an administrator lets them in
+  again. Their progress is kept.
+- **The shared database is lost or unreadable after `open`:** if it is only stopped, start it first.
+  Otherwise `undo` can go back to Azure's older copy, with everything saved since the move missing.
+  Everyone but the administrators must be let in again here too.
 
 `undo` goes straight through once. It never picks up a try that was cut off. When that happened, or
 when anything is not as it was, **Alpha stays closed and a person decides.** `undo` says what it
@@ -110,6 +110,8 @@ removed again. A list of removals kept elsewhere does not exist yet.
 - The server may use 384 MB. It used 112 MB at most in practice with a small amount of data.
 - It allows 60 connections. Each app has its own share. Alpha's share is 5 and the website uses 3.
 - While the Mac sleeps, the database and everything that uses it are down.
+- If the database is lost while a web update is under way, `undo` refuses until that update's own
+  note is settled by hand. That has no command yet. Pause updates before any work here.
 - One server means one fault can stop every app on it. Add an app only after its own practice run.
 
 ## What the practice run cannot show
