@@ -39,6 +39,27 @@ bash tools/cloud-setup.sh     # in this repository's folder, under /workspace
 Open a new connection afterwards, so that it finds the new tools. To have every new task do this by itself, run that
 same line in the environment's install script.
 
+### Claude Code on the Codex machine
+
+1. Under **Additional allowed domains** add `api.anthropic.com`, `claude.ai` and `platform.claude.com`. Only machines
+   made after that can reach them.
+2. Add this to the install script. It names one version, so that every machine gets the same one:
+
+```shell
+export PATH="$PATH:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin"
+npm install --global --prefix "$HOME/.local" --no-fund --no-audit @anthropic-ai/claude-code@2.1.358
+```
+
+3. Connect over SSH, run `claude` in the project's folder and sign in yourself. Every new machine asks again. The
+   sign-in stays on that machine, where Codex could read it, so sign out with `/logout` when you finish.
+
+The install is tested. Signing in and asking Claude something there is not.
+
+### More than one repository
+
+An environment can hold several. Codex offers only those its GitHub connection may see, so a new private repository has
+to be added on GitHub first, in the settings of the Codex app there. Then choose **Manage** beside **Repositories**.
+
 A profile belongs to one task's machine. Codex keeps a task's files for up to seven days after you last used the task,
 so later you can need a new task and profile. Cloud tasks use your ChatGPT plan's allowance. OpenAI's
 [guide](https://learn.chatgpt.com/docs/environments/cloud-environments) does not say whether an open SSH connection
