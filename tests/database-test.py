@@ -846,19 +846,36 @@ class Releases(unittest.TestCase):
     def test_the_site_script_never_replaces_a_backup(self):
         text = (ROOT / "local/course/control.sh").read_text()
         body = text[text.index("backup() {"):text.index("storage() {")]
-        for answer, older, works in (("echo data", False, True), ("echo data", True, False), ("echo half; false", False, False)):
-            with self.subTest(answer, older=older), tempfile.TemporaryDirectory() as tmp:
-                if older:
-                    (Path(tmp) / "course.dump.same").write_text("older")
+        for answer, works, left in (("echo data", True, ["data\n"]), ("echo half; false", False, []), ("echo half; kill -9 $$", False, ["", "half\n"])):
+            with self.subTest(answer), tempfile.TemporaryDirectory() as tmp:
+                older = Path(tmp) / "course.dump.older"
+                older.write_text("older")
                 script = f"""set -euo pipefail; ns=local-course profile=postgres
-                    mktemp() {{ : >"$BACKUP/.part.same"; echo "$BACKUP/.part.same"; }}
+                    ln() {{ return 1; }}  # some outside drives cannot do this
                     kubectl() {{ if [[ "$*" == *pg_dump* ]]; then {answer}; else cat >/dev/null; fi; }}
                     {body}
                     backup"""
                 done = subprocess.run(["bash", "-c", script], env={**os.environ, "BACKUP": tmp}, capture_output=True, text=True)
                 self.assertEqual(done.returncode == 0, works, done.stderr)
-                self.assertEqual({p.name: p.read_text() for p in Path(tmp).iterdir()},
-                                 {"course.dump.same": "older"} if older else {"course.dump.same": "data\n"} if works else {})
+                self.assertEqual(older.read_text(), "older")
+                found = {p.name: p.read_text() for p in Path(tmp).iterdir() if p != older}
+                self.assertEqual(sorted(found.values()), left)
+                self.assertTrue(all(name.startswith(".part.") for name, text in found.items() if text == "half\n"), found)
+
+    def test_the_site_script_takes_a_new_name_before_it_copies(self):
+        """If the name is taken, `mktemp` stops here, and nothing was written over the older backup."""
+        text = (ROOT / "local/course/control.sh").read_text()
+        body = text[text.index("backup() {"):text.index("storage() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "course.dump.older").write_text("older")
+            script = f"""set -euo pipefail; ns=local-course profile=postgres
+                mktemp() {{ return 1; }}
+                kubectl() {{ echo data; }}
+                {body}
+                backup"""
+            done = subprocess.run(["bash", "-c", script], env={**os.environ, "BACKUP": tmp}, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual([p.read_text() for p in Path(tmp).iterdir()], ["older"])
 
     def test_the_site_script_copies_the_database_in_use(self):
         text = (ROOT / "local/course/control.sh").read_text()

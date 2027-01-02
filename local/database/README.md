@@ -78,9 +78,13 @@ says so. Look first, and add it to that one run only when the answer is the one 
 Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it. It
 refuses when anyone changed that copy since the `undo`.
 
-A change of storage never changes the release job's receipt. So Beta cannot take the running
-version after a move or an `undo`. It waits for the next tested build, as
-[the release guide](../course/RELEASES.md#opting-alpha-into-azure-tables) explains.
+A change of storage never changes the release job's receipt. So after a move, Beta cannot take the
+running version. It waits for the next tested build, as
+[the release guide](../course/RELEASES.md#opting-alpha-into-azure-tables) explains. After an `undo`
+with no new version in between, Alpha is again exactly what the receipt describes, so it counts again.
+
+**Not ready for a real move.** Going back is practised with made-up data, and a review still found
+points to fix first. The move stays switched off until they are fixed and reviewed again.
 
 ## Backups
 

@@ -113,17 +113,17 @@ backup() {
     database=drill_alpha
     saves_in_shared || return 1
   fi
-  # A copy that was cut off keeps a name nothing counts as a backup.
-  part=$(mktemp "$BACKUP/.part.XXXXXXXX")
-  target="$BACKUP/${ns#local-}.dump.${part##*.}"
+  # The name is taken first, so it can never be an older backup's. Until the copy is whole and checked, that file is
+  # empty and the copy has a name nothing counts as a backup.
+  target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
+  part="$BACKUP/.part.${target##*.}"
   if ! kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$part" ||
     ! kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$part" >/dev/null ||
-    ! ln -- "$part" "$target"; then  # a new name only, so an older backup is never replaced
-    rm -f -- "$part"
+    ! mv -f -- "$part" "$target"; then
+    rm -f -- "$part" "$target"
     echo 'Database backup failed. Keep the current image.' >&2
     return 1
   fi
-  rm -f -- "$part"
   echo "Backup written to $target"
 }
 
