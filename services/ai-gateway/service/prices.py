@@ -57,6 +57,22 @@ def _gemini(input: int, cache_read: int, output: int) -> Rates:
 # OpenAI's own limit for a long prompt, for every model below that has one.
 _LONG = 272_000
 
+# What a person sees when they choose one: the model's own name, then the company their text goes to.
+COMPANIES = {"anthropic": "Anthropic", "openai": "OpenAI", "foundry": "Microsoft", "google": "Google"}
+NAMES = {
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "claude-sonnet-5-6": "Claude Sonnet 5.6",
+    "claude-opus-5-6": "Claude Opus 5.6",
+    "openai/gpt-6-luna": "GPT-6 Luna",
+    "openai/gpt-6.1-terra": "GPT-6.1 Terra",
+    "openai/gpt-6.2-sol": "GPT-6.2 Sol",
+    "openai/gpt-6.3-astra": "GPT-6.3 Astra",
+    "openai/gpt-5.4-mini": "GPT-5.4 mini",
+    "foundry/gpt-5.4-mini": "GPT-5.4 mini (Foundry)",
+    "google/gemini-3.8-flash": "Gemini 3.8 Flash",
+    "google/gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+}
+
 PRICES: dict[str, Price] = {
     "claude-haiku-5-5": Price(
         Rates(100, 125, 200, 10, 500), long=Rates(500, 625, 1000, 50, 2500), threshold=100_000

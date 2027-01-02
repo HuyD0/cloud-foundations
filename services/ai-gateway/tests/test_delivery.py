@@ -431,18 +431,20 @@ def test_full_delivery_rechecks_after_consent(monkeypatch, prepared, tmp_path, c
         assert "stop-connector" not in events and control.release().name == OLD
 
 
-def test_watch_only_hands_off_a_passing_change_in_a_clean_checkout(installed, monkeypatch, tmp_path):
+@pytest.mark.parametrize("changed", ["local/gateway/runtime.py", "ai-gateway/models.auto.tfvars"])
+def test_watch_only_hands_off_a_passing_change_in_a_clean_checkout(installed, monkeypatch, tmp_path, changed):
     revisions = iter([OLD, NEW, NEW])
     monkeypatch.setattr(delivery, "evidence", lambda: (next(revisions), 5, 1))
     monkeypatch.setattr(delivery.time, "sleep", lambda _: None)
     monkeypatch.setattr(delivery.tempfile, "mkdtemp", lambda **_: str(tmp_path / "review"))
     (tmp_path / "review").mkdir()
     steps = []
-    monkeypatch.setattr(delivery, "git", lambda *a: steps.append(a) or "local/gateway/runtime.py")
+    monkeypatch.setattr(delivery, "git", lambda *a: steps.append(a) or changed)
     monkeypatch.setattr(delivery, "confirm", lambda words: steps.append((words,)))
     monkeypatch.setattr(delivery, "subprocess", SimpleNamespace(run=lambda args, **kw: steps.append(
         (tuple(args), kw["cwd"], kw["check"]))))
     delivery.watch()
+    assert control.MODELS in steps[2]  # a change to the models alone is a new release too
     assert steps[3] == ("prepare " + NEW[:12],)
     assert steps[4][:3] == ("worktree", "add", "--quiet") and steps[4][-1] == NEW
     assert steps[5] == (("make", "-s", "gateway-deliver"), tmp_path / "review/candidate", True)
@@ -463,3 +465,35 @@ def test_public_probe_blocks_exposed_identity_and_redirects(monkeypatch, respons
     monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
     with pytest.raises(delivery.Hold, match="public access"):
         delivery.public()
+
+
+def test_a_release_holds_the_models_of_its_own_commit(monkeypatch, tmp_path):
+    """Stage for real from a small repository, then compare as a delivery does."""
+    import subprocess
+
+    repo, root = tmp_path / "repo", tmp_path / "root"
+    source = Path(control.__file__).resolve().parents[2]
+    for name in ("local/gateway", "services/ai-gateway/service"):
+        (repo / name).mkdir(parents=True)
+    for name in ("local/gateway/runtime.py", "services/ai-gateway/service/prices.py", control.MODELS):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes((source / name).read_bytes())
+    git = ("git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test")
+    for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "x", "--no-verify")):
+        subprocess.run((*git, *args), check=True, capture_output=True)
+    for path in (root, root / "releases"):
+        path.mkdir(mode=0o700)
+    real = control.run
+    monkeypatch.setattr(control, "run", lambda *a, **kw: real(*a, **kw) if a[0] == "git" else b"")
+    monkeypatch.setattr(control, "REPO", repo)
+    release = control.stage(repo, root)
+    kept = json.loads((release / "models.json").read_text())
+    assert kept == control.provision.chosen((source / control.MODELS).read_text()) and len(kept["choices"]) > 1
+    monkeypatch.setattr(delivery, "git", lambda *a: real("git", "-C", repo, *a).decode().strip())
+    delivery.files(release)
+    (release / "models.json").write_text("{}")
+    with pytest.raises(delivery.Hold):
+        delivery.files(release)
+    (release / "models.json").unlink()
+    with pytest.raises((delivery.Hold, OSError)):
+        delivery.files(release)

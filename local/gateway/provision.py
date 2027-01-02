@@ -88,6 +88,32 @@ def prepare(root, repo, host):
     renew(root)
 
 
+def chosen(text):
+    """The models in ai-gateway/models.auto.tfvars, which is plain enough to read without Terraform.
+
+    Anything it cannot read stops it. A line passed over here would still count in Azure.
+    """
+    text = "\n".join(re.sub("(#|//).*", "", line) for line in text.splitlines())
+    name = r'"[a-z0-9][a-z0-9./-]*"'
+    feature = rf'(?:"[a-z0-9-]+"|[a-z][a-z0-9-]*)\s*[=:]\s*{name}'
+    whole = re.fullmatch(
+        rf"""\s*models\s*=\s*\{{
+        \s*default\s*=\s*({name})\s*
+        choices\s*=\s*\[((?:\s*{name}\s*,?)*)\s*\]\s*
+        by_feature\s*=\s*\{{((?:\s*{feature}\s*,?)*)\s*\}}\s*\}}\s*""",
+        text,
+        re.VERBOSE,
+    )
+    if not whole:
+        raise ValueError("models.auto.tfvars is not in the form this reads")
+    default, choices, features = whole.groups()
+    return dict(
+        default=default.strip('"'),
+        choices=re.findall(r'"([^"]+)"', choices),
+        by_feature=dict(re.findall(r'"?([a-z0-9-]+)"?\s*[=:]\s*"([^"]+)"', features)),
+    )
+
+
 def renew(root):
     path = root / "identity.tfvars.json"
     data = json.loads(private(path).read_bytes())

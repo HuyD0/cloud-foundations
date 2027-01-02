@@ -23,6 +23,10 @@ GATEWAY_APPS, and day_usd is a daily limit apart from that app's own:
     {"tenant_id": "...", "audience": "...", "client_id": "...",
      "scope": "Gateway.Test", "role": "Gateway.Tester", "app": "play", "day_usd": 1}
 
+GATEWAY_CHOICES is a JSON list, and optional: the models a person may pick in an
+app's settings. The app names one with each call and it answers, whatever
+GATEWAY_MODELS says. A call that names none keeps the gateway's own choice.
+
 With GATEWAY_APPS unset the gateway is switched off and its paths answer 404.
 """
 
@@ -35,7 +39,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .prices import PRICES
+from .prices import NAMES, PRICES
 from .providers import ConfigError, FoundryConfig, GoogleConfig, OpenAIConfig, split_model
 
 # Each logical name maps to ANTHROPIC_MODEL unless GATEWAY_MODELS (JSON,
@@ -96,6 +100,9 @@ class Settings:
     max_body_bytes: int
     tester: Tester | None = None
     alpha_ids: dict[str, str] = field(default_factory=dict)
+    # What answers when nobody chose, and what may be chosen, in the order shown.
+    default_model: str = ""
+    choices: tuple[str, ...] = ()
 
     @property
     def labs(self) -> set[str]:
@@ -148,6 +155,9 @@ class Settings:
             invalid.append("ANTHROPIC_MODEL")
         elif any(model not in PRICES for model in models.values()):
             invalid.append("GATEWAY_MODELS")
+        choices = _choices(env.get("GATEWAY_CHOICES") or "[]")
+        if choices is None:
+            invalid.append("GATEWAY_CHOICES")
         tester = _tester(env["GATEWAY_TESTER"], apps) if env.get("GATEWAY_TESTER") else None
         if env.get("GATEWAY_TESTER") and tester is None:
             invalid.append("GATEWAY_TESTER")
@@ -161,6 +171,7 @@ class Settings:
         labs = {split_model(model)[0] for model in models.values() if isinstance(model, str)}
         if tester:
             labs.update(split_model(model)[0] for model in tester.test_models.values())
+        labs.update(split_model(model)[0] for model in choices or ())
         if "openai" in labs:
             OpenAIConfig.from_env(env)
         if "foundry" in labs:
@@ -185,6 +196,8 @@ class Settings:
             max_body_bytes=whole("MAX_BODY_BYTES", 8_000_000, 32_000_000),
             tester=tester,
             alpha_ids=alpha_ids or {},
+            default_model=env["ANTHROPIC_MODEL"],
+            choices=choices or (),
         )
         if invalid:
             raise ConfigError([], sorted(set(invalid)))
@@ -237,6 +250,19 @@ def _apps(text: str, default_day_cap: int, default_experiment: str | None) -> di
     if len({app.app_id for app in apps.values()}) != len(apps):
         return {}
     return apps
+
+
+def _choices(text: str) -> tuple[str, ...] | None:
+    """None when anything in it is wrong: every model needs a price and a name to show."""
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, list) or len(value) > 12:
+        return None
+    if not all(isinstance(model, str) and model in PRICES and model in NAMES for model in value):
+        return None
+    return tuple(value) if len(set(value)) == len(value) else None
 
 
 def _unique_object(text: str) -> dict | None:

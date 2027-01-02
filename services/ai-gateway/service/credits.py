@@ -49,6 +49,9 @@ def read(text: str, models: dict[str, str]) -> dict[str, tuple[list[Offer], bool
             raise ValueError
         routes = {}
         for feature, route in data["routes"].items():
+            # BotLane says which model answers, so nothing may send its requests to another.
+            if feature.startswith("botlane-"):
+                raise ValueError
             if feature not in models or set(route) != {"order", "allow_standard"}:
                 raise ValueError
             order, fallback = route["order"], route["allow_standard"]

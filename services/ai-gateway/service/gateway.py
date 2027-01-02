@@ -58,6 +58,14 @@ MARK_REVOKED = "gateway_revoked"
 MARK_UNKNOWN_KEY = "gateway_unknown_key"
 MARK_CUT = "gateway_stream_cut"
 MARK_UNAVAILABLE = "gateway_unavailable"
+# The model that was picked in the app is not one it may use, or cannot do what was asked.
+MARK_NOT_OFFERED = "gateway_model_not_offered"
+MARK_UNSUITABLE = "gateway_model_unsuitable"
+# The lab itself said no: to who we are, to paying, or to the model. Anything else is a failure.
+REFUSALS = frozenset({401, 402, 403, 404})
+
+# Which model the person picked. Absent when they left it to the gateway.
+MODEL_HEADER = "x-gateway-model"
 
 FEATURES = frozenset({"planner", "ask", "capture", "reminder", "explain", "sprint", "test"})
 
@@ -264,16 +272,18 @@ class Gateway:
         }
         _log("refused", **{name: value for name, value in line.items() if value is not None})
 
-    async def _reserve_route(self, checked, caller, record, *, test_model=None):
+    async def _reserve_route(self, checked, caller, record, *, only=None):
         # Only try a different lab *before* dispatch. An uncertain write or response
         # must never lead to a second charge or a second delivery of the prompt.
-        # A provider check has one destination. Credit routes accept only phone names.
-        default = test_model or self.settings.models[checked.logical]
-        offers, fallback = self.routes.get(checked.logical, ([], True))
+        # A provider check has one destination, and so has a model someone picked: they
+        # get that one or an error, never another.
+        routed = only is None and checked.logical in self.routes
+        default = only or self.settings.models[checked.logical]
+        offers, fallback = self.routes[checked.logical] if routed else ([], True)
         for offer in [*offers, *([None] if fallback else [])]:
             model = offer.model if offer else default
             lab, _ = providers.split_model(model)
-            if checked.logical in self.routes:
+            if routed:
                 now = self.clock()
                 if self.paused_until.get(lab, now) > now or (offer and not offer.current(now)):
                     continue
@@ -328,7 +338,17 @@ class Gateway:
                     "this app has no model of that name",
                     reason="model_not_allowed",
                 )
-            model = test_model or self.settings.models[checked.logical]
+            picked = None if test_model else request.headers.get(MODEL_HEADER)
+            # A feature on credit has limits of its own on where it may go, and a pick must not get round them.
+            if picked is not None and (picked not in self.settings.choices or checked.logical in self.routes):
+                raise Problem(
+                    400,
+                    "invalid_request_error",
+                    f"{MARK_NOT_OFFERED}: choose another model",
+                    reason="model_not_offered",
+                )
+            only = test_model or picked
+            model = only or self.settings.models[checked.logical]
             lab, _ = providers.split_model(model)
         except messages.BadRequest as exc:
             # Our own fixed words, never the caller's (messages.py).
@@ -354,10 +374,11 @@ class Gateway:
 
         try:
             model, lab, body, held = await self._reserve_route(
-                checked, caller, record, test_model=test_model
+                checked, caller, record, only=only
             )
         except messages.BadRequest as exc:
-            raise Problem(400, "invalid_request_error", str(exc), reason=str(exc)) from None
+            words = f"{MARK_UNSUITABLE}: {exc}" if picked else str(exc)
+            raise Problem(400, "invalid_request_error", words, reason=str(exc)) from None
         except CapReached as exc:
             record |= {
                 "outcome": "cap_reached",
@@ -508,7 +529,9 @@ class Gateway:
             stopping = asyncio.get_running_loop().time() >= self._stop_at
             limit = "stopping" if stopping else "time_limit"
             record["outcome"] = exc.kind if isinstance(exc, messages.Cut) else limit
-            error = _envelope("api_error", f"{MARK_CUT}: the answer stopped early", request_id)
+            # Name the company only when it is the one that stopped.
+            who = "the answer" if stopping else f"provider {record['provider']}"
+            error = _envelope("api_error", f"{MARK_CUT}: {who} stopped early", request_id)
             yield b"event: error\ndata: " + json.dumps(error).encode() + b"\n\n"
         except Exception as exc:  # noqa: BLE001 - the server would log its message
             provider_done()
@@ -574,9 +597,18 @@ class Gateway:
 
     def _refusal(self, exc: Exception, lab: str, *, pause_routes: bool) -> Problem:
         if isinstance(exc, TimeoutError):
-            return _unavailable("the model did not answer in time", 504)
+            if asyncio.get_running_loop().time() >= self._stop_at:
+                return _unavailable("the gateway is restarting", 504)
+            return _unavailable(f"provider {lab} did not answer in time", 504)
+        if isinstance(exc, providers.ProviderError):
+            # The lab's own sign-in, before the call.
+            if exc.status == 429:
+                return Problem(429, "rate_limit_error", f"provider {lab} is busy")
+            said_no = exc.status == 400 or exc.status in REFUSALS
+            return _unavailable(f"provider {lab} {'refused' if said_no else 'did not answer'}")
         if not isinstance(exc, messages.Refused):
-            return _unavailable("the gateway could not sign in to the model provider")
+            # Our own sign-in or a fault here. The lab was never asked, so it is not named.
+            return _unavailable("the gateway could not prepare the request")
         if exc.status == 401:
             self.tokens.forget(lab)
         busy = exc.status in (429, 529) or exc.kind in ("overloaded_error", "rate_limit_error")
@@ -591,13 +623,15 @@ class Gateway:
                 self.paused_until[lab] = max(until, self.paused_until.get(lab, until))
             headers = {"Retry-After": retry} if retry.isascii() and retry.isdigit() else {}
             if exc.status == 429 or exc.kind == "rate_limit_error":
-                return Problem(429, "rate_limit_error", "the model provider is busy", headers)
-            return Problem(529, "overloaded_error", "the model provider is busy", headers)
+                return Problem(429, "rate_limit_error", f"provider {lab} is busy", headers)
+            return Problem(529, "overloaded_error", f"provider {lab} is busy", headers)
         if exc.status in (400, 413) and exc.kind in ("invalid_request_error", "request_too_large"):
             # This is also how the lab says that its own monthly limit is used
             # up. The two cannot be told apart without reading its message.
-            return Problem(400, "invalid_request_error", "the model provider refused the request")
-        return _unavailable("the model provider did not answer", 502)
+            return Problem(400, "invalid_request_error", f"provider {lab} refused the request")
+        # The app tells these two apart by the words after the lab's name.
+        said_no = exc.status in REFUSALS or exc.kind in ("billing_error", "enforced_spend_limit_reached")
+        return _unavailable(f"provider {lab} {'refused' if said_no else 'did not answer'}", 502)
 
 
 class _Reply(StreamingResponse):
@@ -880,6 +914,27 @@ async def _status(gateway: Gateway, request: Request, request_id: str) -> Respon
     )
 
 
+async def _models(gateway: Gateway, request: Request, request_id: str) -> Response:
+    """What may be picked in the app's settings. Costs nothing."""
+    await gateway.caller(request, phone_only=True)
+    settings = gateway.settings
+    return _json({
+        "default": settings.default_model,
+        "models": [
+            {
+                "id": model,
+                "name": prices.NAMES[model],
+                "company": prices.COMPANIES[providers.split_model(model)[0]],
+                # US dollars per million tokens, for a prompt of ordinary length.
+                "input_usd": prices.PRICES[model].rates.input / 1000,
+                "cached_usd": prices.PRICES[model].rates.cache_read / 1000,
+                "output_usd": prices.PRICES[model].rates.output / 1000,
+            }
+            for model in settings.choices
+        ],
+    })
+
+
 async def _usage(gateway: Gateway, request: Request, request_id: str) -> Response:
     """How answers from the phone's own model went (usage.py). Costs no model money."""
     caller = await gateway.caller(request, phone_only=True)
@@ -924,6 +979,11 @@ async def session(request: Request) -> Response:
 @router.get("/status")
 async def status(request: Request) -> Response:
     return await _answer(request, "status", _status)
+
+
+@router.get("/models")
+async def models(request: Request) -> Response:
+    return await _answer(request, "models", _models)
 
 
 @router.post("/ai-gateway/anthropic/v1/messages")

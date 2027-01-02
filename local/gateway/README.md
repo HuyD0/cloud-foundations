@@ -161,6 +161,25 @@ both certificates are valid. To revert, run `make gateway-revert-cert` and resta
 failing within 30 days of expiry. Check monthly. Remove an old public certificate only under a separate
 review after the overlap. The migration guard intentionally refuses deletion.
 
+## Change the models
+
+The models a person can pick in BotLane, and the one that answers until they do, are in
+[`models.auto.tfvars`](../../ai-gateway/models.auto.tfvars). To use a reviewed change on the Mac:
+
+1. Merge the change, update the checkout and run `make gateway-stage`. The choices are copied from that commit into
+   the new release. Nothing changes for the phones yet, and no model is asked.
+2. **With installation approval**, run `make gateway-install`, then `make gateway-connect` and `make gateway-check`.
+   The install first checks that the release could start with these models and the saved settings. If not, it stops
+   there and the running gateway stays. Models in Foundry can't be offered here yet, as the Mac has no settings for them.
+   The first release with `GET /models` also adds that address to the tunnel, which `gateway-connect` writes. Use these
+   steps for it rather than `make gateway-deliver`, which refuses a changed tunnel.
+3. Open Settings › AI & Models › Model on a phone. The list should show. That is free.
+
+To go back, run `make gateway-rollback`, then `make gateway-connect` from the earlier checkout. Each release keeps its
+own models. A release from before the setting ignores what people picked: BotLane notices that another model
+answered, says so and doesn't use the answer, but the request was sent and paid for. Until the gateway is updated
+again, choose **Cheapest available** in BotLane.
+
 ## Check one provider from a computer
 
 **Off by default.** Use this when a phone normally asks one provider and you need to check

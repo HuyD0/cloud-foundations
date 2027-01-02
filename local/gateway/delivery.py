@@ -88,7 +88,7 @@ def watch():
             git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", sha)
             git("merge-base", "--is-ancestor", old, sha)
             paths = git("diff", "--name-only", old, sha, "--",
-                        "local/gateway", "services/ai-gateway/service")
+                        "local/gateway", "services/ai-gateway/service", host.MODELS)
             if any(not name.endswith(".md") for name in paths.splitlines()):
                 break
         time.sleep(90)
@@ -122,6 +122,9 @@ def files(folder):
         for name in expected:
             data = host.run("git", "-C", host.REPO, "show", f"{sha}:{base}/{name}")
             require(private(target / name).read_bytes() == data, "Staged file changed.")
+    # A release from before the choices has none, and does not look for it.
+    if b"models.json" in private(folder / "runtime.py").read_bytes():
+        require(private(folder / "models.json").read_bytes() == host.models(sha), "Staged file changed.")
 
 
 def fingerprint():
