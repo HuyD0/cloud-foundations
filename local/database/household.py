@@ -235,9 +235,7 @@ class Service:
         self.ops.preflight(self.host)
 
     def choose(self, name):
-        text = json.dumps({"store": name}).encode()
-        self.pointer.with_suffix(".tmp").unlink(missing_ok=True)
-        self.ops.save(self.pointer, text)
+        self.ops.save(self.pointer, json.dumps({"store": name}).encode())
 
     def put_away(self, keep):
         """This move's own settings. They only open a database that is shut or gone by now."""
@@ -483,8 +481,14 @@ def undo(service, kube, home, backups, agreed=None):
     ready(service, now_, told)
     agents = plists(now_)
     shape, opened, used = service.ask("shape"), (now_ / "opened").exists(), (now_ / "back").exists()
-    outcome, tunnel = "before", service.ops.TUNNEL
+    outcome, tunnel = (now_ / "back").read_text() if used else "before", service.ops.TUNNEL
     with alone(service):
+        if not opened and not used and (service.ops.active_store() == service.settings or list(now_.glob("newest-*.json"))):
+            # Nobody was let in, but Family Hub's own sign-out of a lost phone already works on the new database.
+            try:
+                opened = not own(kube, now_) or contents(kube, shape)[0] != json.loads((now_ / "azure.json").read_bytes())
+            except (pg.Refused, OSError, subprocess.SubprocessError):
+                opened = True
         if opened and not used:
             if service.ops.registered(tunnel) and agreed is None:
                 # While people still use it. A question now leaves the list open.
@@ -512,7 +516,7 @@ def undo(service, kube, home, backups, agreed=None):
             service.use_azure(now_)
             service.website(agents[service.ops.WEB], service.azure)
             require(used or not opened or service.ask("same", path), "Azure changed while the website started. The list stays closed.")
-            note(now_, "back")  # from here on, someone may be saving in Azure again
+            note(now_, "back", outcome.encode())  # from here on, someone may be saving in Azure again
         doors_open(service, home, agents)
         try:
             # `move` started without this database and holds the lock, so whatever has this name now came from it.
@@ -524,6 +528,7 @@ def undo(service, kube, home, backups, agreed=None):
         except (pg.Refused, OSError, subprocess.SubprocessError):
             print("The shared database did not answer. The list does not need it any more.")
         control.in_use(backups, DB, False)
+        control.unfinished(backups, DB).unlink(missing_ok=True)
         now_.rename(home / f"undone-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
         pg.settle(home)
     return outcome
@@ -565,11 +570,16 @@ def restore(service, kube, home, backups):
         if (now_ / "restoring").exists() and not gone(kube):  # an earlier restore was cut off. It began without this database, and nobody was let in since
             pg.sql(kube, f"DROP DATABASE {DB} WITH (FORCE)")
         require(gone(kube), "The database is still here. Nothing was changed. If it is damaged, ask for help before anything is deleted.")
-        place = Path(backups) / DB
-        saved = max((path for path in (place.iterdir() if place.is_dir() else []) if control.taken(path) and path.stat().st_size), key=control.taken, default=None)
-        require(saved, "There is no backup. Use undo to go back to Azure's older copy.")
+        place, chosen = Path(backups) / DB, now_ / "restore-from"
+        if not chosen.exists():
+            saved = max((path for path in (place.iterdir() if place.is_dir() else []) if control.taken(path) and path.stat().st_size), key=control.taken, default=None)
+            require(saved, "There is no backup. Use undo to go back to Azure's older copy.")
+            note(now_, saved.name, saved.read_bytes())
+            note(now_, chosen.name, saved.name.encode())
+        saved = now_ / chosen.read_text()  # every try uses this one copy, whatever happens to the others
         shut(service, home)
         note(now_, "restoring")
+        note(place, control.unfinished(backups, DB).name)  # no nightly copy of a half restored database
         for login in (SHOP, SIGN_IN):
             pg.sql(kube, f"DROP ROLE IF EXISTS {login}")
         passwords = control.add(kube, DB)
@@ -589,7 +599,9 @@ def restore(service, kube, home, backups):
         service.website(agents[service.ops.WEB], service.settings)
         done = prove(service, kube, shape, home, backups, began)
         note(now_, "restored")
-        (now_ / "restoring").unlink()
+        chosen.unlink()
+        control.unfinished(backups, DB).unlink(missing_ok=True)
+        (now_ / "restoring").unlink()  # last: until then `restore` has to run again
         return {**done, "made": control.taken(saved).isoformat()}
 
 
@@ -636,9 +648,15 @@ def reach(action):
         yield kube
 
 
+def told_open(service, where):
+    """Says so only when the public address answers too."""
+    require(service.ops.reachable(service.host), f"The list runs on {where} and is open, but its public address does not answer yet. Nothing has to be "
+            "undone. Check with make family-hub-check in a few minutes.")
+
+
 SAYS = {"before": "Nobody had been let in on the shared database, so Azure was still right.",
-        "all": "Everything saved since the move went back too, and whoever signed out stays signed out.",
-        "signed out": "Everything saved since the move went back too. Everyone signs in again.",
+        "all": "What was saved since the move went back too, except what undo said it would leave out, and whoever signed out stays signed out.",
+        "signed out": "What was saved since the move went back too, except what undo said it would leave out. Everyone signs in again.",
         "lost": "It is the copy from the moment of the move. What was saved since is missing. Everyone signs in again."}
 
 
@@ -669,11 +687,13 @@ def main():
             print("Copied and compared:", move(service, kube, HOME, backups), "\nThe list is still closed. Run open or undo.")
         elif args.action == "open":
             reopen(service, kube, HOME, backups)
+            told_open(service, "the shared database")
             print(f"The list is open and saves in the shared database. Azure's copy was not changed, and no longer changes. Keep it at least {DAYS} days.")
         elif args.action == "restore":
             print("Restored and compared:", restore(service, kube, HOME, backups), "\nThe list is still closed. Run open or undo.")
         else:
-            print("The list is back on Azure.", SAYS[undo(service, kube, HOME, backups, args.agreed)])
+            print("The list runs on Azure again.", SAYS[undo(service, kube, HOME, backups, args.agreed)])
+            told_open(service, "Azure")
 
 
 if __name__ == "__main__":

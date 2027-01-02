@@ -235,6 +235,65 @@ class Move(unittest.TestCase):
         self.assertEqual(json.loads((self.it.ops.ROOT / "postgres.json").read_bytes()), {"port": 56432})
         self.assertFalse(self.it.open_)
 
+    def test_a_phone_signed_out_before_open_stays_out(self):
+        self.it.move()
+        self.it.there["identity"]["browser_sessions"] = []  # Family Hub's own sign-out of a lost phone
+        with self.assertRaisesRegex(SystemExit, "changed since they were tested"):
+            self.it.open()
+        self.assertEqual(self.it.undo(), "all")
+        self.assertEqual(self.it.azure["identity"]["browser_sessions"], [])
+        self.assertIn("web.tunnel", self.running())
+
+    def test_a_server_lost_before_open_asks_too(self):
+        self.it.move()
+        self.it.there = None
+        said, code = self.it.code(self)
+        self.assertIn("is lost", said)
+        self.assertEqual(self.it.undo(code), "lost")
+
+    def test_a_sign_out_before_open_survives_an_undo_that_is_cut_off(self):
+        for half in ("identity", "shopping"):
+            with self.subTest(half):
+                self.it = Fake(self)
+                self.it.move()
+                self.it.there["identity"]["browser_sessions"], self.it.there["shopping"]["sequence"] = [], 13
+                self.it.cut = half
+                with self.assertRaises(SystemExit):
+                    self.it.undo()
+                self.it.cut = None
+                self.assertEqual(self.it.undo(), "all")
+                self.assertEqual(self.it.azure["identity"]["browser_sessions"], [])
+
+    def test_a_repeat_tells_what_the_first_try_did(self):
+        self.it.move()
+        self.it.open()
+        with patch.object(household, "doors_open", side_effect=pg.Stop("cut")), self.assertRaises(SystemExit):
+            self.it.undo()
+        self.assertEqual(self.it.undo(), "all")
+
+    def test_every_try_to_restore_uses_the_same_backup(self):
+        self.it.move()
+        self.it.open()
+        good, = (self.it.backups / household.DB).glob("*.dump")
+        self.it.there, sent = None, []
+        kube = SimpleNamespace(run=MagicMock(side_effect=lambda *a, data=None, **k: sent.append(data) or (_ for _ in ()).throw(OSError())))
+        with patch.object(pg, "sql", lambda *a: "0"), self.assertRaises(OSError):
+            household.restore(self.it.service, kube, self.it.home, self.it.backups)
+        self.assertTrue(control.unfinished(self.it.backups, household.DB).exists())
+        pg.write_private(good.with_name("2098-01-01T000000Z.dump"), b"half restored")
+        with patch.object(household, "gone", lambda kube: True), patch.object(pg, "sql", lambda *a: "0"), self.assertRaises(OSError):
+            household.restore(self.it.service, kube, self.it.home, self.it.backups)
+        self.assertEqual(sent, [b"copy", b"copy"])
+        with self.assertRaisesRegex(SystemExit, "did not finish"):
+            self.it.open()
+
+    def test_open_is_only_said_when_the_public_address_answers(self):
+        self.it.ops.reachable = lambda host: False
+        with self.assertRaisesRegex(SystemExit, "does not answer yet"):
+            household.told_open(self.it.service, "Azure")
+        self.it.ops.reachable = lambda host: True
+        household.told_open(self.it.service, "Azure")
+
     def test_a_cut_off_move_can_be_undone_and_started_again(self):
         self.it.cut = "copy"
         with self.assertRaises(pg.Refused):
@@ -424,6 +483,38 @@ class Rules(unittest.TestCase):
         self.assertEqual(household.everyone_out(made_up(), 50)["shopping"]["sequence"], 50)
 
 
+class Backups(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / "backups"
+        pg.private_folder(self.folder)
+        self.kube = SimpleNamespace(run=lambda *a, **k: b"head\n/data 1 1 99999999 1% /data\n")
+
+    def test_a_half_restored_database_is_not_copied_and_the_others_are(self):
+        pg.private_folder(self.folder / "family_hub")
+        control.unfinished(self.folder, "family_hub").touch()
+        made = MagicMock(side_effect=lambda kube, db, folder, now: pg.private_folder(folder / db) / "x")
+        with patch.object(control, "databases", lambda k: ["drill_alpha", "family_hub"]), patch.object(control, "backup_one", made), \
+                patch.object(control, "needed", lambda f: set()):
+            good, failed = control.backup(self.kube, self.folder)
+        self.assertEqual((len(good), failed, [call.args[1] for call in made.call_args_list]), (1, ["family_hub"], ["drill_alpha"]))
+
+    def test_a_trial_that_was_cut_off_does_not_stop_the_next_copy(self):
+        said = []
+
+        def sql(kube, text, *_):
+            said.append(text)
+            return "drill_alpha_trial_0123abcd" if "datname ~" in text else ""
+        t = MagicMock()
+        t.__enter__.return_value.run.return_value = ""
+        with patch.object(control, "sql", sql), patch.object(control, "talk", lambda *a: t), patch.object(pg, "fingerprint", lambda t: "same"):
+            control.backup_one(SimpleNamespace(run=lambda *a, **k: b"copy"), "drill_alpha", self.folder, datetime(2027, 1, 2, tzinfo=timezone.utc))
+        drops = [line for line in said if line.startswith("DROP")]
+        self.assertEqual(drops[0], "DROP DATABASE drill_alpha_trial_0123abcd WITH (FORCE)")
+        self.assertTrue(all("_trial_" in line for line in drops))
+
+
 class FamilyCommands(unittest.TestCase):
     """Family Hub's own commands, once the shared database is a choice."""
 
@@ -461,6 +552,16 @@ class FamilyCommands(unittest.TestCase):
                     self.ops.main()
                 act.assert_not_called()
 
+    def test_a_file_cut_off_while_it_was_written_never_stops_the_next_try(self):
+        path = self.root / "agent.plist"
+        path.with_suffix(".tmp").write_bytes(b"half")
+        self.ops.save(path, b"old")
+        with patch.object(self.ops.os, "fsync", side_effect=OSError), self.assertRaises(OSError):
+            self.ops.save(path, b"new")
+        self.assertEqual(path.read_bytes(), b"old")
+        self.ops.save(path, b"new")
+        self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777), (b"new", 0o600))
+
     def test_the_bridge_knows_two_places_only(self):
         code = ROOT / "local/family-hub/bridge.py"
         for words in (["data", "56432"], ["kube-system", "56433"], ["data"]):
@@ -469,13 +570,24 @@ class FamilyCommands(unittest.TestCase):
             self.assertIn(b"KeyError", done.stderr)
 
 
+class InStep(unittest.TestCase):
+    def test_only_a_kept_door_list_may_be_extra(self):
+        old = {"kind": "ConfigMap", "name": "door-list-old", "status": "OutOfSync", "requiresPruning": True}
+        good = {"sync": {"status": "OutOfSync", "revision": "new"}, "health": {"status": "Healthy"}, "resources": [old, {"kind": "Service", "name": "postgres", "status": "Synced"}]}
+        self.assertTrue(control.in_step(good, "new"))
+        self.assertTrue(control.in_step({**good, "sync": {"status": "Synced", "revision": "new"}, "resources": []}, "new"))
+        for bad in ({**good, "sync": {"status": "OutOfSync", "revision": "old"}}, {**good, "health": {"status": "Degraded"}}, {**good, "resources": []},
+                    {**good, "resources": [old, {"kind": "Deployment", "name": "postgres", "status": "OutOfSync"}]}, {}):
+            self.assertFalse(control.in_step(bad, "new"))
+
+
 class Upgrade(unittest.TestCase):
     """The installed server gets the new door list, or the old one comes back."""
 
     def setUp(self):
         self.pins = []
         self.kube = SimpleNamespace()
-        for name, what in (("wait_ready", lambda *a: None), ("keep_disk", lambda *a: None), ("doors", lambda *a: ["old"]), ("check_apart", lambda *a: None),
+        for name, what in (("wait_ready", lambda *a: None), ("keep_disk", lambda *a: None), ("doors", lambda *a: ["old"]), ("check_apart", lambda *a: None), ("keep_lists", lambda *a: None),
                            ("databases", lambda *a: ["drill_alpha"]), ("aim", lambda kube, repo, pin: self.pins.append(pin) or "old-pin")):
             fake = patch.object(control, name, what)
             fake.start()

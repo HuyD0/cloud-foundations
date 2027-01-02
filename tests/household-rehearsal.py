@@ -307,12 +307,18 @@ DOCKER_CONFIG='{os.environ["DOCKER_CONFIG"]}' exec '{docker}' --context desktop-
                     found = kube.get(self.control.APP, "shared-database", ns="argocd")
                     pin = found["spec"]["source"]["targetRevision"]
                     if pin != done:
-                        for item in self.server(pin):
+                        items = self.server(pin)
+                        for item in items:
                             kube.run("apply", "-f", "-", data=json.dumps(item).encode())
                         done = pin
+                    # As the real one: a map that is no longer in the folder is out of step, unless it is marked as kept.
+                    mine = {item["metadata"]["name"] for item in items}
+                    extra = [one["metadata"] for one in json.loads(kube.run("get", "configmap", "-o", "json"))["items"]
+                             if one["metadata"]["name"].startswith("door-list-") and one["metadata"]["name"] not in mine]
+                    kept = all(one.get("annotations", {}).get("argocd.argoproj.io/compare-options") == "IgnoreExtraneous" for one in extra)
                     deploy = kube.get("deployment", "postgres")
                     ready = deploy["status"].get("readyReplicas") == 1 and deploy["status"].get("observedGeneration") == deploy["metadata"]["generation"]
-                    status = {"sync": {"status": "Synced", "revision": done}, "health": {"status": "Healthy" if ready else "Progressing"}}
+                    status = {"sync": {"status": "Synced" if kept else "OutOfSync", "revision": done}, "health": {"status": "Healthy" if ready else "Progressing"}}
                     if found.get("status") != status:
                         kube.run("patch", self.control.APP, "shared-database", "--type=merge", "-p", json.dumps({"status": status}), ns="argocd")
                 except (subprocess.SubprocessError, TypeError):

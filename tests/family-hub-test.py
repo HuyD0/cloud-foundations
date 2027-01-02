@@ -176,9 +176,10 @@ class HomeTunnelTests(unittest.TestCase):
                 self.assertEqual(ctl.private(path).read_bytes(), b"two")
                 temp = path.with_suffix(".tmp")
                 temp.symlink_to(path)
-                with self.assertRaises(FileExistsError):
-                    ctl.save(path, b"three")
-                self.assertEqual(path.read_bytes(), b"two")
+                ctl.save(path, b"three")  # what an older, interrupted try left is neither followed nor in the way
+                self.assertTrue(temp.is_symlink())
+                self.assertEqual(path.read_bytes(), b"three")
+                self.assertEqual(ctl.private(path).stat().st_mode & 0o777, 0o600)
             finally:
                 os.umask(previous)
 

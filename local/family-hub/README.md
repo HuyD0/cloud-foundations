@@ -83,7 +83,7 @@ was restored and compared. Azure is only read. The list was closed for about 17 
 practice, plus the time until step 4. Reading real Azure is slower than the stand-in used there.
 
 **Step 4** refuses if a record or Azure changed since step 3, or if the backup is over 26 hours old. If it
-is cut off, run it again.
+is cut off, run it again. It says the list is open only after the public address answered too.
 
 The old PostgreSQL settings are renamed to `postgres-course.json` and kept. That copy on the course's
 server is out of date, and nothing can select it by accident: the new database has its own socket,
@@ -93,7 +93,9 @@ settings and agent. While a move is under way, the install, backup and price com
 
 `make database-family-undo APPROVED=yes` follows one rule: **the store people used last is right.**
 
-- **Before step 4**, Azure is right. Undo starts the list there again and writes nothing to it.
+- **Before step 4**, Azure is right. Undo starts the list there again and writes nothing to it. Only when
+  something did change on the new database, such as an operator signing out a lost phone, does it go back
+  as after step 4, so that phone stays out.
 - **After step 4**, the shared database is right. Undo closes the list, keeps a private copy of Azure's
   older records, and makes Azure the same: items, purchases, sign-outs and the next item number. It
   compares before it opens. Someone who signed out stays signed out.
@@ -112,7 +114,8 @@ only what was described.
 
 **If the database itself is gone**, `make database-family-restore APPROVED=yes` brings back its newest
 backup instead. Everyone signs in again, because that copy could also hold a phone that was signed out
-later. What was saved after that backup is missing. The list stays closed until step 4.
+later. What was saved after that backup is missing. The list stays closed until step 4. If it is cut off,
+run it again: it uses the same backup, and the nightly backup leaves the half restored database alone.
 
 Undo starts the release that ran before the move. If a later release changed the tables, undo stops before
 it closes anything, and the way back needs its own plan. So decide before such a release.

@@ -57,10 +57,21 @@ def private(path):
 
 
 def save(path, content):
-    tmp = path.with_suffix(".tmp")
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-        f.write(content)
-    tmp.replace(path)
+    """Whole or not at all. A new name each time, so one that was cut off never stops the next try."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def settings():
@@ -276,6 +287,18 @@ def probe(host, public=False):
         )
         if status != expected:
             raise ValueError("Unexpected access response for " + path)
+
+
+def reachable(host, seconds=90):
+    """The public address answers as it should, from this Mac out and back in."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return probe(host, public=True) is None
+        except (subprocess.SubprocessError, ValueError, OSError, IndexError):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(3)
 
 
 def preflight(host):

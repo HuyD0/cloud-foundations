@@ -162,7 +162,9 @@ def backup_one(kube, db, folder, now, expected=None):
         before = pg.fingerprint(t)
         require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
-    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE starts_with(datname, '{db}_trial_')") == "0", "A trial database was left behind. Look at it first.")
+    # Every command that makes a trial holds the one lock, so a trial that is still here was cut off, and is only a copy.
+    for left in sql(kube, f"SELECT datname FROM pg_database WHERE datname ~ '^{db}_trial_[0-9a-f]{{8}}$'").splitlines():
+        sql(kube, f"DROP DATABASE {name_ok(left)} WITH (FORCE)")
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
     try:
         sql(kube, nobody_but_named(trial))
@@ -208,6 +210,11 @@ def needed(folder):
     return in_use(folder) | ({"drill_alpha"} if SELECTION.exists() else set())
 
 
+def unfinished(folder, db):
+    """Here while a restore of this database is under way. Until it ends, what is in there is not worth a copy."""
+    return Path(folder) / db / "unfinished"
+
+
 def databases(kube):
     return [db for db in sql(kube, "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1").splitlines() if db in APPS]
 
@@ -222,6 +229,9 @@ def backup(kube, folder, now=None):
     here = databases(kube)
     failed += sorted(needed(folder) - set(here))
     for db in here:
+        if unfinished(folder, db).exists():
+            failed.append(db)  # the good copies stay, and the next restore still finds them
+            continue
         try:
             made.append(backup_one(kube, db, folder, now))
             for path in old_ones(Path(folder) / db):
@@ -286,6 +296,14 @@ def aim(kube, repo, revision):
     return source["targetRevision"]
 
 
+def in_step(status, revision):
+    """Argo CD runs that commit. An older door list that it keeps on purpose is the only thing it may call extra."""
+    sync = status.get("sync", {})
+    extra = [r for r in status.get("resources", []) if r.get("status") != "Synced"]
+    return sync.get("revision") == revision and status.get("health", {}).get("status") == "Healthy" and (
+        sync.get("status") == "Synced" or bool(extra) and all(r.get("requiresPruning") and r["kind"] == "ConfigMap" and r["name"].startswith("door-list-") for r in extra))
+
+
 def settled(kube, revision, wanted, seconds):
     """Wait until Argo CD runs that commit and the server uses that door list. Returns how long nobody could reach it."""
     away, gone = 0.0, None
@@ -300,14 +318,21 @@ def settled(kube, revision, wanted, seconds):
             if gone is not None:
                 away, gone = away + asked - gone, None
             status = kube.get(APP, "shared-database", ns="argocd").get("status", {})
-            if there == wanted and status.get("sync", {}).get("status") == "Synced" and status["sync"].get("revision") == revision \
-                    and status.get("health", {}).get("status") == "Healthy":
+            if there == wanted and in_step(status, revision):
                 wait_ready(kube, 30)
                 return away
         except (Refused, subprocess.SubprocessError):
             gone = asked if gone is None else gone
         time.sleep(0.5)
     raise pg.Stop("The server did not start with the new door list.")
+
+
+def keep_lists(kube):
+    """The list in use stays beside the new one, for the way back. This tells Argo CD that it is meant to."""
+    for name in json.loads(kube.run("get", "configmap", "-o", "json"))["items"]:
+        name = name["metadata"]["name"]
+        if name.startswith("door-list-"):
+            kube.run("annotate", "--overwrite", "configmap", name, "argocd.argoproj.io/compare-options=IgnoreExtraneous")
 
 
 def upgrade(kube, repo, revision, folder, seconds=300):
@@ -320,6 +345,7 @@ def upgrade(kube, repo, revision, folder, seconds=300):
     made, failed = backup(kube, folder)
     require(not failed, "First the backups must work. Nothing was changed: " + ", ".join(failed))
     marks = {db: pg.oid(kube, db) for db in databases(kube)}
+    keep_lists(kube)
     old = aim(kube, repo, revision)
     try:
         away = settled(kube, revision, door_list(), seconds)
@@ -406,7 +432,7 @@ def work(action):
             require(not waiting, "No good backup in the last 26 hours for: " + ", ".join(waiting))
         else:
             made, failed = backup(kube, HOME / "backups")
-            print(f"{len(made)} good backup(s) in {HOME / 'backups'}")
+            print(f"{len(made)} good backup(s) in {str(HOME / 'backups').replace(str(Path.home()), '~', 1)}")
             require(not failed, "Not good: " + ", ".join(failed))
 
 
