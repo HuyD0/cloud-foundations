@@ -55,6 +55,15 @@ resource "azurerm_storage_container" "pipeline_state" {
   container_access_type = "private"
 }
 
+# The state of apps that live in their own repos. It can hold an app's passwords, so no pipeline here is given a role
+# on it, and the gateway's cannot get one. The infrastructure pipeline could give itself one: see pipelines.tf. Against
+# that one the guard is your approval. An app that needs more than that belongs in a subscription of its own.
+resource "azurerm_storage_container" "apps_state" {
+  name                  = "tfstate-apps"
+  storage_account_id    = azurerm_storage_account.state.id
+  container_access_type = "private"
+}
+
 # Copies of the terraform.tfvars files, which Git ignores: 'make settings-save'.
 # Apart from the state, so that the gateway pipeline cannot read them.
 resource "azurerm_storage_container" "settings" {

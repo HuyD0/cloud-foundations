@@ -123,6 +123,18 @@ run "state_storage_is_closed" {
   }
 }
 
+run "apps_state_is_given_to_no_pipeline" {
+  command = plan
+  assert {
+    condition     = azurerm_storage_container.apps_state.name == "tfstate-apps" && azurerm_storage_container.apps_state.container_access_type == "private"
+    error_message = "Apps in other repos keep their state in a private container called tfstate-apps."
+  }
+  assert {
+    condition     = toset(keys(azurerm_role_assignment.infrastructure_state)) == toset(["state", "pipeline_state"])
+    error_message = "It can hold passwords, so the infrastructure pipeline is not given it. It could still give itself access: pipelines.tf."
+  }
+}
+
 run "github_gets_the_ids" {
   command = plan
 
