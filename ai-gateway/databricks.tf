@@ -37,6 +37,9 @@ resource "databricks_schema" "traces" {
   comment       = "Traces from the personal AI gateway"
   owner         = local.admins.name
   force_destroy = true # a destroy drops the trace tables and the traces in them
+
+  # Inheriting the catalog default can start paid jobs even when the gateway is idle.
+  enable_predictive_optimization = "DISABLE"
 }
 
 resource "databricks_entity_tag_assignment" "traces" {

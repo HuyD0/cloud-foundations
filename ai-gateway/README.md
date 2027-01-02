@@ -40,6 +40,7 @@ This repo is public, so the lab IDs and the image go in `terraform.tfvars`, whic
   only when it first makes the app, and leaves it alone afterwards.
 - **Traces.** Each app in `traced_apps` gets an experiment under `/ai-gateway-traces` and four tables
   in `platform_dev.ai_gateway_traces`. The link between the two is fixed when the experiment is made.
+  The gateway opts out of [paid automatic table maintenance](../docs/COSTS.md#gateway-trace-maintenance).
 - **Destroying it deletes the traces, the spend counters and the list of phones.** Phones register again by
   themselves, and one you had turned off can too. The address stays the same. The experiment IDs are new, and
   the gateway is given them by the same `make deploy`.
