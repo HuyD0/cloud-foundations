@@ -421,8 +421,16 @@ def steps(kube, store, module, address, home, backups, base, other):
         expect(pg.sql(kube, "SELECT count(*) FROM pg_namespace WHERE nspname = 'drill'", alpha.DB) == "0", "Something was left behind.")
         before = old()
 
-        def back(**answer):
-            return alpha.undo(site, kube, azure, home, backups, **answer)
+        def back(agreed=None):
+            return alpha.undo(site, kube, azure, home, backups, agreed)
+
+        def asks(words, agreed=None):
+            """It stops, says why, leaves Azure alone and keeps Alpha closed. Returns the code."""
+            before = alpha.exact(azure.read())
+            said = refused(lambda: back(agreed), pg.Stop)
+            expect(words in said and "AGREED=" in said, "It did not ask: " + said)
+            expect(alpha.exact(azure.read()) == before and not site.is_open(), "It went on without an answer.")
+            return said[-12:]
 
         expect(back() is False and old() == before, "Going back changed the old store.")
         expect((base / "alpha-tables.json").exists() and not (base / "alpha-shared.json").exists(), "The wrong storage choice is recorded.")
@@ -443,8 +451,8 @@ def steps(kube, store, module, address, home, backups, base, other):
 
         with patch.object(azure, "read", busy):
             expect("changed during" in refused(lambda: alpha.move(site, kube, azure, home, backups), pg.Stop), "The wrong reason.")
-        refused(back, pg.Stop)  # that late save is not in the note of what Azure held
-        expect(back(looked=True) is False, "It should not count as opened.")
+        code = asks("not as it was")  # that late save is not in the note of what Azure held
+        expect(back(code) is False, "It should not count as opened.")
         alpha.clear(kube, home)
         say("A late save was noticed, and the copy was undone")
 
@@ -509,7 +517,7 @@ def steps(kube, store, module, address, home, backups, base, other):
         with patch.object(pg, "fingerprint", side_effect=lambda t, real=pg.fingerprint, n=iter(range(99)): real(t) + str(next(n))):
             _, bad = control.backup(kube, backups)
             expect(bad == ["drill_alpha", "neighbour"], "A copy that came back different was kept.")
-        expect(pg.sql(kube, "SELECT count(*) FROM pg_database WHERE datname LIKE '%trial'") == "0", "A trial database was left behind.")
+        expect(pg.sql(kube, "SELECT count(*) FROM pg_database WHERE datname LIKE '%trial%'") == "0", "A trial database was left behind.")
         say("A copy made while someone was saving came back the same. A different one was thrown away")
 
         with patch.object(control, "databases", return_value=[]):
@@ -530,6 +538,7 @@ def steps(kube, store, module, address, home, backups, base, other):
         def closed():
             return ops.get("networkpolicy", "course")["spec"].get("ingress", []) == []
 
+        pg.sql(kube, "UPDATE drill.docs SET updated_at = 1700000000 WHERE path = 'study/crowd1'", alpha.DB)  # a whole second is written in another way
         untouched = alpha.exact(old())
         real, left = azure.write, iter(range(3))
 
@@ -544,19 +553,31 @@ def steps(kube, store, module, address, home, backups, base, other):
         shared = store.for_owner("local")
         half = next(e for e in shared._under("/people/") if e["path"] == person(NEW))
         for act in (lambda: shared.update(person(NEW), {"state": "removed", "changed": 5}), lambda: shared.delete(person(NEW))):
+            code = asks("cut off")
             act()
-            expect("someone else" in refused(back, pg.Stop) and closed(), "A removal made between two tries was overwritten.")
+            expect(asks("cut off", code) != code, "An old answer was taken for a new question.")
             store._tables["docs"].upsert_entity(half, mode="replace")
+        code = asks("cut off")
         with patch.object(site, "use_tables", side_effect=ConnectionError):
-            refused(back, ConnectionError)
+            refused(lambda: back(code), ConnectionError)
         expect(closed(), "Alpha opened too early.")
+        kept = json.loads((home / "now/azure-before.json").read_bytes())
+        states = {d["state"] for d in copying.decisions(old()).values()}
+        expect(alpha.exact(kept) == untouched and states == {"removed"}, "After a try that was cut off, someone could still get in.")
+        for step in alpha.steps_to(azure, azure.look(), kept):  # from here, as if this were the first try
+            azure.write(*step)
+        for note in ("trying", "closed", "reset", *(p.name for p in (home / "now").glob("azure-before*.json"))):
+            (home / "now" / note).unlink()
         newest = copying.form(module.TABLES, copying.contents(kube, alpha.DB, module.TABLES))
-        expect(back() is True, "It should count as opened.")
+        pg.sql(kube, "CREATE TABLE drill.more (x int)", alpha.DB)
+        expect("does not know" in refused(back, pg.Stop), "A table that would be left behind was not noticed.")
+        pg.sql(kube, "DROP TABLE drill.more", alpha.DB)
+        expect(back(asks("not running")) is True, "It should count as opened.")
         expect(copying.form(module.TABLES, old()) == newest, "Not everything went back.")
         refused(lambda: alpha.move(site, kube, azure, home, backups), pg.Stop)
         expect(alpha.left_over(kube) and not (home / "now/journal.json").exists(), "A second move touched the records kept from the first.")
-        kept, = home.glob("undone-*/going-back.json")
-        expect(alpha.exact(json.loads(kept.read_bytes())["old"]) == untouched, "Azure's own older records were not kept.")
+        kept, = home.glob("undone-*/azure-before.json")
+        expect(alpha.exact(json.loads(kept.read_bytes())) == untouched, "Azure's own older records were not kept.")
         expect(web.read("local-course.json") == receipt, "The release job's receipt was changed.")
         now = copying.decisions({"docs": alpha.people_rows(store, decode)})
         expect(now[person(ZOE)]["state"] == "removed" and now[person(SAM)]["state"] == "removed", "Someone removed after the move would get back in.")
@@ -568,6 +589,13 @@ def steps(kube, store, module, address, home, backups, base, other):
         refused(lambda: control.check_ways_in(kube, {alpha.DB}), pg.Stop)
         control.check_apart(kube, {"drill_alpha_app": password, "neighbour_app": other})
         expect("no right" in refused(lambda: pg.sql(kube, "SELECT 1", alpha.DB, "drill_alpha_app", password), pg.Refused), "The old login still works.")
+        pg.sql(kube, "CREATE TABLE later (x int)", alpha.DB)
+        expect("changed that database" in refused(lambda: alpha.clear(kube, home), pg.Stop) and alpha.left_over(kube), "A changed copy was deleted.")
+        refused(lambda: pg.sql(kube, "SELECT 1", alpha.DB), pg.Refused)  # it stays shut to everyone until someone looks
+        pg.sql(kube, f"ALTER DATABASE {alpha.DB} ALLOW_CONNECTIONS true")
+        pg.sql(kube, "DROP TABLE later", alpha.DB)
+        alpha.clear(kube, home)
+        expect(not alpha.left_over(kube), "The copy was not cleared.")
         say("Going back survived a dropped connection, kept every newer change, and left removed people and connections out")
 
         used = kube.run("exec", "deploy/postgres", "--", "cat", "/sys/fs/cgroup/memory.peak").decode().strip()

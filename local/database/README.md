@@ -32,12 +32,15 @@ Only `check` and `rehearse` can run without the owner's yes. The rest refuse unt
 
 ## Move Daily Drill's web Alpha
 
-**This is switched off for now.** Alpha is mostly test progress, but it also holds names, emails,
-visits, decisions about who may enter, and personal shopping lists. The `move` command refuses
-until an encrypted copy off this Mac's own disk exists and was restored. That is not built yet.
+**Every step needs the owner's yes.** Alpha is a proof of concept, and the owner accepts that its
+records may be lost. That is why this move does not wait for a copy outside this Mac. It counts for
+this site only: any other app needs an encrypted copy off this Mac's own disk, restored once, before
+it moves. Alpha also holds names, emails, visits and decisions about who may enter. Those stay
+private, and a person who was removed must stay removed.
 
 Before the move: install the server, turn on the nightly backup, and run a Daily Drill
-version that has `DRILL_DB_POOL`. Pause the web updates. The move teaches the update job where
+version that has `DRILL_DB_POOL`. Reinstall the web update job from this checkout, so it knows the
+shared database, then pause it. [The release guide](../course/RELEASES.md) has both commands. The move teaches the update job where
 Alpha saves, so later updates back up the right database.
 
 1. `make database-drill-people COURSE_REPO=… APPROVED=yes` copies who was let in or removed. It
@@ -53,38 +56,45 @@ Alpha saves, so later updates back up the right database.
 3. Look at it. Then `make database-drill-open COURSE_REPO=… APPROVED=yes` lets people in. It refuses if
    the site, its records, its people, its backup or Azure's copy changed since step 2.
 
-`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. A move never
-changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
-Then it carries everything back as it is now and compares it: new progress, shopping lists,
-deletions, and every person or connection that was removed. Meanwhile nobody can write in the
-shared database. Before Alpha opens, it checks the website's version, its administrators, and that
-it saves in the store that was compared. An Alpha that was closed before the move stays closed.
+4. Turn the web updates on again with `python3 -IB local/course/install_release.py resume`, also
+   after an `undo`. It refuses if the installed update job is not the one in this checkout.
 
-If `undo` is interrupted, Alpha stays closed and `undo` can be run again. Each try compares
-everything again and notes each write before and after it. If anyone changed either copy
-meanwhile, it stops until a person has compared the two.
+`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. It follows one rule: **the
+store that people used last is right, and it is never changed.**
 
-**`LOOKED=yes`** is for the few times `undo` stops with a question that only a person can answer. It then
-says so. Look first, and add it to that one run only when the answer is the one it describes:
+- **Nobody was let in yet:** Azure is right. `undo` only starts Alpha there again.
+- **After `open`:** the shared database is right. `undo` closes Alpha, lets nobody write in that
+  database, keeps a private copy of Azure's older records, and makes Azure the same: new progress,
+  shopping lists, deletions, and every person or connection that was removed. Then it compares all
+  of it, starts Alpha there, compares again and lets people in.
+- **Someone removed stays removed.** If either store was changed by hand, or a try was cut off after
+  it began to write, everyone but the administrators loses access until an administrator lets them
+  in again. Their progress is kept.
+- **A document too big for Azure** cannot go back. `undo` says how many there are, and after the
+  owner agrees it leaves them out. They stay in the shared database's copy.
+- **The shared database is lost or unreadable after `open`:** if it is only stopped, start it first.
+  Otherwise `undo` can go back to Azure's older copy, with everything saved since the move missing.
+  Everyone but the administrators must be let in again here too.
 
-| `undo` says | Look at |
-|---|---|
-| It was cut off before it noted what the shared database holds | Did anyone change that database since? |
-| One record it was adding to Azure is not there | Did anyone delete a record in Azure since? |
-| The website is down and cannot name its administrators | Is the list in its settings right? |
-| Azure is not as it was when Alpha closed, and nobody was let in yet | Is Azure right as it is now? |
+`undo` goes straight through once. It never picks up a try that was cut off. When that happened, or
+when anything is not as it was, **Alpha stays closed and a person decides.** `undo` says what it
+found, without names: how many records each side holds, how many people are let in or removed, and
+what would change. It also prints a code. Look first. To go on from exactly that state:
 
-`undo` never deletes a database. The copy stays, shut, and another move refuses while it is there.
-Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it. It
-refuses when anyone changed that copy since the `undo`.
+`make database-drill-undo COURSE_REPO=… APPROVED=yes AGREED=…`
+
+The code fits only what was described. If anything changes after that, it no longer works and `undo`
+asks again. Some things no code can pass: another Azure store, an untested version of the website,
+or a change to how Argo CD runs it. Those must be put right first.
+
+An Alpha that was closed before the move stays closed. `undo` never deletes a database. The copy
+stays, shut, and another move refuses while it is there. Once the owner agrees it is not needed,
+`make database-drill-clear APPROVED=yes` deletes it, unless anyone changed it since the `undo`.
 
 A change of storage never changes the release job's receipt. So after a move, Beta cannot take the
 running version. It waits for the next tested build, as
 [the release guide](../course/RELEASES.md#opting-alpha-into-azure-tables) explains. After an `undo`
 with no new version in between, Alpha is again exactly what the receipt describes, so it counts again.
-
-**Not ready for a real move.** Going back is practised with made-up data, and a review still found
-points to fix first. The move stays switched off until they are fixed and reviewed again.
 
 ## Backups
 
@@ -102,6 +112,8 @@ removed again. A list of removals kept elsewhere does not exist yet.
 - The server may use 384 MB. It used 112 MB at most in practice with a small amount of data.
 - It allows 60 connections. Each app has its own share. Alpha's share is 5 and the website uses 3.
 - While the Mac sleeps, the database and everything that uses it are down.
+- If the database is lost while a web update is under way, `undo` refuses until that update's own
+  note is settled by hand. That has no command yet. Pause updates before any work here.
 - One server means one fault can stop every app on it. Add an app only after its own practice run.
 
 ## What the practice run cannot show
