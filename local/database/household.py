@@ -415,6 +415,7 @@ def reopen(service, kube, home, backups):
             service.ops.preflight(service.host)
         else:
             service.website(agents[service.ops.WEB], service.settings)
+        restore_done(now_, backups)  # if `restore` was cut off at its very end
         note(now_, "opened")  # before the first visitor, so an interrupted step still counts as opened
         (now_ / "restored").unlink(missing_ok=True)
         doors_open(service, home, agents)
@@ -499,9 +500,11 @@ def undo(service, kube, home, backups, agreed=None):
                 require(not doubts, "The list is still open and nothing was changed. Undo needs your decision:\n- " + "\n- ".join(doubts)
                         + "\nTo close the list and get the code: AGREED=look")
             shut(service, home)
-            if own_or_lost(kube, now_):
+            locked = own_or_lost(kube, now_)
+            if locked:
                 control.shut_out(kube, DB)
-            found, azure = found_there(kube, now_, shape), service.look(now_)  # after the last save
+            # Only what nobody can change any more is taken back. A server that answers again after that question counts as lost for now.
+            found, azure = found_there(kube, now_, shape) if locked else None, service.look(now_)
             doubts, target, outcome = decide(service, now_, found, azure)
             agree(doubts, [told["id"], digest(target), digest(azure), doubts], agreed)
             before = unique(now_, "azure-was", azure)  # its older records stay on this Mac
@@ -562,6 +565,12 @@ def gone(kube):
     return pg.sql(kube, f"SELECT count(*) FROM pg_database WHERE datname = '{DB}'") == "0"
 
 
+def restore_done(now_, backups):
+    """The database is whole again: the nightly backup may copy it, and a later restore chooses anew."""
+    control.unfinished(backups, DB).unlink(missing_ok=True)
+    (now_ / "restore-from").unlink(missing_ok=True)
+
+
 def restore(service, kube, home, backups):
     """Only when the database itself is gone. A backup also brings back phones that were signed out after it was made, so everyone signs in again."""
     now_ = notes(home)
@@ -605,9 +614,8 @@ def restore(service, kube, home, backups):
         service.website(agents[service.ops.WEB], service.settings)
         done = prove(service, kube, shape, home, backups, began)
         note(now_, "restored")
-        chosen.unlink()
-        control.unfinished(backups, DB).unlink(missing_ok=True)
-        (now_ / "restoring").unlink()  # last: until then `restore` has to run again
+        (now_ / "restoring").unlink()  # until here `restore` has to run again, and it still knows the first backup it chose
+        restore_done(now_, backups)
         return {**done, "made": control.taken(saved).isoformat()}
 
 

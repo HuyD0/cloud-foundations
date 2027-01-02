@@ -286,6 +286,62 @@ class Move(unittest.TestCase):
                 self.assertEqual((self.it.azure["identity"]["grants"], self.it.writes), ([["key"]], writes))
                 self.assertIn("web.tunnel", self.running())
 
+    def test_a_server_that_answers_again_after_the_shut_failed_is_not_read(self):
+        self.it.move()
+        self.it.open()
+        self.it.there["identity"]["grants"].append(["new phone"])
+        real, asked = household.own, []
+
+        def own(*args):
+            asked.append(1)
+            if len(asked) == 2:  # the question right before the database is shut
+                raise pg.Refused("")
+            return real(*args)
+        with patch.object(household, "own", own):
+            said, _ = self.it.code(self)
+        self.assertIn("is lost", said)
+        self.assertEqual((self.it.writes, list((self.it.home / "now").glob("newest-*"))), (0, []))
+        self.assertEqual(self.it.undo(), "all")  # it answers now, so it is shut first and nothing is missing
+        self.assertFalse(self.it.open_)
+        self.assertIn(["new phone"], self.it.azure["identity"]["grants"])
+
+    def test_a_restore_cut_off_at_its_end_keeps_the_first_backup(self):
+        for name in ("restored", "restoring", "unfinished", "restore-from"):
+            with self.subTest(name):
+                self.it = Fake(self)
+                self.it.move()
+                self.it.open()
+                good, = (self.it.backups / household.DB).glob("*.dump")
+                now_, first = self.it.home / "now", control.taken(good).isoformat()
+                self.it.there = None
+                kube, back = SimpleNamespace(run=lambda *a, **k: setattr(self.it, "there", made_up())), {"at": first}
+                later = iter(datetime(2099, 1, 1, 0, 0, second, tzinfo=timezone.utc) for second in range(60))
+                real = Path.unlink
+
+                def unlink(path, *args, **more):
+                    if path.name == name and back.pop("cut", None):
+                        raise OSError
+                    return real(path, *args, **more)
+
+                def restore():
+                    return household.restore(self.it.service, kube, self.it.home, self.it.backups)["made"]
+                with patch.object(household, "now", lambda: next(later)), patch.object(household, "read", lambda t, shape: household.everyone_out(made_up(), 7)), \
+                        patch.object(household, "check_rights", lambda t: None), patch.object(household.time, "time", lambda: 7e-6), \
+                        patch.object(pg, "sql", lambda kube, text, *a: setattr(self.it, "there", None) if text.startswith("DROP DATABASE") else ""), \
+                        patch.object(Path, "unlink", unlink):
+                    if name == "restored":
+                        with patch.object(household, "prove", side_effect=OSError), self.assertRaises(OSError):
+                            restore()
+                    else:
+                        back["cut"] = True
+                        with self.assertRaises(OSError):
+                            restore()
+                    self.assertTrue((now_ / "restore-from").exists())
+                    if (now_ / "restoring").exists():
+                        self.assertEqual(restore(), first)
+                    self.it.open()
+                self.assertFalse((now_ / "restore-from").exists() or control.unfinished(self.it.backups, household.DB).exists())
+
     def test_open_refuses_once_an_undo_has_started(self):
         for opened in (False, True):
             with self.subTest(opened):
