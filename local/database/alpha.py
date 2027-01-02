@@ -8,11 +8,12 @@ people   Copy who was let in or removed, and prove the copy by restoring it. Rea
 move     Close Alpha, copy everything, compare, start it on the new database and test it. Alpha stays closed.
 open     Let people in again.
 undo     Go back to Azure tables. After `open`, it first carries everything back as it is now, and compares it.
-         It stays closed and stops for a person when anything is not exactly as expected. It deletes no database.
-         `--looked` answers the few questions that only a person can: they looked, and nobody changed anything by hand.
+         It goes straight through once. If that was cut off, or anything is not as expected, Alpha stays closed. Undo
+         then says what it found and prints a code. It goes on only with `--agreed CODE`, and only from that exact state.
 clear    Delete the shut copy that an undo left behind. Nothing else deletes it.
 """
 import argparse
+import base64
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -170,6 +171,12 @@ def seen(kube, columns):
     """The records and their sums from one and the same moment, so nothing can slip in between them."""
     with pg.talk(kube, DB) as t:
         t.run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        if columns:
+            there = json.loads(t.run("SELECT coalesce(json_object_agg(n.nspname || '.' || c.relname, (SELECT json_agg(attname ORDER BY attname) FROM pg_attribute "
+                                     "WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped)), '{}') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                     "WHERE c.relkind IN ('r', 'p', 'm', 'f') AND n.nspname !~ '^pg_|^information_schema$'"))
+            require(there == {"drill." + name: sorted(kinds) for name, kinds in columns.items()},
+                    "The shared database has a table or column that this does not know, so it would be left behind. Stop here.")
         return copying.read(t, columns), pg.fingerprint(t)
 
 
@@ -192,15 +199,14 @@ def move(site, kube, azure, home, backups, step=lambda name: None):
     require(not (now_ / "journal.json").exists(), "A move was started before. Use undo, or ask for help.")
     # After an earlier undo it can hold the only copy of something. This move must not start, or a later undo would remove it.
     require(not left_over(kube), "The database from an earlier move is still here. Look at it first. Nothing was changed.")
-    site.look()
-    site.tested()
+    site.tested(site.look())
     saves_there(site, azure)
     admins = site.admins()
     ddl = site.in_app(TABLES)
     require(copying.decisions(azure.read()) == decided, "Someone was let in or removed since that copy. Make a new copy of people.")
     move_id = uuid.uuid4().hex
     pg.write_private(now_ / "journal.json", json.dumps({
-        "id": move_id, "choice": site.choice(), "admins": copying.digest(sorted(admins)), "people": copying.digest(decided),
+        "id": move_id, "choice": site.choice(), "where": copying.digest(azure.where), "admins": copying.digest(sorted(admins)), "people": copying.digest(decided),
         "open": site.is_open()}).encode())
     site.shut()
     site.stop()
@@ -231,7 +237,9 @@ def move(site, kube, azure, home, backups, step=lambda name: None):
     records, mark = seen(kube, columns)
     require(copying.form(columns, records) == wanted, "The records changed after a restart.")
     told = same_people(site, decided, admins)
-    tested = {"image": site.look(), "records": mark, "people": copying.digest(told), "admins": copying.digest(sorted(admins))}
+    image = site.look()
+    site.tested(image)
+    tested = {"at": now().isoformat(), "image": image, "records": mark, "people": copying.digest(told), "admins": copying.digest(sorted(admins))}
     copy = control.backup_one(kube, DB, backups, now(), mark)
     os.link(copy, now_ / "verified.dump")  # its own hold on the file, so clearing out old copies cannot remove it
     require(tested["image"] == site.look() and mark == whole(kube), "Something changed during the backup.")
@@ -245,8 +253,13 @@ def exact(records):
     return copying.digest({name: sorted(rows, key=lambda row: json.dumps(row, sort_keys=True)) for name, rows in records.items()})
 
 
+def as_it_was(home, records):
+    recorded = notes(home) / "azure"
+    return recorded.exists() and exact(records) == recorded.read_text()
+
+
 def azure_is_the_same(home, records):
-    require(exact(records) == (notes(home) / "azure").read_text(),
+    require(as_it_was(home, records),
             "Azure changed since the move, perhaps because someone was removed there. Stay closed and compare the two first.")
 
 
@@ -266,10 +279,12 @@ def open_site(site, kube, azure, home, backups):
     require(not (now_ / "opened").exists(), "Alpha was opened before.")
     site.stays_shut()
     kept = now_ / "verified.dump"
-    require(kept.is_file() and hashlib.sha256(kept.read_bytes()).hexdigest() == proof["backup"] and not control.late(backups, [DB]) and DB in control.in_use(backups),
-            "There is no good backup from the last 26 hours. Make one first.")
+    require(kept.is_file() and hashlib.sha256(kept.read_bytes()).hexdigest() == proof["backup"] and DB in control.in_use(backups)
+            and timedelta(0) <= now() - datetime.fromisoformat(proof["at"]) < timedelta(hours=26),
+            "The tested backup is gone or more than 26 hours old. Use undo, then move again.")
     require(own(kube, home), "This is not the database that was moved. Alpha stays closed.")
     with frozen(kube, azure.module.TABLES) as still:
+        site.tested(site.look())
         require(site.look() == proof["image"]
                 and copying.digest(sorted(site.admins())) == proof["admins"]
                 and copying.digest(json.loads(site.in_app(WHO_IS_IN))) == proof["people"]
@@ -278,7 +293,8 @@ def open_site(site, kube, azure, home, backups):
         azure_is_the_same(home, azure.read())
         still()
         pg.write_private(now_ / "opened", b"")  # before the first visitor, so an interrupted step still counts as opened
-        site.open()
+        site.open(TO_SHARED)
+        pg.write_private(now_ / "was-open", b"")
 
 
 class Azure:
@@ -322,155 +338,147 @@ class Azure:
             table.update_entity(item, mode="replace", **same)
 
 
-def still_as_closed(kube, home, looked=False):
-    """The shared database as it was when Alpha closed. Its sums are noted before anything else is read from it."""
-    now_ = notes(home)
-    if not (now_ / "closed").exists():
-        require(looked or not (now_ / "closing").exists(), "Undo was cut off before it could note what the shared database holds. "
-                "A person must look whether anyone changed it since. If not, run undo again with LOOKED=yes.")
-        if not (now_ / "closing").exists():
-            pg.write_private(now_ / "closing", b"")
-        pg.write_private(now_ / "closed", whole(kube).encode())
-    require(whole(kube) == (now_ / "closed").read_text(), "The shared database changed while Alpha was closed. Stay closed and look.")
+def with_receipts(new, old):
+    """Azure's notes about the last saves, which stop one from counting twice, stay with their document."""
+    notes_ = {(row["owner"], row["path"]): row["saves"] for row in old["docs"] if "saves" in row}
+    return {**new, "docs": [{**row, **({"saves": notes_[at]} if (at := (row["owner"], row["path"])) in notes_ else {})} for row in new["docs"]]}
 
 
-def planned(kube, azure, home, found):
-    """Both copies, saved once, from the very reads that were compared. Every later try works from this file."""
-    old = azure.rows(found)
-    azure_is_the_same(home, old)
-    new, mark = seen(kube, azure.module.TABLES)
-    require(mark == (notes(home) / "closed").read_text(), "The shared database changed while Alpha was closed. Stay closed and look.")
-    receipts = {(row["owner"], row["path"]): row["saves"] for row in old["docs"] if "saves" in row}
-    for row in new["docs"]:  # Azure's notes about the last saves, which stop one from counting twice, stay with their document
-        if (row["owner"], row["path"]) in receipts:
-            row["saves"] = receipts[row["owner"], row["path"]]
-    azure.places(new)  # a record that Azure cannot hold stops this before anything is written
-    return {"old": old, "new": new, "versions": [[*at, version] for at, (_, version) in sorted(found.items())]}
+def steps_to(azure, found, new):
+    """What must change in Azure, in words only Azure's own code makes, so 1 and 1.0 and true are never the same."""
+    def text(item):
+        return None if item is None else json.dumps(item, sort_keys=True, default=lambda data: data.hex())
+    wanted = azure.places(new)  # a record that Azure cannot hold stops this before anything is written
+    return [(at, wanted.get(at), found[at][1] if at in found else None) for at in sorted(found.keys() | wanted.keys())
+            if text(wanted.get(at)) != text(found[at][0] if at in found else None)]
 
 
-def carry_back(kube, azure, home, write=True, looked=False):
-    """Everything as it is now: new progress, changed lists, deletions, and who or what was let in or removed.
+def how_many(records):
+    states = [d["state"] for d in copying.decisions(records).values()]
+    return f"{sum(map(len, records.values()))} records, {states.count('approved')} people let in, {states.count('removed')} removed"
 
-    The changes go in one fixed order, and each is noted before it is sent and after Azure confirmed it. So after an
-    interruption every record but one has exactly one right state. Any other picture means that someone else wrote or
-    deleted something, and a person must look.
+
+def agree(doubts, state, agreed):
+    """With a doubt, only a person can go on, and only from exactly the state that was described to them.
+
+    `state` holds everything a doubt can come from, so a new doubt always means a new code."""
+    if doubts:
+        code = copying.digest(state)[:12]
+        require(agreed == code, "Alpha is closed and stays closed. Nothing was changed in Azure by this try.\n- " + "\n- ".join(doubts)
+                + f"\nA person must look first. To go on from exactly this state: AGREED={code}")
+        print("Going on from the agreed state.")
+
+
+def undo(site, kube, azure, home, backups, agreed=None):
+    """Back to Azure, straight through, once.
+
+    Once people were let in, the shared database is the only truth, and nothing here changes it. Azure is then an older
+    copy that is made the same again. Before that, Azure is the only truth, and nothing here changes it.
+    A try that was cut off is never picked up by itself: the next one looks at both again and asks a person.
     """
-    path, progress = notes(home) / "going-back.json", notes(home) / "progress"
-    found = azure.look()
-    if not path.exists():
-        pg.write_private(path, json.dumps(planned(kube, azure, home, found), allow_nan=False).encode())
-    plan = json.loads(path.read_bytes())
-    old, new = azure.places(plan["old"]), azure.places(plan["new"])
-    versions = {tuple(at): version for *at, version in plan["versions"]}
-    order = sorted(at for at in old | new if old.get(at) != new.get(at))
-    sent, done = json.loads(progress.read_bytes()) if progress.exists() else (0, 0)
-    now_there = {at: item for at, (item, _) in found.items()}
-    if sent > done:  # cut off around this one write: did Azure get it?
-        at = order[done]
-        if now_there.get(at) == new.get(at):
-            done += 1
-        elif at in old:
-            require(at in found and found[at][1] == versions[at],  # else it was written, and then someone put the old one back
-                    "Azure was changed by someone else while Alpha was closed. Stay closed and compare the two first.")
-        else:
-            require(at in found or looked, "Undo was cut off while it added one record to Azure, and that record is not there. Either it "
-                    "never arrived, or someone deleted it. A person must look. If nobody deleted anything, run undo again with LOOKED=yes.")
-    expected = {**old, **{at: new.get(at) for at in order[:done]}}
-    require(now_there == {at: item for at, item in expected.items() if item is not None},
-            "Azure was changed by someone else while Alpha was closed. Stay closed and compare the two first.")
-    require(write or done == len(order), "Azure does not hold everything yet. Alpha stays closed.")
-
-    def note(*numbers):
-        pg.replace_private(progress, json.dumps(numbers).encode())
-    for number, at in enumerate(order[done:], done + 1):
-        note(number, number - 1)
-        azure.write(at, new.get(at), found[at][1] if at in found else None)
-        note(number, number)
-    if sent != done and done == len(order):
-        note(done, done)
-    require({at: item for at, (item, _) in azure.look().items()} == new, "Azure does not hold the same records. Alpha stays closed.")
-
-
-def never_used(azure, home, journal, looked):
-    """Nobody was let in, so Azure is the only truth. Returns what it holds, once that is what it held when Alpha closed."""
-    rows = azure.read()
-    recorded = notes(home) / "azure"
-    same = exact(rows) == recorded.read_text() if recorded.exists() else copying.digest(copying.decisions(rows)) == journal["people"]
-    require(same or looked, "Azure is not as it was when Alpha closed. Someone may have been let in or removed there. A person must look. "
-            "If Azure is right as it is now, run undo again with LOOKED=yes.")
-    return exact(rows)
-
-
-def undo(site, kube, azure, home, backups, looked=False):
-    """Back to Azure. What was saved since goes along, which is only needed once people have been let in.
-
-    No part is skipped because a note says it was done. Each try closes the site and compares everything again. The one
-    exception is a site that is already open on Azure: people may have saved there since, so nothing is compared or copied.
-    `looked` is a person's answer, never a way past a difference that is certain.
-    """
-    now_ = notes(home)
+    now_, columns = notes(home), azure.module.TABLES
     journal = json.loads((now_ / "journal.json").read_bytes())
+    require(copying.digest(azure.where) == journal["where"], "This is not the Azure store that Alpha came from. Nothing was read or changed.")
     opened = (now_ / "opened").exists()
 
-    def start():
-        """The website on Azure, still closed: the tested version, the same administrators, the same store."""
+    def finish():
+        # Azure is in use again. If the database server is what broke, this can wait for a second try.
+        if own(kube, home):
+            control.shut_out(kube, DB)
+            if not (now_ / "left").exists():
+                pg.write_private(now_ / "left", whole(kube).encode())
+        control.in_use(backups, DB, False)
+        now_.rename(Path(home) / f"undone-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
+        pg.settle(home)
+        return opened
+
+    maybe_used = (now_ / "opening").exists()  # people may have saved in Azure since, so it is never written again
+    if maybe_used and site.open_on_tables():
+        return finish()
+    site.known(journal["choice"])
+    site.tested()
+    doubts = ["An earlier undo was cut off."] if (now_ / "trying").exists() else []
+    try:
+        admins = site.admins()
+    except Exception:  # down, or stopped by an earlier try
+        admins = site.listed()
+        if opened:  # before that, the list from before the move is there to compare with
+            doubts.append(f"The website is not running, so its settings had to say who its {len(admins)} administrator(s) are.")
+    admins = copying.digest(sorted(admins))
+    if not (now_ / "trying").exists():
+        pg.write_private(now_ / "trying", json.dumps({"open": site.is_open()}).encode())  # before anything closes
+    reopen = journal["open"] or (now_ / "was-open").exists() or json.loads((now_ / "trying").read_bytes())["open"]
+    if not opened and admins != journal["admins"]:
+        doubts.append("The list of administrators is not the one from before the move.")
+    site.shut()
+    site.stop()
+
+    def start(target):
+        """The website on Azure, still closed: the tested version, the same administrators, the same store and records."""
         site.use_tables(journal["choice"], journal["id"])
         site.tested(site.look())
         saves_there(site, azure)
-        listed = copying.digest(sorted(site.admins()))
-        if opened and not (now_ / "admins").exists():
-            pg.write_private(now_ / "admins", listed.encode())  # a person confirmed the list in the settings
-        require(listed == ((now_ / "admins").read_text() if opened else journal["admins"]),
-                "The list of administrators changed. Put it back, or agree on it first. Alpha stays closed.")
+        require(copying.digest(sorted(site.admins())) == admins, "The list of administrators changed just now. Alpha stays closed.")
+        require(exact(azure.read()) == target, "Azure changed while the website started. Alpha stays closed.")
 
     def let_people_in():
-        if not (now_ / "opening").exists():
+        if not maybe_used:
             pg.write_private(now_ / "opening", b"")  # from here on, someone may be saving in Azure again
-        if opened or journal["open"]:  # a site that was closed before the move stays closed
-            site.open()
+        if reopen:
+            site.open(site.ops.ROUTE)
 
-    if not ((now_ / "opening").exists() and site.open_on_tables()):
-        site.tested()
-        # Once people are in, the list may have been changed on purpose, so the running site's own list counts.
-        if opened and not (now_ / "admins").exists():
-            try:
-                running = copying.digest(sorted(site.admins()))
-            except Exception:
-                require(looked, "The website is down, so it cannot say who its administrators are. A person must check the list in its "
-                        "settings. If it is right, run undo again with LOOKED=yes.")
-            else:
-                pg.write_private(now_ / "admins", running.encode())
-        site.shut()
-        site.stop()
-        if opened:
-            require(own(kube, home), "This is not the database that was moved. Nothing was copied to Azure. Alpha stays closed.")
-            with frozen(kube, azure.module.TABLES) as still:
-                still_as_closed(kube, home, looked)
-                carry_back(kube, azure, home, looked=looked)
-                start()
-                carry_back(kube, azure, home, write=False)  # starting the site changed nothing, and neither did anyone else
-                still_as_closed(kube, home)
-                still()
-                let_people_in()
+    if maybe_used or not opened:
+        rows, shared = azure.read(), None
+        if maybe_used:
+            doubts.append("Alpha may have been open on Azure for a moment, so Azure is the newest. It opens as it is: " + how_many(rows) + ".")
         else:
-            if (now_ / "verified.json").exists():
-                try:
-                    same = own(kube, home) and whole(kube) == json.loads((now_ / "verified.json").read_bytes())["records"]
-                except (pg.Refused, OSError, subprocess.SubprocessError):
-                    same = True  # a broken server must not keep Azure closed. Its disk is kept, whatever it holds
-                require(same, "The shared database is not as it was tested. Stay closed and look.")
-            before = never_used(azure, home, journal, looked)
-            start()
-            require(exact(azure.read()) == before, "Azure changed while the website started. Alpha stays closed.")
-            let_people_in()
-    # Azure is in use again. If the database server is what broke, this can wait for a second try.
-    if own(kube, home):
-        control.shut_out(kube, DB)
-        pg.replace_private(now_ / "left", whole(kube).encode())
-    control.in_use(backups, DB, False)
-    now_.rename(Path(home) / f"undone-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
-    pg.settle(home)
-    return opened
+            if not as_it_was(home, rows) and ((now_ / "azure").exists() or copying.digest(copying.decisions(rows)) != journal["people"]):
+                doubts.append("Azure is not as it was when Alpha closed. It opens as it is: " + how_many(rows) + ".")
+            try:
+                shared = whole(kube) if own(kube, home) else None
+                if (now_ / "verified.json").exists() and shared != json.loads((now_ / "verified.json").read_bytes())["records"]:
+                    doubts.append("Someone changed the shared database, although nobody was let in. That is not carried back. The copy is kept.")
+            except (pg.Refused, OSError, subprocess.SubprocessError):
+                shared = "silent"
+                doubts.append("The shared database does not answer. Nobody was let in there, so Azure has everything.")
+        agree(doubts, [journal["id"], maybe_used, exact(rows), shared, admins], agreed)
+        start(exact(rows))
+        let_people_in()
+        return finish()
+
+    require(own(kube, home), "This is not the database that was moved. Nothing was copied to Azure. Alpha stays closed.")
+    with frozen(kube, columns) as still:
+        new, mark = seen(kube, columns)
+        found = azure.look()
+        old = azure.rows(found)
+        if not (now_ / "closed").exists():
+            pg.write_private(now_ / "closed", mark.encode())
+        elif mark != (now_ / "closed").read_text():
+            doubts.append("The shared database changed since an earlier try, while Alpha was closed.")
+        before = now_ / "azure-before.json"
+        if before.exists():
+            new = with_receipts(new, json.loads(before.read_bytes()))
+        else:
+            new = with_receipts(new, old)
+            if not as_it_was(home, old):
+                doubts.append("Azure changed since the move, perhaps because someone was removed there. Those changes would be lost.")
+        steps = steps_to(azure, found, new)
+        if doubts:
+            doubts.append(f"Going on makes Azure the same as the shared database: {how_many(new)}. Azure now: {how_many(old)}. "
+                          f"{sum(version is None for *_, version in steps)} to add, {sum(item is None for _, item, _ in steps)} to delete, "
+                          f"{sum(item is not None and version is not None for _, item, version in steps)} to replace.")
+        agree(doubts, [journal["id"], exact(old), exact(new), mark, admins], agreed)
+        if not before.exists():  # Azure's own older records are kept in this folder
+            pg.write_private(before, json.dumps(old, allow_nan=False).encode())
+        for step in steps:
+            azure.write(*step)
+        require(exact(azure.read()) == exact(new), "Azure does not hold the same records. Alpha stays closed.")
+        start(exact(new))
+        still()
+        require(whole(kube) == mark, "The shared database changed just now. Alpha stays closed.")
+        pg.replace_private(now_ / "left", mark.encode())
+        let_people_in()
+    return finish()
 
 
 def clear(kube, home):
@@ -485,7 +493,13 @@ def clear(kube, home):
         require(mine(kube) == f"{database} {login}", "This is not the database that the last undo left behind. Nothing was deleted.")
         require(pg.sql(kube, f"SELECT has_database_privilege('{LOGIN}', '{DB}', 'CONNECT')") == "f"
                 and pg.sql(kube, f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{DB}'") == "0", "That database is still in use.")
-        require(whole(kube) == (undone[-1] / "left").read_text(), "Someone changed that database after the undo. Nothing was deleted. Look at it first.")
+        pg.sql(kube, f"ALTER DATABASE {DB} ALLOW_CONNECTIONS true")  # an earlier clear may have stopped after the next lines
+        with pg.talk(kube, DB) as last:
+            last.run("SELECT 1")
+            pg.sql(kube, f"ALTER DATABASE {DB} ALLOW_CONNECTIONS false")  # from here on nobody can enter, not even the administrator
+            require(pg.sql(kube, f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{DB}'") == "1", "Someone else is in that database. Nothing was deleted.")
+            same = pg.fingerprint(last) == (undone[-1] / "left").read_text()
+        require(same, "Someone changed that database after the undo. Nothing was deleted. Look at it first.")
         pg.sql(kube, f"DROP DATABASE {DB}")
     pg.sql(kube, f"DROP ROLE {LOGIN}")
 
@@ -525,7 +539,7 @@ class Site:
             self.ops.change("application", current, [{"op": "replace", "path": "/spec", "value": spec}])
         self.ops.wait(spec, stopped=stopped)
 
-    def rule(self, egress=None, people=None):
+    def rule(self, egress=None, people=None, only=None):
         """Who may come in, and the one place the app may save. Any other rule stops this. With nothing to set, it only looks."""
         rules = json.loads(self.ops.k("get", "networkpolicy", "-o", "json"))["items"]
         pods = json.loads(self.ops.k("get", "pods", "-l", "app=course", "-o", "json"))["items"]
@@ -541,6 +555,7 @@ class Site:
                 "The network rule does not cover the site.")
         require(spec.get("ingress", []) in ([], self.ops.LOGIN) and spec["egress"] in ([self.ops.ROUTE], [TO_SHARED]),
                 "The network rules are not the ones expected.")
+        require(only is None or spec["egress"] == [only], "The network rule leads to the other store. The site stays closed.")
         if people is None:
             return bool(spec.get("ingress"))
         self.ops.change("networkpolicy", rule, [
@@ -554,13 +569,15 @@ class Site:
     def stays_shut(self):
         require(not self.rule(), "The site is not closed.")
 
-    def open(self):
-        self.rule(None, True)
+    def open(self, route):
+        """Only with the one way out that belongs to the store that was just compared."""
+        self.rule(None, True, only=route)
 
-    @staticmethod
-    def paused(spec):
+    PAUSED = [{"name": "course", "count": 0}]
+
+    def paused(self, spec):
         spec = deepcopy(spec)
-        spec["source"]["kustomize"]["replicas"] = [{"name": "course", "count": 0}]
+        spec["source"]["kustomize"]["replicas"] = self.PAUSED
         return spec
 
     def stop(self):
@@ -574,11 +591,19 @@ class Site:
 
     def choice(self):
         """Exactly how Alpha is set up before the move, kept in the journal so undo can put it back."""
-        spec = self.app()["spec"]
+        app = self.app()
+        spec = app["spec"]
         require(spec["source"]["path"] == self.ops.web.TABLES_PATH and "replicas" not in spec["source"]["kustomize"]
                 and not self.pins[True].exists(), "Alpha is not running on Azure tables.")
         require(not self.kube.get("secret", SECRET, ns=self.ops.NS), "A password for the shared database is already here. Look at it first.")
-        return {"spec": spec, "pin": json.loads(self.pins[False].read_bytes())}
+        return {"uid": app["metadata"]["uid"], "spec": spec, "shared": self.shared(spec), "pin": json.loads(self.pins[False].read_bytes())}
+
+    def shared(self, spec):
+        new = deepcopy(spec)
+        new["source"].update(path=self.ops.web.SHARED_PATH, targetRevision=self.revision)
+        new["source"]["kustomize"].pop("replicas", None)
+        new["syncPolicy"]["automated"]["prune"] = True  # the route to Azure is only for the other choice
+        return new
 
     def pin(self, shared, value):
         """The release job reads the one private choice, and does nothing while there are two. So the new one is written first."""
@@ -588,6 +613,23 @@ class Site:
     def open_on_tables(self):
         spec = self.app()["spec"]
         return bool(self.rule()) and spec["source"]["path"] == self.ops.web.TABLES_PATH and "replicas" not in spec["source"]["kustomize"]
+
+    def listed(self):
+        """Who the administrators will be, as the settings say, for when no website runs that could tell."""
+        secret = json.loads(self.ops.k("get", "secret", "course-runtime", "-o", "json"))["data"]["admins"]
+        return {who.strip() for who in base64.b64decode(secret).decode().lower().split(",")}
+
+    def known(self, choice):
+        """Argo CD must run this very app in one of the ways this move itself chose. Only the image may be newer."""
+        def plain(spec):
+            spec = deepcopy(spec)
+            for name in ("images", "replicas"):
+                spec["source"]["kustomize"].pop(name, None)
+            return spec
+        app = self.app()
+        require(app["metadata"]["uid"] == choice["uid"] and plain(app["spec"]) in (plain(choice["spec"]), plain(choice["shared"]))
+                and app["spec"]["source"]["kustomize"].get("replicas", self.PAUSED) == self.PAUSED,
+                "Someone changed how Argo CD runs the website. Look at that first. Nothing was changed.")
 
     def is_open(self):
         return self.rule()
@@ -609,10 +651,7 @@ class Site:
     def use_shared(self, url, move_id):
         old = self.app()["spec"]
         require(old["source"]["path"] == self.ops.web.TABLES_PATH, "Alpha is not on Azure tables.")
-        new = deepcopy(old)
-        new["source"].update(path=self.ops.web.SHARED_PATH, targetRevision=self.revision)
-        new["source"]["kustomize"].pop("replicas", None)
-        new["syncPolicy"]["automated"]["prune"] = True  # the route to Azure is only for the other choice
+        new = self.shared(old)
         self.kube.create({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": SECRET, "namespace": self.ops.NS, "labels": {MOVE: move_id}},
                           "immutable": True, "stringData": {"database": url}}, ns=self.ops.NS)
         self.rule(TO_SHARED, False)
@@ -650,10 +689,10 @@ def main():
     parser.add_argument("action", choices=["people", "move", "open", "undo", "clear"])
     parser.add_argument("--repo", type=Path, help="A checkout of Daily Drill that has the running version")
     parser.add_argument("--owner-approved", action="store_true")
-    parser.add_argument("--looked", action="store_true", help="Only after undo asked: a person looked, and nobody changed anything by hand")
+    parser.add_argument("--agreed", help="The code that undo printed, after a person looked at what it described")
     args = parser.parse_args()
     require(args.owner_approved, "Ask the owner first, then add APPROVED=yes. Reading Azure costs a little, and a move closes the site.")
-    require(not args.looked or args.action == "undo", "LOOKED=yes is only for undo.")
+    require(not args.agreed or args.action == "undo", "AGREED is only for undo.")
     require(args.action != "move" or OFF_THE_MAC, "Alpha holds names, emails and shopping lists. It may not move until an encrypted copy "
             "off this Mac's own disk exists and was restored.")
     import cutover as ops
@@ -687,7 +726,7 @@ def main():
                 open_site(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups")
                 print("Alpha is open and saves in the shared database. Azure's copy was not changed.")
             else:
-                undo(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups", args.looked)
+                undo(Site(ops, config, kube), kube, azure, HOME, control.HOME / "backups", args.agreed)
                 print("Alpha is back on Azure tables, with everything saved since. The shared database keeps its copy, shut.")
 
 

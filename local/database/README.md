@@ -53,30 +53,29 @@ Alpha saves, so later updates back up the right database.
 3. Look at it. Then `make database-drill-open COURSE_REPO=… APPROVED=yes` lets people in. It refuses if
    the site, its records, its people, its backup or Azure's copy changed since step 2.
 
-`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. A move never
-changes Azure's copy. After `open`, `undo` first keeps a private copy of Azure's older records.
-Then it carries everything back as it is now and compares it: new progress, shopping lists,
-deletions, and every person or connection that was removed. Meanwhile nobody can write in the
-shared database. Before Alpha opens, it checks the website's version, its administrators, and that
-it saves in the store that was compared. An Alpha that was closed before the move stays closed.
+`make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. It follows one rule: **the
+store that people used last is right, and it is never changed.**
 
-If `undo` is interrupted, Alpha stays closed and `undo` can be run again. Each try compares
-everything again and notes each write before and after it. If anyone changed either copy
-meanwhile, it stops until a person has compared the two.
+- **Nobody was let in yet:** Azure is right. `undo` only starts Alpha there again.
+- **After `open`:** the shared database is right. `undo` closes Alpha, lets nobody write in that
+  database, keeps a private copy of Azure's older records, and makes Azure the same: new progress,
+  shopping lists, deletions, and every person or connection that was removed. Then it compares all
+  of it, starts Alpha there, compares again and lets people in.
 
-**`LOOKED=yes`** is for the few times `undo` stops with a question that only a person can answer. It then
-says so. Look first, and add it to that one run only when the answer is the one it describes:
+`undo` goes straight through once. It never picks up a try that was cut off. When that happened, or
+when anything is not as it was, **Alpha stays closed and a person decides.** `undo` says what it
+found, without names: how many records each side holds, how many people are let in or removed, and
+what would change. It also prints a code. Look first. To go on from exactly that state:
 
-| `undo` says | Look at |
-|---|---|
-| It was cut off before it noted what the shared database holds | Did anyone change that database since? |
-| One record it was adding to Azure is not there | Did anyone delete a record in Azure since? |
-| The website is down and cannot name its administrators | Is the list in its settings right? |
-| Azure is not as it was when Alpha closed, and nobody was let in yet | Is Azure right as it is now? |
+`make database-drill-undo COURSE_REPO=… APPROVED=yes AGREED=…`
 
-`undo` never deletes a database. The copy stays, shut, and another move refuses while it is there.
-Once the owner agrees it is not needed, `make database-drill-clear APPROVED=yes` deletes it. It
-refuses when anyone changed that copy since the `undo`.
+The code fits only what was described. If anything changes after that, it no longer works and `undo`
+asks again. Some things no code can pass: another database, another Azure store, an untested
+version of the website, or a change to how Argo CD runs it. Those must be put right first.
+
+An Alpha that was closed before the move stays closed. `undo` never deletes a database. The copy
+stays, shut, and another move refuses while it is there. Once the owner agrees it is not needed,
+`make database-drill-clear APPROVED=yes` deletes it, unless anyone changed it since the `undo`.
 
 A change of storage never changes the release job's receipt. So after a move, Beta cannot take the
 running version. It waits for the next tested build, as
