@@ -1,0 +1,20 @@
+# Web Alpha, saving in the shared database. Used only after the approved move.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [../../course/workload]
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: course}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: course
+                env:
+                  - name: DRILL_DATABASE_URL
+                    valueFrom: {secretKeyRef: {name: course-shared-database, key: database}}
+                  # Two fewer than the login's limit of 5: one for the health check, one for the operator's.
+                  - {name: DRILL_DB_POOL, value: "3"}
+                readinessProbe: {failureThreshold: 3}

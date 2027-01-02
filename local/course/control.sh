@@ -26,17 +26,27 @@ render() {
 k() { kubectl -n "$ns" "$@"; }
 argo() { kubectl -n argocd "$@"; }
 
-# Never return a PostgreSQL dump for a site that actually writes to Azure.
+# Never return a dump of a database the site no longer writes to.
 profile=postgres
 support_pin=
 select_store() {
-  local source selection pin tier=alpha target=local/course/tables/workload
+  local source selection shared store pin tier=alpha target=local/course/tables/workload
   source=$(argo get application "$ns" -o jsonpath='{.spec.source.path}')
   if [[ $ns == local-course-beta ]]; then
     tier=beta
     target=local/course/tables/beta
   fi
   selection="$HOME/Library/Application Support/foundations-web/$tier-tables.json"
+  shared="$HOME/Library/Application Support/foundations-web/alpha-shared.json"
+  store=tables
+  if [[ $tier == alpha && $source == local/database/daily-drill ]]; then
+    [[ ! -e $selection && ! -L $selection ]] || exit 1
+    selection=$shared
+    target=$source
+    store=shared
+  elif [[ $tier == alpha ]]; then
+    [[ ! -e $shared && ! -L $shared ]] || exit 1
+  fi
   if [[ $source == "$target" ]]; then
     pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
     support_pin=$(python3 -I - "$selection" "$pin" <<'PYTHON'
@@ -54,7 +64,7 @@ PYTHON
       [[ $(argo get application "$ns-login" -o jsonpath='{.spec.source.path}') == local/course/home/proxy &&
          $(argo get application "$ns-login" -o jsonpath='{.spec.source.targetRevision}') == "$pin" ]] || exit 1
     fi
-    profile=tables
+    profile=$store
   else
     [[ ! -e $selection && ! -L $selection ]] || exit 1
     if [[ $tier == alpha ]]; then
@@ -74,6 +84,15 @@ tables() {
   fi
 }
 
+# The running website must really save there, or the copy would be of the wrong database.
+saves_in_shared() {
+  k exec deploy/course -- python -c '
+import os, re
+if not re.fullmatch(r"postgresql\+psycopg://drill_alpha_app:[0-9a-f]{64}@postgres\.data\.svc\.cluster\.local:5432/drill_alpha",
+                    os.environ["DRILL_DATABASE_URL"]):
+    raise SystemExit("The website saves somewhere else. Nothing was copied.")'
+}
+
 backup() {
   umask 077
   [[ -n ${BACKUP:-} && -d $BACKUP && $BACKUP == /* ]] || { echo 'Set BACKUP to a private absolute directory outside Git.' >&2; exit 1; }
@@ -88,9 +107,23 @@ backup() {
     echo "Backup written to $target"
     return
   fi
+  local part where=$ns database=course
+  if [[ $profile == shared ]]; then
+    where=data
+    database=drill_alpha
+    saves_in_shared || return 1
+  fi
+  # The name is taken first, so it can never be an older backup's. Until the copy is whole and checked, that file is
+  # empty and the copy has a name nothing counts as a backup.
   target=$(mktemp "$BACKUP/${ns#local-}.dump.XXXXXXXX")
-  k exec deploy/postgres -- pg_dump -U postgres -d course -Fc >"$target"
-  k exec -i deploy/postgres -- pg_restore --list <"$target" >/dev/null
+  part="$BACKUP/.part.${target##*.}"
+  if ! kubectl -n "$where" exec deploy/postgres -- pg_dump -U postgres -d "$database" -Fc >"$part" ||
+    ! kubectl -n "$where" exec -i deploy/postgres -- pg_restore --list <"$part" >/dev/null ||
+    ! mv -f -- "$part" "$target"; then
+    rm -f -- "$part" "$target"
+    echo 'Database backup failed. Keep the current image.' >&2
+    return 1
+  fi
   echo "Backup written to $target"
 }
 
@@ -120,7 +153,7 @@ check() {
   pin=$(argo get application "$ns" -o jsonpath='{.spec.source.targetRevision}')
   for app in "$ns-postgres" "$ns" "$ns-login"; do
     expected=$pin
-    if [[ $profile == tables && ( $app == "$ns-postgres" || ( $app == "$ns-login" && $ns == local-course ) ) ]]; then
+    if [[ $profile != postgres && ( $app == "$ns-postgres" || ( $app == "$ns-login" && $ns == local-course ) ) ]]; then
       expected=$support_pin
     fi
     [[ $(argo get application "$app" -o jsonpath='{.spec.source.targetRevision}') == "$expected" ]]
@@ -136,6 +169,7 @@ check() {
     tables check
     return
   fi
+  if [[ $profile == shared ]]; then saves_in_shared; fi
   k exec deploy/course -- python -c '
 import json, os, urllib.request, psycopg
 with urllib.request.urlopen("http://127.0.0.1:8787/api/health", timeout=10) as response:
@@ -159,7 +193,9 @@ case "$action" in
   prepare|init|restore|up)
     if [[ $ns == local-course ]]; then
       [[ ! -e "$HOME/Library/Application Support/foundations-web/alpha-tables.json" &&
-         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/workload ]] ||
+         ! -e "$HOME/Library/Application Support/foundations-web/alpha-shared.json" &&
+         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/course/tables/workload &&
+         $(argo get application "$ns" --ignore-not-found -o jsonpath='{.spec.source.path}') != local/database/daily-drill ]] ||
         { echo "Use the Alpha storage recovery guide." >&2; exit 1; }
     else
       [[ ! -e "$HOME/Library/Application Support/foundations-web/beta-tables.json" &&

@@ -154,13 +154,14 @@ def probe(module, connect):
     print("All five tables passed. Two owners, conditional progress, reconnect and cleanup verified.")
 
 
-def live_url(target=ALPHA):
+def live_url(target=ALPHA, *, fresh=True):
     private(target.root)
     values = json.loads(private(target.client).read_bytes())
     config = json.loads((REPO / "settings.json").read_bytes())
     require(values["account"] == expected(config, target)[1] and values["tenant"] == config["tenant_id"],
             "Refuse any other account.")
-    require(not (target.root / "active").exists(), "This command is for an isolated first rehearsal.")
+    # Moving on from a store in use is a separate, approved step (local/database/alpha.py).
+    require(not fresh or not (target.root / "active").exists(), "This command is for an isolated first rehearsal.")
     require(not any(os.environ.get(k) for k in ("AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PASSWORD",
             "AZURE_AUTHORITY_HOST", "AZURE_FEDERATED_TOKEN_FILE")), "Use the isolated course credential.")
     os.environ.update(AZURE_TENANT_ID=values["tenant"], AZURE_CLIENT_ID=str(uuid.UUID(values["client"])),

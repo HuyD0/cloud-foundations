@@ -1,0 +1,40 @@
+# The shared database's own space on the Mac's cluster. Nothing here runs anything.
+# No address outside the cluster: no public service, and only named apps may knock.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: limits, namespace: data}
+spec:
+  hard:
+    pods: "2"
+    services: "1"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+    persistentvolumeclaims: "1"
+    requests.storage: 5Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: isolated, namespace: data}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# An app that is not listed here is stopped before PostgreSQL even sees it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres, namespace: data}
+spec:
+  podSelector: {matchLabels: {app: postgres}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: local-course}}
+          podSelector: {matchLabels: {app: course}}
+      ports: [{port: 5432}]

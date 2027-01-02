@@ -1,0 +1,13 @@
+# Created once. The class keeps the disk even if the claim is removed by mistake.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-data
+  namespace: data
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: course-local-retain
+  resources:
+    requests: {storage: 5Gi}

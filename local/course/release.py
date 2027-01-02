@@ -201,21 +201,25 @@ TABLES_PATH = "local/course/tables/workload"
 BETA_TABLES_PATH = "local/course/tables/beta"
 HOME_PATHS = (HOME_PATH, BETA_TABLES_PATH)
 TABLE_PATHS = (TABLES_PATH, BETA_TABLES_PATH)
+SHARED_PATH = "local/database/daily-drill"  # the shared PostgreSQL, see local/database/README.md
 
 
-def tables_alpha(spec):
-    """Only a privately pinned, deliberate selection can use the separate Alpha store."""
-    path = BASE / "alpha-tables.json"
-    if not path.exists() and not path.is_symlink():
-        return False
+def alpha_store(spec):
+    """Where a privately pinned, deliberate selection keeps Alpha's records. None means its original database."""
+    pins = {"alpha-tables.json": TABLES_PATH, "alpha-shared.json": SHARED_PATH}
+    chosen = [name for name in pins if (BASE / name).exists() or (BASE / name).is_symlink()]
+    if not chosen:
+        return None
+    require(len(chosen) == 1, "Two Alpha storage selections. Inspect before continuing.")
+    path = BASE / chosen[0]
     source = spec["source"]
     choice = read(path.name)
     require(choice == {"revision": source["targetRevision"], "support": choice.get("support")}
             and re.fullmatch(SHA, str(choice.get("support")))
             and set(source) == {"repoURL", "targetRevision", "path", "kustomize"}
             and set(source["kustomize"]) == {"images"}
-            and spec["syncPolicy"]["automated"].get("prune") is False,
-            "Check Alpha table selection, pin and pruning.")
+            and spec["syncPolicy"]["automated"].get("prune") is (pins[path.name] == SHARED_PATH),
+            "Check Alpha storage selection, pin and pruning.")
     for component in ("login", "postgres"):
         support = json.loads(kube("argocd", "get", "applications.argoproj.io", ALPHA + "-" + component, "-o", "json"))
         spec_support = support["spec"]
@@ -230,7 +234,7 @@ def tables_alpha(spec):
                 and support["status"]["sync"]["status"] == "Synced"
                 and support["status"]["health"]["status"] == "Healthy",
                 "Keep the existing Alpha login and recovery volume pinned.")
-    return True
+    return pins[path.name]
 
 
 def shared_beta(repo, revision):
@@ -264,8 +268,8 @@ def selected(ns, config):
     source = spec["source"]
     repo = config["foundation"]
     directory = "local/course/" + ("beta/" if ns == BETA else "") + "workload"
-    if ns == ALPHA and tables_alpha(spec):
-        directory = TABLES_PATH
+    if ns == ALPHA:
+        directory = alpha_store(spec) or directory
     beta_pin = BASE / "beta-tables.json"
     beta_tables = ns == BETA and (beta_pin.exists() or beta_pin.is_symlink())
     if beta_tables:
@@ -335,6 +339,7 @@ def live(ns, config, *, require_home=False):
     return {"commit": sha, "digest": digest, "config": app["spec"]["source"]["targetRevision"],
             "uid": app["metadata"]["uid"],
             **({"tables": True} if app["spec"]["source"]["path"] in TABLE_PATHS else {}),
+            **({"shared_database": True} if app["spec"]["source"]["path"] == SHARED_PATH else {}),
             **({"shared_home": True} if app["spec"]["source"]["path"] in HOME_PATHS else {})}
 
 
@@ -376,8 +381,8 @@ def backup(ns):
     path = BASE / "backups" / ns
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not path.is_symlink() and not path.stat().st_mode & 0o077, "Check backup permissions.")
-    archives = list(path.iterdir())
-    require(len(archives) < 12 and sum(x.stat().st_size for x in archives) < 2 * 1024**3,
+    archives = list(path.iterdir())  # a copy that was cut off is no backup, but it does take space
+    require(sum(not x.name.startswith(".part.") for x in archives) < 12 and sum(x.stat().st_size for x in archives) < 2 * 1024**3,
             "Review local database backups before another rollout.")
     output = run("/usr/bin/env", "BACKUP=" + str(path), str(BASE / "local/cluster.sh"),
                  "course-backup" if ns == ALPHA else "course-beta-backup", timeout=240)
@@ -395,6 +400,7 @@ def replace(ns, config, old, new):
             and app["spec"]["source"]["targetRevision"] == old["config"]
             and (app["spec"]["source"].get("path") in HOME_PATHS) == old.get("shared_home", False)
             and (app["spec"]["source"].get("path") in TABLE_PATHS) == old.get("tables", False)
+            and (app["spec"]["source"].get("path") == SHARED_PATH) == old.get("shared_database", False)
             and node_image(new["commit"]) == new["digest"], "Deployment changed. Inspect before continuing.")
     path = "/spec/source/kustomize/images/0"
     ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
