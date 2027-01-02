@@ -517,7 +517,7 @@ def steps(kube, store, module, address, home, backups, base, other):
         with patch.object(pg, "fingerprint", side_effect=lambda t, real=pg.fingerprint, n=iter(range(99)): real(t) + str(next(n))):
             _, bad = control.backup(kube, backups)
             expect(bad == ["drill_alpha", "neighbour"], "A copy that came back different was kept.")
-        expect(pg.sql(kube, "SELECT count(*) FROM pg_database WHERE datname LIKE '%trial'") == "0", "A trial database was left behind.")
+        expect(pg.sql(kube, "SELECT count(*) FROM pg_database WHERE datname LIKE '%trial%'") == "0", "A trial database was left behind.")
         say("A copy made while someone was saving came back the same. A different one was thrown away")
 
         with patch.object(control, "databases", return_value=[]):
@@ -538,6 +538,7 @@ def steps(kube, store, module, address, home, backups, base, other):
         def closed():
             return ops.get("networkpolicy", "course")["spec"].get("ingress", []) == []
 
+        pg.sql(kube, "UPDATE drill.docs SET updated_at = 1700000000 WHERE path = 'study/crowd1'", alpha.DB)  # a whole second is written in another way
         untouched = alpha.exact(old())
         real, left = azure.write, iter(range(3))
 

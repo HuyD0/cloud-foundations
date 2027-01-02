@@ -150,7 +150,7 @@ def backup_one(kube, db, folder, now, expected=None):
         before = pg.fingerprint(t)
         require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
-    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE datname LIKE '%\\_trial%'") == "0", "A trial database was left behind. Look at it first.")
+    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE starts_with(datname, '{db}_trial_')") == "0", "A trial database was left behind. Look at it first.")
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
     try:
         sql(kube, nobody_but_named(trial))

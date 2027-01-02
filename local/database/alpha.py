@@ -342,6 +342,44 @@ def with_receipts(new, old):
     return {**new, "docs": [{**row, **({"saves": notes_[at]} if (at := (row["owner"], row["path"])) in notes_ else {})} for row in new["docs"]]}
 
 
+ACCESS = ("/people/", "/shopping-requests/")
+OUT = ("removed", "revoked", "declined")
+
+
+def access(row):
+    """What a record says about who may enter, and when that was decided. None for any other record."""
+    if row["owner"] != "local" or not row["path"].startswith(ACCESS):
+        return None
+    said = json.loads(row["body"])
+    times = [said.get(key) for key in ("out", "changed", "decided", "requested")]
+    return said, max((t for t in times if type(t) in (int, float)), default=0)
+
+
+def removals_win(new, old):
+    """Someone removed in Azure stays out, unless the shared database let them in later than that. Returns also how many."""
+    there = {(row["owner"], row["path"]): row for row in new["docs"]}
+    kept = {}
+    for row in old["docs"]:
+        azure, shared = access(row), there.get((row["owner"], row["path"]))
+        if azure and azure[0].get("state") in OUT:
+            now_says = access(shared) if shared else ({}, 0)
+            if now_says[0].get("state") not in OUT and now_says[1] <= azure[1]:
+                kept[row["owner"], row["path"]] = row
+    return {**new, "docs": [row for at, row in there.items() if at not in kept] + list(kept.values())}, len(kept)
+
+
+def nobody_in(old):
+    """Azure's older copy does not know who was removed since. So everyone is out until an administrator lets them in again."""
+    def out(row):
+        said = access(row)
+        if not said or said[0].get("state") in OUT:
+            return row
+        at = now().timestamp()
+        people = row["path"].startswith(ACCESS[0])
+        return {**row, "body": json.dumps({**said[0], **({"state": "removed", "out": at} if people else {"state": "revoked", "decided": at})})}
+    return {**old, "docs": [out(row) for row in old["docs"]]}
+
+
 def steps_to(azure, found, new):
     """What must change in Azure, in words only Azure's own code makes, so 1 and 1.0 and true are never the same."""
     def text(item):
@@ -373,6 +411,7 @@ def undo(site, kube, azure, home, backups, agreed=None):
     Once people were let in, the shared database is the only truth, and nothing here changes it. Azure is then an older
     copy that is made the same again. Before that, Azure is the only truth, and nothing here changes it.
     A try that was cut off is never picked up by itself: the next one looks at both again and asks a person.
+    Nobody who was removed comes back in by this, on any way through it.
     """
     now_, columns = notes(home), azure.module.TABLES
     journal = json.loads((now_ / "journal.json").read_bytes())
@@ -381,7 +420,7 @@ def undo(site, kube, azure, home, backups, agreed=None):
 
     def finish():
         # Azure is in use again. If the database server is what broke, this can wait for a second try.
-        if own(kube, home):
+        if not (now_ / "lost").exists() and own(kube, home):
             control.shut_out(kube, DB)
             if not (now_ / "left").exists():
                 pg.write_private(now_ / "left", whole(kube).encode())
@@ -444,9 +483,38 @@ def undo(site, kube, azure, home, backups, agreed=None):
         let_people_in()
         return finish()
 
-    require(own(kube, home), "This is not the database that was moved. Nothing was copied to Azure. Alpha stays closed.")
+    def keep(old):
+        """Azure's records as they are before this try changes any. They stay in this folder."""
+        first = now_ / "azure-before.json"
+        later = now_ / f"azure-before-{now():%Y-%m-%dT%H%M%S}-{uuid.uuid4().hex[:6]}.json"
+        pg.write_private(later if first.exists() else first, json.dumps(old, allow_nan=False).encode())
+
+    try:
+        ours = own(kube, home)
+    except (pg.Refused, OSError, subprocess.SubprocessError):
+        ours = False
+    if not ours:
+        found = azure.look()
+        old = azure.rows(found)
+        doubts.append("The shared database does not answer, or it is not the one that was moved. If it is only stopped, start it and run undo again.")
+        doubts.append(f"Going on uses Azure's older copy: {how_many(old)}. Nothing saved since the move is in it. Nobody knows who was removed since, "
+                      "so everyone but the administrators loses access and must be let in again. Someone who came first after the move is not known at all.")
+        agree(doubts, [journal["id"], "lost", exact(old), admins], agreed)
+        keep(old)
+        (now_ / "lost").touch(mode=0o600)
+        new = nobody_in(old)
+        for step in steps_to(azure, found, new):
+            azure.write(*step)
+        start(exact(new))
+        let_people_in()
+        return finish()
+
+    (now_ / "lost").unlink(missing_ok=True)  # it was only stopped
     with frozen(kube, columns) as still:
         new, mark = seen(kube, columns)
+        # PostgreSQL writes 2.0 as 2. Azure's own code makes it 2.0 again, and so must this, or the two never compare the same.
+        new = {name: [{**row, **{key: float(row[key]) for key, kind in columns[name].items() if kind == "number"}} for row in rows]
+               for name, rows in new.items()}
         found = azure.look()
         old = azure.rows(found)
         if not (now_ / "closed").exists():
@@ -459,15 +527,17 @@ def undo(site, kube, azure, home, backups, agreed=None):
         else:
             new = with_receipts(new, old)
             if not as_it_was(home, old):
-                doubts.append("Azure changed since the move, perhaps because someone was removed there. Those changes would be lost.")
+                doubts.append("Azure changed since the move, perhaps by hand. Those changes would be lost, but not a removal.")
+        new, stay_out = removals_win(new, old)
+        if stay_out:
+            doubts.append(f"{stay_out} people or connections were removed in Azure, and not let in again later. They stay removed.")
         steps = steps_to(azure, found, new)
         if doubts:
             doubts.append(f"Going on makes Azure the same as the shared database: {how_many(new)}. Azure now: {how_many(old)}. "
                           f"{sum(version is None for *_, version in steps)} to add, {sum(item is None for _, item, _ in steps)} to delete, "
                           f"{sum(item is not None and version is not None for _, item, version in steps)} to replace.")
         agree(doubts, [journal["id"], exact(old), exact(new), mark, admins], agreed)
-        if not before.exists():  # Azure's own older records are kept in this folder
-            pg.write_private(before, json.dumps(old, allow_nan=False).encode())
+        keep(old)
         for step in steps:
             azure.write(*step)
         require(exact(azure.read()) == exact(new), "Azure does not hold the same records. Alpha stays closed.")

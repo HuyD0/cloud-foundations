@@ -39,7 +39,8 @@ it moves. Alpha also holds names, emails, visits and decisions about who may ent
 private, and a person who was removed must stay removed.
 
 Before the move: install the server, turn on the nightly backup, and run a Daily Drill
-version that has `DRILL_DB_POOL`. Pause the web updates. The move teaches the update job where
+version that has `DRILL_DB_POOL`. Reinstall the web update job from this checkout, so it knows the
+shared database, then pause it. [The release guide](../course/RELEASES.md) has both commands. The move teaches the update job where
 Alpha saves, so later updates back up the right database.
 
 1. `make database-drill-people COURSE_REPO=… APPROVED=yes` copies who was let in or removed. It
@@ -55,6 +56,9 @@ Alpha saves, so later updates back up the right database.
 3. Look at it. Then `make database-drill-open COURSE_REPO=… APPROVED=yes` lets people in. It refuses if
    the site, its records, its people, its backup or Azure's copy changed since step 2.
 
+4. Turn the web updates on again with `python3 -IB local/course/install_release.py resume`, also
+   after an `undo`. It refuses if the installed update job is not the one in this checkout.
+
 `make database-drill-undo COURSE_REPO=… APPROVED=yes` goes back to Azure. It follows one rule: **the
 store that people used last is right, and it is never changed.**
 
@@ -63,6 +67,12 @@ store that people used last is right, and it is never changed.**
   database, keeps a private copy of Azure's older records, and makes Azure the same: new progress,
   shopping lists, deletions, and every person or connection that was removed. Then it compares all
   of it, starts Alpha there, compares again and lets people in.
+- **Someone removed stays removed.** If either store says so, and nobody let them in again later,
+  they stay out.
+- **The shared database is lost after `open`:** if it is only stopped, start it first. Otherwise
+  `undo` can go back to Azure's older copy, with everything saved since the move missing. Nobody
+  knows who was removed since, so everyone but the administrators loses access until an
+  administrator lets them in again.
 
 `undo` goes straight through once. It never picks up a try that was cut off. When that happened, or
 when anything is not as it was, **Alpha stays closed and a person decides.** `undo` says what it
@@ -72,8 +82,8 @@ what would change. It also prints a code. Look first. To go on from exactly that
 `make database-drill-undo COURSE_REPO=… APPROVED=yes AGREED=…`
 
 The code fits only what was described. If anything changes after that, it no longer works and `undo`
-asks again. Some things no code can pass: another database, another Azure store, an untested
-version of the website, or a change to how Argo CD runs it. Those must be put right first.
+asks again. Some things no code can pass: another Azure store, an untested version of the website,
+or a change to how Argo CD runs it. Those must be put right first.
 
 An Alpha that was closed before the move stays closed. `undo` never deletes a database. The copy
 stays, shut, and another move refuses while it is there. Once the owner agrees it is not needed,
