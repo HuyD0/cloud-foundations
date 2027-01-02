@@ -451,15 +451,20 @@ def test_installed_check_sends_once_without_disclosing_content(monkeypatch, tmp_
 
 
 def test_models_that_cannot_start_stop_an_install_before_disconnecting(monkeypatch, tmp_path):
-    from test_tester import SETTINGS
+    from test_tester import CHECKS, SETTINGS
 
     target = tmp_path / "release"
     target.mkdir(mode=0o700)
     for module in (control, runtime):
         monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(runtime, "RELEASE", target)
-    # As on the Mac, which has no settings for Foundry.
+    # As on the Mac, which has no settings for Foundry, and keeps trace experiments out of the
+    # profile: only apps.json has them.
     plain = {name: value for name, value in SETTINGS.items() if name != "FOUNDRY_ENDPOINT"}
+    apps = json.loads(plain["GATEWAY_APPS"])
+    for app in apps.values():
+        app.pop("trace_experiment", None)
+    plain["GATEWAY_APPS"] = json.dumps(apps)
     authority.save(tmp_path / "profile.json", json.dumps({"env": plain}).encode())
     good = {"default": "claude-haiku-5-5", "choices": ["claude-haiku-5-5"], "by_feature": {}}
     authority.save(tmp_path / "apps.json", SETTINGS["GATEWAY_APPS"].encode())
@@ -468,6 +473,10 @@ def test_models_that_cannot_start_stop_an_install_before_disconnecting(monkeypat
     # Also before the first install, and whatever an old apps.json says.
     (tmp_path / "apps.json").unlink()
     runtime.check_settings()
+    # And with provider checks set up. check-tester reads that file.
+    authority.save(tmp_path / "tester-models.json", CHECKS["GATEWAY_TESTER_MODELS"].encode())
+    runtime.check_settings()
+    (tmp_path / "tester-models.json").unlink()
     bad = good | {"choices": ["claude-haiku-5-5", "foundry/gpt-5.4-mini"]}
     authority.save(target / "models.json", json.dumps(bad).encode(), replace=True)
     monkeypatch.setattr(control, "stop", lambda job: pytest.fail("stopped a running service"))

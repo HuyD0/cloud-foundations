@@ -27,8 +27,7 @@ def read(name):
 
 
 def worker_settings(first=None):
-    """Use the same private inputs at startup and in the offline check."""
-    """What is read at each start. Before a first install there is no apps.json: give the profile."""
+    """What is read at each start, and by the offline checks. Before a first install there is no apps.json: give the profile."""
     env = {"GATEWAY_APPS": first["GATEWAY_APPS"] if first else json.dumps(read("apps.json"))}
     if (ROOT / "credits.json").exists():
         env["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
@@ -58,8 +57,10 @@ def check_settings():
     from service.settings import Settings
 
     env = read("profile.json")["env"]
-    # The profile's apps, as an install makes apps.json from them after this.
-    env |= {name: value for name, value in worker_settings(env).items() if name != "GATEWAY_APPS"}
+    # The profile's apps, as an install makes apps.json from them after this. They have no trace
+    # experiment yet, which provider checks need: check_tester reads those.
+    skip = {"GATEWAY_APPS", "GATEWAY_TESTER_MODELS"}
+    env |= {name: value for name, value in worker_settings(env).items() if name not in skip}
     settings = Settings.from_env(env)
     if settings is None:
         raise ValueError("No apps")
