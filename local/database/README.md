@@ -32,9 +32,11 @@ Only `check` and `rehearse` can run without the owner's yes. The rest refuse unt
 
 ## Move Daily Drill's web Alpha
 
-**This is switched off for now.** Alpha is mostly test progress, but it also holds names, emails,
-visits, decisions about who may enter, and personal shopping lists. The `move` command refuses
-until an encrypted copy off this Mac's own disk exists and was restored. That is not built yet.
+**Every step needs the owner's yes.** Alpha is a proof of concept, and the owner accepts that its
+records may be lost. That is why this move does not wait for a copy outside this Mac. It counts for
+this site only: any other app needs an encrypted copy off this Mac's own disk, restored once, before
+it moves. Alpha also holds names, emails, visits and decisions about who may enter. Those stay
+private, and a person who was removed must stay removed.
 
 Before the move: install the server, turn on the nightly backup, and run a Daily Drill
 version that has `DRILL_DB_POOL`. Pause the web updates. The move teaches the update job where
@@ -81,9 +83,6 @@ A change of storage never changes the release job's receipt. So after a move, Be
 running version. It waits for the next tested build, as
 [the release guide](../course/RELEASES.md#opting-alpha-into-azure-tables) explains. After an `undo`
 with no new version in between, Alpha is again exactly what the receipt describes, so it counts again.
-
-**Not ready for a real move.** Going back is practised with made-up data, and a review still found
-points to fix first. The move stays switched off until they are fixed and reviewed again.
 
 ## Backups
 

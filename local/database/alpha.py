@@ -39,8 +39,6 @@ DB = "drill_alpha"
 LOGIN = control.APPS[DB][0]
 SECRET = "course-shared-database"
 MOVE = "shared-database/move"  # the label that says which move made it
-# No such copy is built yet. Change this only together with the command that makes and restores it.
-OFF_THE_MAC = False
 HOME = control.HOME / "daily-drill-alpha"
 TO_SHARED = {"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "data"}},
                      "podSelector": {"matchLabels": {"app": "postgres"}}}],
@@ -693,8 +691,6 @@ def main():
     args = parser.parse_args()
     require(args.owner_approved, "Ask the owner first, then add APPROVED=yes. Reading Azure costs a little, and a move closes the site.")
     require(not args.agreed or args.action == "undo", "AGREED is only for undo.")
-    require(args.action != "move" or OFF_THE_MAC, "Alpha holds names, emails and shopping lists. It may not move until an encrypted copy "
-            "off this Mac's own disk exists and was restored.")
     import cutover as ops
     with pg.this_mac() as kube, (pg.private_folder(control.HOME) / "lock").open("a") as lock, \
             (ops.web.BASE / "controller.lock").open("a") as releases:

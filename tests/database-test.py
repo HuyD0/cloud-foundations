@@ -70,14 +70,6 @@ class NothingByItself(unittest.TestCase):
         code = (HERE / "alpha.py").read_text()
         self.assertLess(code.index('require(args.owner_approved, "Ask the owner'), code.index("with pg.this_mac()"))
 
-    def test_no_real_move_before_a_copy_off_the_mac(self):
-        import alpha
-        self.assertFalse(alpha.OFF_THE_MAC)
-        with patch.object(sys, "argv", ["alpha.py", "move", "--owner-approved"]), patch.object(pg, "this_mac") as mac, \
-                self.assertRaisesRegex(SystemExit, "encrypted copy"):
-            alpha.main()
-        mac.assert_not_called()
-
     def test_only_this_mac(self):
         for name in ("GITHUB_ACTIONS", "CI", "DOCKER_HOST", "DOCKER_CONTEXT"):
             with patch.dict(os.environ, {name: "true"}), patch.object(subprocess, "run") as run, self.assertRaises(SystemExit):
