@@ -19,12 +19,11 @@ UV := $(or $(shell command -v uv),pipx run uv==0.12.24)
 SHELLCHECK := koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
 # That same version, installed by tools/cloud-setup.sh, needs no Docker. Any other version is not used.
 SHELLCHECK_RUN = $(if $(shell shellcheck --version 2>/dev/null | grep -x 'version: 0.12.0'),shellcheck,docker run --rm --volume "$(CURDIR):/mnt:ro" $(SHELLCHECK))
-# One heavy job at a time on the Mac. A Linux machine runs one job, and can be smaller than the Mac's guard allows.
-MAC_TURN := $(if $(filter Linux,$(shell uname -s)),,python3 -IB tools/mac_job.py)
 
 # Codex's cloud machines come with an empty /tmp/.git. Private test files are refused inside anything like a
 # repository, and rightly so, which makes /tmp unusable there. Use a folder in the home folder instead.
-ifneq ($(wildcard /tmp/.git),)
+TMP_REPO := $(wildcard /tmp/.git)
+ifneq ($(TMP_REPO),)
 ifeq ($(TMPDIR),)
 export TMPDIR := $(shell mkdir -p "$(HOME)/.cache/check-tmp" && echo "$(HOME)/.cache/check-tmp")
 endif
@@ -161,7 +160,7 @@ ci-review:
 # Keep one Mac reservation across all selected folders, including recursive makes.
 .PHONY: check-all
 check:
-	@$(MAC_TURN) $(MAKE) --no-print-directory -j1 check-all
+	@python3 -IB tools/mac_job.py $(MAKE) --no-print-directory -j1 check-all
 check-all: $(addprefix check/,$(or $(FOLDERS),scripts $(TERRAFORM) $(SERVICES)))
 
 .PHONY: check/scripts $(addprefix check/,$(TERRAFORM) $(SERVICES))

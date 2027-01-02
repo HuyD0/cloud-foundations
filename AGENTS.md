@@ -8,6 +8,7 @@ See [Checks](README.md#checks) for the independent required checks.
 In a Claude or Codex cloud session, read [docs/CLOUD.md](docs/CLOUD.md) first. If tools are missing, run
 `bash tools/cloud-setup.sh`. Never sign in to Azure, Databricks or Google there, and never ask for a key:
 GitHub deploys after the owner approves. Push work before ending, because the machine is temporary.
+Issues saved there vanish with it, so copy each one into your final message.
 
 For people and for coding agents. [README.md](README.md) has the layout, and `make help` lists the commands. The gateway's code has [its own rules](services/ai-gateway/AGENTS.md) as well.
 

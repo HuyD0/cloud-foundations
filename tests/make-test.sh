@@ -104,7 +104,7 @@ pinned() { sed -n "s/^$1=//p" "$setup"; }
 grep -qF "terraform_version: \"$(pinned TERRAFORM)\"" "$repo/.github/workflows/checks.yml" || { echo "FAIL cloud setup has another Terraform than GitHub"; exit 1; }
 grep -qF "koalaman/shellcheck:v$(pinned SHELLCHECK)@" Makefile || { echo "FAIL cloud setup has another shellcheck than the Makefile"; exit 1; }
 grep -qF "version: $(pinned SHELLCHECK)'" Makefile || { echo "FAIL the Makefile looks for another shellcheck"; exit 1; }
-grep -qF "uv==$(pinned UV)" Makefile || { echo "FAIL cloud setup has another uv than the Makefile"; exit 1; }
+grep -qF "uv==$(pinned UV))" Makefile || { echo "FAIL cloud setup has another uv than the Makefile"; exit 1; }
 echo "ok   cloud tools have the versions used everywhere else"
 if [ -n "$(env -u CLAUDE_CODE_REMOTE bash "$setup" --hook 2>&1)" ]; then echo "FAIL the session hook did something outside the cloud"; exit 1; fi
 echo "ok   the session hook does nothing outside the cloud"
@@ -118,10 +118,34 @@ case "$(plain check/scripts)" in shellcheck\ *) ;; *) echo "FAIL the pinned shel
 stub shellcheck "version: 0.9.0"
 case "$(plain check/scripts)" in docker\ run\ *) ;; *) echo "FAIL another shellcheck version was used"; exit 1 ;; esac
 echo "ok   only the pinned shellcheck replaces Docker"
-# make -n still runs lines that call make, so stand-ins take the place of both.
-stub python3 "waited for a turn"
-stub uname Linux
-case "$(PATH="$stubs:$PATH" make --no-print-directory check WHAT=services/ai-gateway 2>/dev/null)" in "service check"*) ;; *) echo "FAIL Linux waited for the Mac's turn"; exit 1 ;; esac
-stub uname Darwin
-case "$(PATH="$stubs:$PATH" make --no-print-directory check WHAT=services/ai-gateway 2>/dev/null)" in "waited for a turn") ;; *) echo "FAIL the Mac did not wait for its turn"; exit 1 ;; esac
-echo "ok   only the Mac takes turns"
+
+# Where /tmp looks like a repository, checks get a temporary folder elsewhere. A folder someone chose is kept.
+# shellcheck disable=SC2016 # expanded later, by make or the stand-in
+printf 'show-tmp:\n\t@echo "$${TMPDIR:-unset}"\n' >show.mk
+tmp() { # what the Makefile found at /tmp/.git, then an optional TMPDIR
+  local mark="$1"; shift
+  env -u TMPDIR HOME="$work/home" "$@" make --no-print-directory -f Makefile -f show.mk show-tmp TMP_REPO="$mark"
+}
+moved="$work/home/.cache/check-tmp"
+if [ "$(tmp /tmp/.git)" != "$moved" ] || [ ! -d "$moved" ]; then echo "FAIL checks would use a /tmp that looks like a repository"; exit 1; fi
+if [ "$(tmp /tmp/.git TMPDIR="$work/docs")" != "$work/docs" ]; then echo "FAIL a chosen temporary folder was replaced"; exit 1; fi
+if [ "$(tmp "")" != unset ]; then echo "FAIL the temporary folder moved on an ordinary machine"; exit 1; fi
+echo "ok   checks avoid a /tmp that looks like a repository"
+
+# The setup script with stand-ins for every tool and no network, so nothing is downloaded or installed.
+stub terraform "Terraform v$(pinned TERRAFORM)"
+stub shellcheck "version: $(pinned SHELLCHECK)"
+stub uv "uv $(pinned UV) --managed-python"
+stub python3.12 "Python 3.12.3"
+# shellcheck disable=SC2016 # expanded later, by make or the stand-in
+printf '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n' >"$stubs/uname"
+printf '#!/bin/sh\nexit 6\n' >"$stubs/curl"
+chmod +x "$stubs/uname" "$stubs/curl"
+install() { env -u CLAUDE_ENV_FILE HOME="$work/home" CLAUDE_CODE_REMOTE=true PATH="$stubs:$PATH" bash "$setup" "$@" 2>/dev/null; }
+case "$(install)" in "Cloud machine ready: "*BLOCKED*) ;; *) echo "FAIL a complete machine was not ready"; exit 1 ;; esac
+stub terraform "Terraform v1.0.0"
+stub shellcheck "version: 0.9.0"
+if got="$(install)"; then echo "FAIL setup hid a failed download"; exit 1; fi
+case "$got" in "Cloud machine NOT ready: Terraform shellcheck."*) ;; *) echo "FAIL setup did not name every missing tool"; exit 1 ;; esac
+case "$(install --hook)" in "Cloud machine NOT ready: "*) ;; *) echo "FAIL the session was not told what is missing"; exit 1 ;; esac
+echo "ok   setup says ready only when every tool is right, and one failure does not stop the others"

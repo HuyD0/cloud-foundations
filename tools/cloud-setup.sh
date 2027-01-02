@@ -47,43 +47,66 @@ if [ ! -w "$bin" ]; then
 fi
 
 work="$(mktemp -d)"
+failed=()
 
+# One blocked address must not stop the other tools, so an install reports failure instead of ending the script.
 get() { # address, checksum: leaves the verified file in $work/file
-  curl -fsSL --retry 3 --connect-timeout 20 --max-time 180 -o "$work/file" "$1"
-  echo "$2  $work/file" | sha256sum --check --quiet
+  curl -fsSL --retry 2 --retry-max-time 60 --connect-timeout 20 --max-time 120 -o "$work/file" "$1" &&
+    echo "$2  $work/file" | sha256sum --check --quiet
 }
 
-terraform_version() { terraform version 2>/dev/null | sed -n '1s/^Terraform v//p'; }
-if [ "$(terraform_version)" != "$TERRAFORM" ]; then
-  get "https://releases.hashicorp.com/terraform/$TERRAFORM/terraform_${TERRAFORM}_linux_$go_arch.zip" "$terraform_sum"
-  python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("terraform", sys.argv[2])' "$work/file" "$work"
-  install -m 755 "$work/terraform" "$bin/terraform"
-fi
+terraform_ok() { [ "$(terraform version 2>/dev/null | sed -n '1s/^Terraform v//p')" = "$TERRAFORM" ]; }
+get_terraform() {
+  get "https://releases.hashicorp.com/terraform/$TERRAFORM/terraform_${TERRAFORM}_linux_$go_arch.zip" "$terraform_sum" &&
+    python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("terraform", sys.argv[2])' "$work/file" "$work" &&
+    install -m 755 "$work/terraform" "$bin/terraform"
+}
 
-if ! grep -qx "version: $SHELLCHECK" <<<"$(shellcheck --version 2>/dev/null)"; then
-  get "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK/shellcheck-v$SHELLCHECK.linux.$arch.tar.gz" "$shellcheck_sum"
-  tar -xzf "$work/file" -C "$work" "shellcheck-v$SHELLCHECK/shellcheck"
-  install -m 755 "$work/shellcheck-v$SHELLCHECK/shellcheck" "$bin/shellcheck"
-fi
+shellcheck_ok() { grep -qx "version: $SHELLCHECK" <<<"$(shellcheck --version 2>/dev/null)"; }
+get_shellcheck() {
+  get "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK/shellcheck-v$SHELLCHECK.linux.$arch.tar.gz" "$shellcheck_sum" &&
+    tar -xzf "$work/file" -C "$work" "shellcheck-v$SHELLCHECK/shellcheck" &&
+    install -m 755 "$work/shellcheck-v$SHELLCHECK/shellcheck" "$bin/shellcheck"
+}
 
-# Any uv will do: each script names its own Python and packages.
-if ! command -v uv >/dev/null; then
-  get "https://github.com/astral-sh/uv/releases/download/$UV/uv-$arch-unknown-linux-gnu.tar.gz" "$uv_sum"
-  tar -xzf "$work/file" -C "$work" "uv-$arch-unknown-linux-gnu/uv"
-  install -m 755 "$work/uv-$arch-unknown-linux-gnu/uv" "$bin/uv"
-fi
+# Any uv that can manage Python will do: each script names its own Python and packages.
+uv_ok() { grep -q -- --managed-python <<<"$(uv python find --help 2>/dev/null)"; }
+get_uv() {
+  get "https://github.com/astral-sh/uv/releases/download/$UV/uv-$arch-unknown-linux-gnu.tar.gz" "$uv_sum" &&
+    tar -xzf "$work/file" -C "$work" "uv-$arch-unknown-linux-gnu/uv" &&
+    install -m 755 "$work/uv-$arch-unknown-linux-gnu/uv" "$bin/uv"
+}
 
 # The gateway's tests make their own environment with this exact version.
-if ! python3.12 -c 'import ensurepip, venv' 2>/dev/null; then
-  uv python install --quiet 3.12
-  ln -sf "$(uv python find --managed-python 3.12)" "$bin/python3.12"
-fi
+python_ok() { python3.12 -c 'import ensurepip, venv' >/dev/null 2>&1; }
+get_python() {
+  local found
+  uv python install --quiet 3.12 && found="$(uv python find --managed-python 3.12)" && ln -sf "$found" "$bin/python3.12"
+}
+
+# Looked at again after installing: another copy earlier on PATH would still be the one in use.
+need() { # name for people, name here
+  if "$2_ok"; then return; fi
+  "get_$2" || true
+  hash -r
+  "$2_ok" || failed+=("$1")
+}
+need Terraform terraform
+need shellcheck shellcheck
+need uv uv
+need "Python 3.12" python
 
 # Terraform finds its plugins through this address, which is not on Claude's standard list.
 plugins=reachable
 curl -fsS --connect-timeout 5 --max-time 10 -o /dev/null https://registry.terraform.io/.well-known/terraform.json 2>/dev/null ||
   plugins="BLOCKED. Infrastructure checks fail until this environment's network settings allow registry.terraform.io (docs/CLOUD.md)"
 
-echo "Cloud machine ready: Terraform $(terraform_version), shellcheck $SHELLCHECK, $(uv --version), $(python3.12 --version)."
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "Cloud machine NOT ready: ${failed[*]}. Checks that need it will fail. See docs/CLOUD.md, then run: bash tools/cloud-setup.sh"
+else
+  echo "Cloud machine ready: Terraform $TERRAFORM, shellcheck $SHELLCHECK, $(uv --version), $(python3.12 --version)."
+fi
 echo "Terraform plugin registry: $plugins."
 echo "Use make check WHAT=<folder> for what you changed. What this machine cannot do is in docs/CLOUD.md."
+# A session is shown what its hook prints only when the hook succeeds.
+[ ${#failed[@]} -eq 0 ] || [ "${1:-}" = --hook ]

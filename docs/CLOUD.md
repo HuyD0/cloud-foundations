@@ -45,17 +45,19 @@ uses more.
 
 1. Ask for the change. The session runs `make check WHAT=<folder>`.
 2. Create the pull request with the button in the session. GitHub runs the checks again.
-3. Merge it on GitHub.
+3. Merge it on GitHub. If you run a merge check of your own on the Mac, merging waits for the Mac.
 4. For Azure, Databricks and the gateway's code, approve the job that starts
    ([which ones](../README.md#deploying-from-github)). GitHub signs in by itself, so no key is ever on the cloud machine.
+
+To go back, revert the pull request on GitHub, merge that, and approve the job again. `make rollback` needs the Mac.
 
 ## What still needs your Mac
 
 | What | Why | From the cloud |
 |---|---|---|
-| The website, Family Hub and gateway running on the Mac, and every `local-`, `course-`, `family-` and `gateway-` command | They run there, with their data | Change and check the code. Install it at the Mac |
+| The website, Family Hub and gateway running on the Mac, and every `local-`, `course-`, `family-`, `database-` and `gateway-` command | They run there, with their data | Change and check the code. Install it at the Mac |
 | `make query`, `make sync` | The copy of the traces is on the Mac | Nothing |
-| `make plan`, `make logs`, `make settings-save` and `make settings-restore` | They sign in as you | Start `infrastructure` on GitHub: it shows the changes before you approve. For logs, use the Azure portal |
+| `make plan`, `make rollback`, `make logs`, `make settings-save` and `make settings-restore` | They sign in as you | After a merge, `infrastructure` on GitHub asks once before it looks and again before it changes anything. A change that is not merged can only be planned at the Mac. For logs, use the Azure portal |
 | `bootstrap/`, `ai-gateway-foundation/`, `app-hosting/`, `gcp/`, and the folders deployed by name | They need your own, wider rights | Change and check the code |
 | iPhone builds and the alpha apps | They need Xcode | Nothing here |
 | Private issue findings | They are kept out of this public repo | The session lists new ones in its last message. Ask for them to be saved when you are at the Mac |
@@ -68,7 +70,7 @@ and the skills in this repository.
 | You see | Do this |
 |---|---|
 | "Terraform plugin registry: BLOCKED" | Add `registry.terraform.io` to the allowed domains, then start a new session |
-| No "Cloud machine ready", or a tool is missing | Ask the session to run `bash tools/cloud-setup.sh` and show the error. Running it again is safe. Threads in a Claude project do not run it by themselves |
+| "Cloud machine NOT ready", or neither line | Ask the session to run `bash tools/cloud-setup.sh` and show the error. Running it again is safe. Its downloads come from `releases.hashicorp.com` and `github.com`, so the network settings must allow both. Threads in a Claude project do not run it by themselves |
 | A checksum does not match | Stop. The download is not the file we chose. Do not change the checksum to get past it |
 | SSH to Codex closes at once, or the tunnel says 503 | The machine could not be reached, most likely because it is asleep or expired. Open its task in the app and send a message, then try again. If it still fails, set up SSH again from a new task |
 | `gh pr` fails with 403 | Claude's connection to GitHub does not allow it. Use the button, or `gh api` |
