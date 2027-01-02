@@ -61,5 +61,6 @@ The shared app environment now hosts a web app with Microsoft sign-in. The `ai-g
 - The `gateway` and `infrastructure` workflows making a change. On 27 December 2026 both signed in and found nothing to
   do. Their rights to create things come from the documentation, so the first real change may show one missing.
 - A real destroy and rebuild, end to end.
+- A Claude cloud session setting itself up and passing the checks ([guide](CLOUD.md)). A Codex machine did, on 1 January 2027.
 
 When one of these is proven or fails, change this list.

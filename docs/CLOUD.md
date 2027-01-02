@@ -13,7 +13,10 @@ holds the code while you work. The apps and services on your Mac stay there: thi
 
 Then start a session on this repository. [`.claude/settings.json`](../.claude/settings.json) runs
 [`tools/cloud-setup.sh`](../tools/cloud-setup.sh), which installs the missing tools at the versions GitHub uses. It
-ends with "Cloud machine ready" and says whether the plugin address is reachable. On your Mac it does nothing.
+should end with "Cloud machine ready" and say whether the plugin address is reachable. On your Mac it does nothing.
+
+**Not tried yet.** The same script works on a Codex machine, but no Claude session has run it. Try one while your Mac is
+near, before you rely on it.
 
 There is no separate charge for the machine. A session counts toward your Claude plan's usage, like any other.
 
