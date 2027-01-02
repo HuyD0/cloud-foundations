@@ -153,6 +153,12 @@ def check_ways_in(kube, dbs, apps=APPS):
                     f"{db} is in use, but its app can no longer enter it.")
 
 
+def drop_trials(kube, db):
+    """Every command that makes a trial holds the one lock, so a trial that is still here was cut off, and is only a copy."""
+    for left in sql(kube, f"SELECT datname FROM pg_database WHERE datname ~ '^{name_ok(db)}_trial_[0-9a-f]{{8}}$'").splitlines():
+        sql(kube, f"DROP DATABASE {name_ok(left)} WITH (FORCE)")
+
+
 def backup_one(kube, db, folder, now, expected=None):
     """A copy counts only after it was restored into an empty trial database and compared."""
     trial = f"{name_ok(db)}_trial_{secrets.token_hex(4)}"  # a name nobody else has, so the clean-up can only remove this one
@@ -162,9 +168,7 @@ def backup_one(kube, db, folder, now, expected=None):
         before = pg.fingerprint(t)
         require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
-    # Every command that makes a trial holds the one lock, so a trial that is still here was cut off, and is only a copy.
-    for left in sql(kube, f"SELECT datname FROM pg_database WHERE datname ~ '^{db}_trial_[0-9a-f]{{8}}$'").splitlines():
-        sql(kube, f"DROP DATABASE {name_ok(left)} WITH (FORCE)")
+    drop_trials(kube, db)
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
     try:
         sql(kube, nobody_but_named(trial))
@@ -301,7 +305,7 @@ def in_step(status, revision):
     sync = status.get("sync", {})
     extra = [r for r in status.get("resources", []) if r.get("status") != "Synced"]
     return sync.get("revision") == revision and status.get("health", {}).get("status") == "Healthy" and (
-        sync.get("status") == "Synced" or bool(extra) and all(r.get("requiresPruning") and r["kind"] == "ConfigMap" and r["name"].startswith("door-list-") for r in extra))
+        sync.get("status") == "Synced" or sync.get("status") == "OutOfSync" and bool(extra) and all(r.get("requiresPruning") and r["kind"] == "ConfigMap" and r["name"].startswith("door-list-") for r in extra))
 
 
 def settled(kube, revision, wanted, seconds):
@@ -347,6 +351,7 @@ def upgrade(kube, repo, revision, folder, seconds=300):
     marks = {db: pg.oid(kube, db) for db in databases(kube)}
     keep_lists(kube)
     old = aim(kube, repo, revision)
+    print(f"Before this, the server ran commit {old}. If the Mac stops now, that is the way back.", flush=True)
     try:
         away = settled(kube, revision, door_list(), seconds)
     except BaseException:

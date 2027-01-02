@@ -264,6 +264,39 @@ class Move(unittest.TestCase):
                 self.assertEqual(self.it.undo(), "all")
                 self.assertEqual(self.it.azure["identity"]["browser_sessions"], [])
 
+    def test_a_phone_signed_out_in_azure_between_two_undos_stays_out(self):
+        for cut in ("use_azure", "website"):
+            with self.subTest(cut):
+                self.it = Fake(self)
+                self.it.move()
+                self.it.open()
+                self.it.there["identity"]["grants"].append(["new phone"])
+                real = getattr(self.it.service, cut)
+
+                def stop(*args):
+                    if cut == "use_azure":
+                        real(*args)
+                    raise pg.Stop("cut")
+                with patch.object(self.it.service, cut, stop), self.assertRaises(SystemExit):
+                    self.it.undo()
+                self.assertEqual(self.it.azure["identity"]["grants"], [["key"], ["new phone"]])
+                self.it.azure["identity"]["grants"].pop()  # Family Hub's own sign-out of a lost phone, now in Azure
+                writes = self.it.writes
+                self.assertEqual(self.it.undo(), "all")
+                self.assertEqual((self.it.azure["identity"]["grants"], self.it.writes), ([["key"]], writes))
+                self.assertIn("web.tunnel", self.running())
+
+    def test_undo_before_open_shuts_the_database_before_it_compares(self):
+        self.it.move()
+        real, seen = household.contents, []
+
+        def look(*args):
+            seen.append((self.it.open_, "web" in self.running()))
+            return real(*args)
+        with patch.object(household, "contents", look):
+            self.assertEqual(self.it.undo(), "before")
+        self.assertEqual(seen[0], (False, False))
+
     def test_a_repeat_tells_what_the_first_try_did(self):
         self.it.move()
         self.it.open()
@@ -576,7 +609,7 @@ class InStep(unittest.TestCase):
         good = {"sync": {"status": "OutOfSync", "revision": "new"}, "health": {"status": "Healthy"}, "resources": [old, {"kind": "Service", "name": "postgres", "status": "Synced"}]}
         self.assertTrue(control.in_step(good, "new"))
         self.assertTrue(control.in_step({**good, "sync": {"status": "Synced", "revision": "new"}, "resources": []}, "new"))
-        for bad in ({**good, "sync": {"status": "OutOfSync", "revision": "old"}}, {**good, "health": {"status": "Degraded"}}, {**good, "resources": []},
+        for bad in ({**good, "sync": {"status": "OutOfSync", "revision": "old"}}, {**good, "sync": {"status": "Unknown", "revision": "new"}}, {**good, "health": {"status": "Degraded"}}, {**good, "resources": []},
                     {**good, "resources": [old, {"kind": "Deployment", "name": "postgres", "status": "OutOfSync"}]}, {}):
             self.assertFalse(control.in_step(bad, "new"))
 

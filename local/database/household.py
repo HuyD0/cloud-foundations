@@ -485,7 +485,10 @@ def undo(service, kube, home, backups, agreed=None):
     with alone(service):
         if not opened and not used and (service.ops.active_store() == service.settings or list(now_.glob("newest-*.json"))):
             # Nobody was let in, but Family Hub's own sign-out of a lost phone already works on the new database.
+            shut(service, home)  # first nobody can change it any more, then it is compared
             try:
+                if own(kube, now_):
+                    control.shut_out(kube, DB)
                 opened = not own(kube, now_) or contents(kube, shape)[0] != json.loads((now_ / "azure.json").read_bytes())
             except (pg.Refused, OSError, subprocess.SubprocessError):
                 opened = True
@@ -513,10 +516,12 @@ def undo(service, kube, home, backups, agreed=None):
         elif not used:
             shut(service, home)
         if not used or not service.ops.registered(tunnel):
+            # Azure is right from here on, so no later try writes to it. This note comes before Azure can be changed again:
+            # a phone that is signed out there, between two tries, stays out.
+            note(now_, "back", outcome.encode())
             service.use_azure(now_)
             service.website(agents[service.ops.WEB], service.azure)
             require(used or not opened or service.ask("same", path), "Azure changed while the website started. The list stays closed.")
-            note(now_, "back", outcome.encode())  # from here on, someone may be saving in Azure again
         doors_open(service, home, agents)
         try:
             # `move` started without this database and holds the lock, so whatever has this name now came from it.
@@ -580,6 +585,7 @@ def restore(service, kube, home, backups):
         shut(service, home)
         note(now_, "restoring")
         note(place, control.unfinished(backups, DB).name)  # no nightly copy of a half restored database
+        control.drop_trials(kube, DB)  # one that was cut off would hold on to the logins
         for login in (SHOP, SIGN_IN):
             pg.sql(kube, f"DROP ROLE IF EXISTS {login}")
         passwords = control.add(kube, DB)
@@ -650,8 +656,8 @@ def reach(action):
 
 def told_open(service, where):
     """Says so only when the public address answers too."""
-    require(service.ops.reachable(service.host), f"The list runs on {where} and is open, but its public address does not answer yet. Nothing has to be "
-            "undone. Check with make family-hub-check in a few minutes.")
+    require(service.ops.reachable(service.host), f"The list runs on {where} and was let in again, but its public address does not answer yet, so it is not sure that "
+            "people can reach it. Nothing has to be undone. Check with make family-hub-check in a few minutes.")
 
 
 SAYS = {"before": "Nobody had been let in on the shared database, so Azure was still right.",
