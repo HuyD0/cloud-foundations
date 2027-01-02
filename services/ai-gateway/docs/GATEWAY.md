@@ -18,7 +18,7 @@ It serves iPhone apps. An iPhone with a TestFlight build signed in and got an an
 | `GET /models` | none | the models a person may pick, with names, companies and prices, and the one that answers until they do |
 | `GET /status` | none | this install's spending and limits, day and month |
 
-Speech accepts only a Daily Drill iPhone session. The last four need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
+Speech accepts only a Daily Drill iPhone session. The last five need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
 
 What the phone signs:
 
@@ -272,7 +272,7 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 
 ## Not built yet
 
-`/feedback`, `/models`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).
+`/feedback`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).
 
 ## Optional private host
 

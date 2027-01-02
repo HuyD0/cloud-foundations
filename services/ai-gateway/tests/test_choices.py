@@ -49,6 +49,10 @@ async def test_the_picked_model_is_asked_priced_and_recorded(make, model):  # no
     }
     [(_, record)] = w.traces.written
     assert record["provider"] == ROUTES[model].removesuffix("_call")
+    assert record["requested_model"] == model.rpartition("/")[2]
+    # Each at its own listed prices: Gemini's answer also reads 1,000 of its tokens from the cache.
+    cost = {HAIKU: 300, LUNA: 3, LITE: 600 + 30 + 1000, SONNET: 6000}[model]
+    assert w.spent() == record["cost_micros"] == cost
     if ROUTES[model] == "anthropic_call":
         sent = json.loads(w.fakes.requests_to("anthropic_call")[0].content)
         assert sent["model"] == model

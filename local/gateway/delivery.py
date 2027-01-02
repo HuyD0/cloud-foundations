@@ -123,7 +123,7 @@ def files(folder):
             data = host.run("git", "-C", host.REPO, "show", f"{sha}:{base}/{name}")
             require(private(target / name).read_bytes() == data, "Staged file changed.")
     # A release from before the choices has none, and does not look for it.
-    if b"models.json" in private(folder / "runtime.py").read_bytes():
+    if b'RELEASE / "models.json"' in private(folder / "runtime.py").read_bytes():
         require(private(folder / "models.json").read_bytes() == host.models(sha), "Staged file changed.")
 
 

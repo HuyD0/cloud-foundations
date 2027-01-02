@@ -497,3 +497,10 @@ def test_a_release_holds_the_models_of_its_own_commit(monkeypatch, tmp_path):
     (release / "models.json").unlink()
     with pytest.raises((delivery.Hold, OSError)):
         delivery.files(release)
+
+    # A release from before the choices names only the tester's file, and is still accepted.
+    (repo / "local/gateway/runtime.py").write_text('NAME = "tester-models.json"\n')
+    subprocess.run((*git, "commit", "-qam", "old", "--no-verify"), check=True, capture_output=True)
+    old = control.stage(repo, root)
+    (old / "models.json").unlink()
+    delivery.files(old)
