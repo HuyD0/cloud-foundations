@@ -143,14 +143,14 @@ def check_ways_in(kube, dbs, apps=APPS):
 
 def backup_one(kube, db, folder, now, expected=None):
     """A copy counts only after it was restored into an empty trial database and compared."""
-    trial = name_ok(db) + "_trial"
+    trial = f"{name_ok(db)}_trial_{secrets.token_hex(4)}"  # a name nobody else has, so the clean-up can only remove this one
     with talk(kube, db) as t:  # the sums and the copy see the same moment, even while people are saving
         t.run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         moment = t.run("SELECT pg_export_snapshot()")
         before = pg.fingerprint(t)
         require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
-    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE datname = '{trial}'") == "0", "A trial database was left behind. Look at it first.")
+    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE starts_with(datname, '{db}_trial_')") == "0", "A trial database was left behind. Look at it first.")
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
     try:
         sql(kube, nobody_but_named(trial))
@@ -221,7 +221,7 @@ def backup(kube, folder, now=None):
 
 def newest(folder, db):
     place = Path(folder) / db
-    return max((when for path in place.iterdir() if (when := taken(path))), default=None) if place.is_dir() else None
+    return max((when for path in place.iterdir() if (when := taken(path)) and path.stat().st_size), default=None) if place.is_dir() else None
 
 
 def late(folder, dbs, now=None):
@@ -268,6 +268,7 @@ def timer(on):
     where = f"gui/{os.getuid()}"
     if not on:
         subprocess.run(["launchctl", "bootout", f"{where}/{LABEL}"], capture_output=True)
+        require(subprocess.run(["launchctl", "print", f"{where}/{LABEL}"], capture_output=True).returncode, "The Mac did not stop the nightly backup. It is still on.")
         PLIST.unlink(missing_ok=True)
         return
     code = pg.private_folder(HOME / "code")

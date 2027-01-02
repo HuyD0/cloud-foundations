@@ -131,7 +131,7 @@ DATABASE_DRILL := $(addprefix database-drill-,people move open undo clear)
 $(DATABASE_COMMANDS):
 	@python3 -IB local/database/control.py $(@:database-%=%) $(if $(filter yes,$(APPROVED)),--owner-approved)
 $(DATABASE_DRILL):
-	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/database/alpha.py $(@:database-drill-%=%) $(if $(filter yes,$(LOOKED)),--looked) $(if $(COURSE_REPO),--repo "$$COURSE_REPO") $(if $(filter yes,$(APPROVED)),--owner-approved)
+	@python3 -IB tools/mac_job.py $(UV) run --offline --script local/database/alpha.py $(@:database-drill-%=%) $(if $(AGREED),--agreed "$$AGREED") $(if $(COURSE_REPO),--repo "$$COURSE_REPO") $(if $(filter yes,$(APPROVED)),--owner-approved)
 database-rehearse:
 	@python3 -IB tools/mac_job.py $(UV) run --offline --script tests/database-rehearsal.py "$$COURSE_REPO" "$$COURSE_REVISION"
 
