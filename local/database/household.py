@@ -395,7 +395,7 @@ def reopen(service, kube, home, backups):
     agents = plists(now_)
     restored = (now_ / "restored").exists()
     with alone(service):
-        require(not list(now_.glob("newest-*.json")), "An undo was started. Finish that with undo.")
+        require(not (now_ / "back").exists() and not list(now_.glob("newest-*.json")), "An undo was started. Finish that with undo.")
         require((now_ / "verified.json").exists() and not (now_ / "restoring").exists(), "The last step did not finish. Use undo, or restore again if that was cut off.")
         require(own(kube, now_), "This is not the database that was moved. The list stays closed.")
         require(service.ops.active_store() == service.settings, "Another store is selected. Stop and look.")
@@ -515,7 +515,7 @@ def undo(service, kube, home, backups, agreed=None):
             require(service.ask("put", path, before), "Azure is not the same as the shared database. The list stays closed.")
         elif not used:
             shut(service, home)
-        if not used or not service.ops.registered(tunnel):
+        if not used or not service.ops.registered(tunnel) or service.ops.active_store() != service.azure:
             # Azure is right from here on, so no later try writes to it. This note comes before Azure can be changed again:
             # a phone that is signed out there, between two tries, stays out.
             note(now_, "back", outcome.encode())
@@ -619,6 +619,7 @@ def clear(kube, home):
     database, *people = (undone[-1] / "created").read_text().split()
     here = pg.sql(kube, f"SELECT rolname || ' ' || oid FROM pg_roles WHERE rolname IN ('{SHOP}', '{SIGN_IN}') ORDER BY rolname").splitlines()
     wanted = [f"{name} {number}" for name, number in zip(sorted((SHOP, SIGN_IN)), people)]
+    control.drop_trials(kube, DB)  # one that was cut off would hold on to the logins
     if gone(kube):  # an earlier clear was cut off between its steps
         require(here and set(here) <= set(wanted), "The last undo left nothing to delete.")
     else:
@@ -707,4 +708,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as problem:
-        sys.exit(f"Stopped ({type(problem).__name__}). The list may be closed. Use open if the move had finished, or undo.")
+        sys.exit(f"Stopped ({type(problem).__name__}). The list may be closed. If this was undo, run undo again. If the move had finished, use open. Otherwise use undo.")

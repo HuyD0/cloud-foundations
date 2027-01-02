@@ -286,6 +286,22 @@ class Move(unittest.TestCase):
                 self.assertEqual((self.it.azure["identity"]["grants"], self.it.writes), ([["key"]], writes))
                 self.assertIn("web.tunnel", self.running())
 
+    def test_open_refuses_once_an_undo_has_started(self):
+        for opened in (False, True):
+            with self.subTest(opened):
+                self.it = Fake(self)
+                self.it.move()
+                if opened:
+                    self.it.open()
+                with patch.object(self.it.service, "use_azure", side_effect=pg.Stop("the bridge did not stop")), self.assertRaises(SystemExit):
+                    self.it.undo()
+                writes = self.it.writes
+                with self.assertRaisesRegex(SystemExit, "Finish that with undo"):
+                    self.it.open()
+                self.assertNotIn("web.tunnel", self.running())
+                self.assertEqual(self.it.undo(), "all" if opened else "before")
+                self.assertEqual((self.it.ops.active_store().name, self.it.writes), ("tables.json", writes))
+
     def test_undo_before_open_shuts_the_database_before_it_compares(self):
         self.it.move()
         real, seen = household.contents, []
