@@ -6,7 +6,8 @@ the call the difference is given back. If the real cost is never learned, the
 full amount stays: a lab can bill a call the phone never finished receiving.
 
 If the store cannot be written, the call is refused. Days and months are UTC.
-Amounts are whole micro-dollars.
+Amounts are whole micro-dollars. Optional paid speech has a fifth counter
+in the same transaction. Its limit is independent of the Google allowance.
 """
 
 from __future__ import annotations
@@ -52,26 +53,40 @@ class Ledger:
         self._settings = settings
         self._now = now
 
-    def _counters(self, app: App, install: str, provider: str) -> list[tuple[str, str, int]]:
+    def _counters(
+        self, app: App, install: str, provider: str, voice_month_cap: int | None = None,
+    ) -> list[tuple[str, str, int]]:
         """(name, row key, limit) for each counter a call touches."""
         now = self._now().astimezone(UTC)
         day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
         s = self._settings
-        return [
+        counters = [
             ("install_day", f"install_{install}_{day}", s.install_day_cap),
             ("install_month", f"install_{install}_{month}", s.install_month_cap),
             ("app_day", f"app_{app.name}_{day}", app.day_cap),
             ("provider_month", f"provider_{provider}_{month}", s.provider_month_cap),
         ]
+        if voice_month_cap is not None:
+            counters.append(("voice_month", f"voice_openai_{month}", voice_month_cap))
+        return counters
 
     async def _read(self, keys: list[str]) -> list[Found | None]:
         return list(await asyncio.gather(*(self._store.get(PARTITION, key) for key in keys)))
 
+    async def can_offer_voice(self, app: App, install: str, amount: int, limit: int) -> bool:
+        """Avoid offering audio we cannot afford. The actual reservation checks again."""
+        counters = self._counters(app, install, "openai", limit)
+        rows = await self._read([key for _, key, _ in counters])
+        return all(
+            _spent(found) + amount <= cap
+            for (_, _, cap), found in zip(counters, rows, strict=True)
+        )
+
     async def reserve(
         self, name: str, app: App, install: str, provider: str, amount: int,
-        *, offer: Offer | None = None,
+        *, voice_month_cap: int | None = None, offer: Offer | None = None,
     ) -> Reservation:
-        counters = self._counters(app, install, provider)
+        counters = self._counters(app, install, provider, voice_month_cap)
         keys = tuple(key for _, key, _ in counters)
         reservation = Reservation(name, amount, keys)
         held_key = f"call_{name}"

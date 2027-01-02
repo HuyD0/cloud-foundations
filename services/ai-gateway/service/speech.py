@@ -94,10 +94,11 @@ def _charge(found: Found | None, key: str, day: date, size: int, limit: int) -> 
             raise StoreError from None
     today = day.isoformat()
     daily[today] = daily.get(today, 0) + size
-    if sum(daily.values()) > limit or daily[today] > (
-        100_000 if key == "all" else 20_000
-    ):
-        raise CapReached("speech")
+    # Only "speech" may lead to the paid offer: the shared free share is really used up.
+    if sum(daily.values()) > limit:
+        raise CapReached("speech" if key == "all" else "speech_install")
+    if daily[today] > (100_000 if key == "all" else 20_000):
+        raise CapReached("speech_day" if key == "all" else "speech_install")
     return Write(key, {"days": json.dumps(daily)}, found.version if found else None)
 
 
@@ -177,6 +178,17 @@ class Speech:
             self._access = access.access_token
             self._until = started + max(0, (access.expires_in or 0) - 60)
             return self._access
+
+    async def shared_limit_reached(self, text: str) -> bool:
+        """An offer may straddle a date change. Do not pay if free speech fits again."""
+        total = await self.store.get(PARTITION, "all")
+        if total is None:
+            return False
+        try:
+            _charge(total, "all", self.now().astimezone(UTC).date(), len(text.encode()), self.config.limit)
+        except CapReached as exc:
+            return exc.which == "speech"
+        return False
 
     async def render(self, install: str, text: str) -> bytes:
         token = await reserve(

@@ -18,7 +18,7 @@ Every answer to a phone carries its request ID, in the `X-Request-Id` header and
 
 | Line | Means |
 |---|---|
-| `call` | A request that got as far as the model. `outcome=ok` is an answer that ended by itself; `max_tokens` and `refusal` did not |
+| `call` | A request that got as far as the model. `outcome=ok` is an answer that ended by itself; `max_tokens` and `refusal` did not. `feature=read_aloud` is the [paid voice](SPEECH.md#optional-openai-voice), below |
 | `refused` | Turned away before that. `step` says where, `reason` says why |
 | `cap_reached` | A spending limit is used up. `cap` names it |
 | `usage` | The app reported answers of the phone's own model. `taken` and `ignored` count them |
@@ -26,6 +26,21 @@ Every answer to a phone carries its request ID, in the `X-Request-Id` header and
 | `store_failed`, `settle_failed`, `unsettled` | The spending records could not be reached |
 | `not_configured` | A setting is missing or wrong. It names the setting, never the value |
 | `internal_error`, `trace_failed`, `warm_failed` | A fault of the gateway, or of what it depends on |
+
+## The paid voice
+
+A `call` line with `feature=read_aloud` is one reply the learner agreed to have read. With `cost_basis=reserved`, the limits count the full US$0.16.
+
+| `outcome` | Means |
+|---|---|
+| `ok` | The audio was sent |
+| `sign_in_refused`, `connection_refused` | OpenAI turned the connection down. Nothing was counted |
+| `incomplete` | OpenAI stopped before the reply was read to the end |
+| `changed_words` | The transcript differs from the reply, so nothing was played |
+| `time_limit` | It took too long |
+| `provider_error` | OpenAI sent an error, or something unexpected |
+| `free_again`, `phone_left`, `not_set_up` | Stopped before OpenAI was asked. Nothing was counted |
+| `store_failed` | The spending records could not be reached, so OpenAI was not asked. If an `unsettled` line follows, the full US$0.16 may still be held |
 
 ## An answer arrived but its trace is missing
 
