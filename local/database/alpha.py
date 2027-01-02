@@ -363,7 +363,7 @@ def nobody_in(records, other):
         people = row["path"].startswith(ACCESS[0])
         return {**row, "body": json.dumps({**said, **({"state": "removed", "out": at} if people else {"state": "revoked", "decided": at})})}
     people = {**access(other), **access(records)}
-    return {**records, "docs": [row for row in records["docs"] if row not in access(records).values()] + [out(row) for row in people.values()]}
+    return {**records, "docs": [row for row in records["docs"] if row["owner"] != "local" or row["path"] not in people] + [out(row) for row in people.values()]}
 
 
 def steps_to(azure, found, new):
