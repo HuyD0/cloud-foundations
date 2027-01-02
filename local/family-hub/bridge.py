@@ -6,10 +6,14 @@ from pathlib import Path
 import socketserver
 import stat
 import subprocess
+import sys
 import threading
 
 ROOT = Path.home() / "Library/Application Support/Family Hub"
-SOCKET = ROOT / ".s.PGSQL.56432"
+# The old copy on the course's server, or the shared database. Nothing else can be chosen.
+WHERE = {(): ("local-course", 56432), ("data", "56433"): ("data", 56433)}
+SPACE, PORT = WHERE[tuple(sys.argv[1:])] if __name__ == "__main__" else WHERE[()]
+SOCKET = ROOT / f".s.PGSQL.{PORT}"
 slots = threading.BoundedSemaphore(10)
 
 
@@ -23,7 +27,7 @@ class Relay(socketserver.BaseRequestHandler):
             )
             # Use the pod's address so that normal password authentication applies.
             # Do not use kubectl port-forward or bind any IP on the Mac.
-            kube = ["kubectl", "--namespace=local-course"]
+            kube = ["kubectl", "--namespace=" + SPACE]
             address = subprocess.check_output(
                 kube
                 + [

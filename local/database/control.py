@@ -27,8 +27,10 @@ PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 FREE = 5 * 1024**3
 # The web update job's private note that Alpha saves here. Where it exists, a missing database is always a fault.
 SELECTION = Path.home() / "Library/Application Support/foundations-web/alpha-shared.json"
-# database: (login, the most connections it may hold). The door list and the network rules name the same ones.
-APPS = {"drill_alpha": ("drill_alpha_app", 5)}
+# database: {login: the most connections it may hold}. The door list names the same ones. Family Hub's sign-in and its
+# groceries have a login each, and neither can read what belongs to the other.
+APPS = {"drill_alpha": {"drill_alpha_app": 5}, "family_hub": {"family_shop": 5, "family_identity": 5}}
+APP = "applications.argoproj.io"
 
 
 def nobody_but_named(text):
@@ -70,35 +72,43 @@ def keep_disk(kube):
     require(volume["spec"]["persistentVolumeReclaimPolicy"] == "Retain", "The disk would be deleted with its claim. Stop here.")
 
 
+def logins(apps):
+    return {login: most for of_one in apps.values() for login, most in of_one.items()}
+
+
+def named(kube, db, apps=APPS):
+    """How many of this app's database and logins are there."""
+    people = ", ".join(f"'{name_ok(login)}'" for login in apps[db])
+    return int(sql(kube, f"SELECT (SELECT count(*) FROM pg_database WHERE datname = '{name_ok(db)}') + (SELECT count(*) FROM pg_roles WHERE rolname IN ({people}))"))
+
+
 def add(kube, db, apps=APPS):
-    """A database and its login, still shut: the login cannot enter until `let_in`. Returns the login's password."""
+    """A database and its logins, still shut: no login can enter until `let_in`. Returns each login's password."""
     name_ok(db)
     require(db in apps, "Not an app this server knows.")
-    login, most = apps[db]
-    require(sum(n for _, n in apps.values()) <= MOST_CONNECTIONS - KEPT_FREE, "Together the apps could use every connection.")
-    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE datname = '{db}'") == "0"
-            and sql(kube, f"SELECT count(*) FROM pg_roles WHERE rolname = '{name_ok(login)}'") == "0",
-            "That database or login is already there. Nothing was changed.")
-    password = secrets.token_hex(32)
-    sql(kube, f"""CREATE ROLE {login} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
-        CONNECTION LIMIT {most} PASSWORD '{password}';
-        ALTER ROLE {login} SET statement_timeout = '15s'; ALTER ROLE {login} SET lock_timeout = '5s';
-        ALTER ROLE {login} SET idle_in_transaction_session_timeout = '30s'""")
+    require(sum(logins(apps).values()) <= MOST_CONNECTIONS - KEPT_FREE, "Together the apps could use every connection.")
+    require(named(kube, db, apps) == 0, "That database or login is already there. Nothing was changed.")
+    passwords = {login: secrets.token_hex(32) for login in apps[db]}
+    for login, most in apps[db].items():
+        sql(kube, f"""CREATE ROLE {login} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+            CONNECTION LIMIT {most} PASSWORD '{passwords[login]}';
+            ALTER ROLE {login} SET statement_timeout = '15s'; ALTER ROLE {login} SET lock_timeout = '5s';
+            ALTER ROLE {login} SET idle_in_transaction_session_timeout = '30s'""")
     sql(kube, f"CREATE DATABASE {db} ALLOW_CONNECTIONS false")
     sql(kube, nobody_but_named(db))
     sql(kube, f"ALTER DATABASE {db} ALLOW_CONNECTIONS true")
     sql(kube, "REVOKE ALL ON SCHEMA public FROM PUBLIC", db)
-    return password
+    return passwords
 
 
 def let_in(kube, db, apps=APPS):
-    sql(kube, f"GRANT CONNECT ON DATABASE {name_ok(db)} TO {apps[db][0]}")
+    sql(kube, f"GRANT CONNECT ON DATABASE {name_ok(db)} TO {', '.join(apps[db])}")
 
 
 def shut_out(kube, db, apps=APPS):
-    login = apps[db][0]
-    sql(kube, f"REVOKE CONNECT ON DATABASE {name_ok(db)} FROM {login}; "
-              f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{login}'")
+    people = ", ".join(f"'{login}'" for login in apps[db])
+    sql(kube, f"REVOKE CONNECT ON DATABASE {name_ok(db)} FROM {', '.join(apps[db])}; "
+              f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ({people})")
 
 
 def doors(kube):
@@ -107,17 +117,19 @@ def doors(kube):
                      "FROM pg_hba_file_rules ORDER BY rule_number").splitlines()
 
 
+def door_list(apps=APPS):
+    return ["local all postgres peer", *(f"host {db} {login} scram-sha-256" for db, people in apps.items() for login in people), "host all all reject"]
+
+
 def check_apart(kube, passwords, apps=APPS):
     """Really try each login on each database. `passwords` holds the logins to try."""
-    wanted = ["local all postgres peer", *(f"host {db} {login} scram-sha-256" for db, (login, _) in apps.items()), "host all all reject"]
-    require(doors(kube) == wanted, "The door list lets in something else, or misses an app.")
+    require(doors(kube) == door_list(apps), "The door list lets in something else, or misses an app. If this is a newer checkout "
+            "than the installed server, run: make database-upgrade APPROVED=yes")
     here = sql(kube, "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1").splitlines()
     require(set(here) <= {*apps, "postgres", "template1"}, "There is a database this server should not have.")
     extra = sql(kube, "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_' AND rolname <> 'postgres' ORDER BY 1").splitlines()
-    require(set(extra) <= {login for login, _ in apps.values()}, "There is a login this server should not have.")
-    for db, (login, most) in apps.items():
-        if login not in extra:
-            continue
+    require(set(extra) <= set(logins(apps)), "There is a login this server should not have.")
+    for db, login, most in ((db, login, most) for db, people in apps.items() for login, most in people.items() if login in extra):
         require(sql(kube, f"SELECT rolconnlimit = {most} AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication) "
                           f"FROM pg_roles WHERE rolname = '{login}'") == "t", f"{login} can do more than it should.")
         for other in here:
@@ -134,11 +146,17 @@ def check_apart(kube, passwords, apps=APPS):
 
 
 def check_ways_in(kube, dbs, apps=APPS):
-    """An app that is in use must be able to enter: its login is there, may log in and may connect."""
+    """An app that is in use must be able to enter: its logins are there, may log in and may connect."""
     for db in sorted(dbs):
-        login, _ = apps[db]
-        require(sql(kube, f"SELECT rolcanlogin AND has_database_privilege(oid, '{name_ok(db)}', 'CONNECT') FROM pg_roles WHERE rolname = '{login}'") == "t",
-                f"{db} is in use, but its app can no longer enter it.")
+        for login in apps[db]:
+            require(sql(kube, f"SELECT rolcanlogin AND has_database_privilege(oid, '{name_ok(db)}', 'CONNECT') FROM pg_roles WHERE rolname = '{login}'") == "t",
+                    f"{db} is in use, but its app can no longer enter it.")
+
+
+def drop_trials(kube, db):
+    """Every command that makes a trial holds the one lock, so a trial that is still here was cut off, and is only a copy."""
+    for left in sql(kube, f"SELECT datname FROM pg_database WHERE datname ~ '^{name_ok(db)}_trial_[0-9a-f]{{8}}$'").splitlines():
+        sql(kube, f"DROP DATABASE {name_ok(left)} WITH (FORCE)")
 
 
 def backup_one(kube, db, folder, now, expected=None):
@@ -150,7 +168,7 @@ def backup_one(kube, db, folder, now, expected=None):
         before = pg.fingerprint(t)
         require(expected in (None, before), "The records are not the ones that were tested.")
         dump = kube.run("exec", "deploy/postgres", "--", "pg_dump", "-U", "postgres", "-Fc", f"--snapshot={moment}", "-d", db, timeout=600)
-    require(sql(kube, f"SELECT count(*) FROM pg_database WHERE starts_with(datname, '{db}_trial_')") == "0", "A trial database was left behind. Look at it first.")
+    drop_trials(kube, db)
     sql(kube, f"CREATE DATABASE {trial} ALLOW_CONNECTIONS false")
     try:
         sql(kube, nobody_but_named(trial))
@@ -196,6 +214,11 @@ def needed(folder):
     return in_use(folder) | ({"drill_alpha"} if SELECTION.exists() else set())
 
 
+def unfinished(folder, db):
+    """Here while a restore of this database is under way. Until it ends, what is in there is not worth a copy."""
+    return Path(folder) / db / "unfinished"
+
+
 def databases(kube):
     return [db for db in sql(kube, "SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1").splitlines() if db in APPS]
 
@@ -210,6 +233,9 @@ def backup(kube, folder, now=None):
     here = databases(kube)
     failed += sorted(needed(folder) - set(here))
     for db in here:
+        if unfinished(folder, db).exists():
+            failed.append(db)  # the good copies stay, and the next restore still finds them
+            continue
         try:
             made.append(backup_one(kube, db, folder, now))
             for path in old_ones(Path(folder) / db):
@@ -263,6 +289,88 @@ def through_argo(kube, repo, revision):
     return apply
 
 
+def aim(kube, repo, revision):
+    """Point Argo CD at another commit, and only if nobody changed its settings meanwhile. Returns the commit it had."""
+    app = kube.get(APP, "shared-database", ns="argocd")
+    source = app["spec"]["source"]
+    require(source["repoURL"] == repo and source["path"] == "local/database/server", "Argo CD runs this server from somewhere else. Stop and look.")
+    kube.run("patch", APP, "shared-database", "--type=json", "-p", json.dumps([
+        {"op": "test", "path": "/metadata/resourceVersion", "value": app["metadata"]["resourceVersion"]},
+        {"op": "replace", "path": "/spec/source/targetRevision", "value": revision}]), ns="argocd")
+    return source["targetRevision"]
+
+
+def in_step(status, revision):
+    """Argo CD runs that commit. An older door list that it keeps on purpose is the only thing it may call extra."""
+    sync = status.get("sync", {})
+    extra = [r for r in status.get("resources", []) if r.get("status") != "Synced"]
+    return sync.get("revision") == revision and status.get("health", {}).get("status") == "Healthy" and (
+        sync.get("status") == "Synced" or sync.get("status") == "OutOfSync" and bool(extra) and all(r.get("requiresPruning") and r["kind"] == "ConfigMap" and r["name"].startswith("door-list-") for r in extra))
+
+
+def settled(kube, revision, wanted, seconds):
+    """Wait until Argo CD runs that commit and the server uses that door list. Returns how long nobody could reach it."""
+    away, gone = 0.0, None
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        asked = time.monotonic()
+        try:
+            there = doors(kube)
+            server = kube.get("deployment", "postgres")
+            if server.get("status", {}).get("readyReplicas") != 1:  # apps only reach it once it counts as ready
+                raise Refused("not ready")
+            if gone is not None:
+                away, gone = away + asked - gone, None
+            status = kube.get(APP, "shared-database", ns="argocd").get("status", {})
+            if there == wanted and in_step(status, revision):
+                wait_ready(kube, 30)
+                return away
+        except (Refused, subprocess.SubprocessError):
+            gone = asked if gone is None else gone
+        time.sleep(0.5)
+    raise pg.Stop("The server did not start with the new door list.")
+
+
+def keep_lists(kube):
+    """The list in use stays beside the new one, for the way back. This tells Argo CD that it is meant to."""
+    for name in json.loads(kube.run("get", "configmap", "-o", "json"))["items"]:
+        name = name["metadata"]["name"]
+        if name.startswith("door-list-"):
+            kube.run("annotate", "--overwrite", "configmap", name, "argocd.argoproj.io/compare-options=IgnoreExtraneous")
+
+
+def upgrade(kube, repo, revision, folder, seconds=300):
+    """The server of this checkout, with every record kept. PostgreSQL restarts when the door list changed, so its apps wait.
+
+    Copies come first. If the new one does not start, the old commit is put back and waited for."""
+    wait_ready(kube, 30)
+    keep_disk(kube)
+    before = doors(kube)
+    made, failed = backup(kube, folder)
+    require(not failed, "First the backups must work. Nothing was changed: " + ", ".join(failed))
+    marks = {db: pg.oid(kube, db) for db in databases(kube)}
+    keep_lists(kube)
+    old = aim(kube, repo, revision)
+    print(f"Before this, the server ran commit {old}. If the Mac stops now, that is the way back.", flush=True)
+    try:
+        away = settled(kube, revision, door_list(), seconds)
+    except BaseException:
+        aim(kube, repo, old)
+        settled(kube, old, before, seconds)
+        print("The new server did not start. The old one is back.")
+        raise
+    require({db: pg.oid(kube, db) for db in databases(kube)} == marks, "The server came back with other databases. Stop every app and look.")
+    keep_disk(kube)
+    check_apart(kube, {})
+    return away
+
+
+def timer_ready():
+    """The nightly backup is on, and its own copy of the code is this one, so it knows every app here."""
+    on = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"], capture_output=True).returncode == 0
+    return on and all((HOME / "code" / name).is_file() and (HOME / "code" / name).read_bytes() == (HERE / name).read_bytes() for name in ("pg.py", "control.py"))
+
+
 def timer(on):
     """A copy every night at 03:30. It runs from its own folder, so a removed checkout does not stop it."""
     where = f"gui/{os.getuid()}"
@@ -286,7 +394,7 @@ def timer(on):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "check", "backup", "nightly", "timer-on", "timer-off"])
+    parser.add_argument("action", choices=["install", "upgrade", "check", "backup", "nightly", "timer-on", "timer-off"])
     parser.add_argument("--owner-approved", action="store_true")
     args = parser.parse_args()
     require(args.owner_approved or args.action in ("check", "nightly"),
@@ -303,13 +411,19 @@ def main():
 
 
 def work(action):
-    source = published() if action == "install" else None
+    source = published() if action in ("install", "upgrade") else None
     with pg.this_mac() as kube, (pg.private_folder(HOME) / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if action == "install":
             install(kube, through_argo(kube, *source), (HERE.parent / "course/storage-class.yaml").read_bytes())
             check_apart(kube, {})
             print("The empty database is running. No app uses it, and there is no nightly backup yet.")
+        elif action == "upgrade":
+            away = upgrade(kube, *source, HOME / "backups")
+            if PLIST.exists():
+                timer(True)  # its copy of this code must know the same apps
+            print(f"The server runs this checkout's version, with every database still there. Its apps could not save for about {away:.0f} seconds.")
+            print("The nightly backup knows every app now." if PLIST.exists() else "The nightly backup is off. Turn it on before moving an app.")
         elif action == "check":
             wait_ready(kube, 30)
             keep_disk(kube)
@@ -323,7 +437,7 @@ def work(action):
             require(not waiting, "No good backup in the last 26 hours for: " + ", ".join(waiting))
         else:
             made, failed = backup(kube, HOME / "backups")
-            print(f"{len(made)} good backup(s) in {HOME / 'backups'}")
+            print(f"{len(made)} good backup(s) in {str(HOME / 'backups').replace(str(Path.home()), '~', 1)}")
             require(not failed, "Not good: " + ", ".join(failed))
 
 

@@ -8,3 +8,4 @@ configMapGenerator:
 generatorOptions:
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous  # a kept older list is not a fault

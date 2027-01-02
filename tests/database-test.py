@@ -101,8 +101,8 @@ class Files(unittest.TestCase):
         lines = [line.split() for line in (HERE / "server/door-list.conf").read_text().splitlines() if line and not line.startswith("#")]
         self.assertEqual(lines[0], ["local", "all", "postgres", "peer"])
         self.assertEqual(lines[-1], ["host", "all", "all", "all", "reject"])
-        self.assertEqual(lines[1:-1], [["host", db, login, "all", "scram-sha-256"] for db, (login, _) in control.APPS.items()])
-        self.assertLessEqual(sum(n for _, n in control.APPS.values()), pg.MOST_CONNECTIONS - pg.KEPT_FREE)
+        self.assertEqual(lines[1:-1], [["host", db, login, "all", "scram-sha-256"] for db, people in control.APPS.items() for login in people])
+        self.assertLessEqual(sum(control.logins(control.APPS).values()), pg.MOST_CONNECTIONS - pg.KEPT_FREE)
 
     @unittest.skipUnless(shutil.which("kubectl"), "Render locally with kubectl")
     def test_the_website_differs_only_in_where_it_saves(self):
@@ -117,7 +117,7 @@ class Files(unittest.TestCase):
         (old, before, n), (new, after, m) = course("local/course/workload"), course("local/database/daily-drill")
         self.assertEqual((old, n), (new, m))
         self.assertEqual(after.pop("DRILL_DATABASE_URL"), {"valueFrom": {"secretKeyRef": {"name": "course-shared-database", "key": "database"}}})
-        self.assertLessEqual(int(after.pop("DRILL_DB_POOL")["value"]), control.APPS["drill_alpha"][1] - 2)
+        self.assertLessEqual(int(after.pop("DRILL_DB_POOL")["value"]), control.APPS["drill_alpha"]["drill_alpha_app"] - 2)
         before.pop("DRILL_DATABASE_URL")
         self.assertEqual(before, after)
 

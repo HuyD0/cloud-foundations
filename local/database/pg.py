@@ -151,6 +151,11 @@ def name_ok(name):
     return name
 
 
+def oid(kube, db):
+    """A database's own number. Another one with the same name has another number."""
+    return sql(kube, f"SELECT oid FROM pg_database WHERE datname = '{name_ok(db)}'")
+
+
 def fingerprint(t):
     """Every record, next number and right in one database, as short sums worked out by the server. No record comes out."""
     found = {}
