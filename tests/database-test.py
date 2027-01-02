@@ -745,9 +745,9 @@ class GoingBack(unittest.TestCase):
 
     def test_a_site_that_was_closed_before_stays_closed(self):
         (self.now / "journal.json").write_text(json.dumps({**self.journal, "open": False}))
-        self.site.is_open.return_value = False
+        self.site.is_open.return_value, start = False, dict(self.table.items)
         for opened, was_open, opens in ((False, False, 0), (True, False, 0), (True, True, 1)):  # the second: `open` was cut off before it opened
-            with self.subTest(opened=opened, was_open=was_open), patch.object(Path, "rename"):
+            with self.subTest(opened=opened, was_open=was_open), patch.object(Path, "rename"), patch.object(self.table, "items", dict(start)):
                 for name, there in (("opened", opened), ("was-open", was_open)):
                     if there:
                         (self.now / name).touch()
