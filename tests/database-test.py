@@ -419,6 +419,7 @@ class GoingBack(unittest.TestCase):
         self.table.put(self.entity(self.row(path, body, saves="s1")))
 
     WANTED = {"/people/a": "approved", "/people/b": "removed", "list": "bread", "new": "y"}
+    NOBODY = {**WANTED, "/people/a": "removed"}
 
     def test_everything_goes_back_and_nothing_is_deleted(self):
         self.opened()
@@ -439,7 +440,7 @@ class GoingBack(unittest.TestCase):
         for name, count in places:
             with self.subTest(name, count=count):
                 self.table.items, self.table.left = dict(start), None
-                for note in ("trying", "closed", "azure-before.json", "left", "opening"):
+                for note in ("trying", "closed", "azure-before.json", "left", "opening", "reset"):
                     (self.now / note).unlink(missing_ok=True)
                 self.site.reset_mock()
                 real, writes = self.azure.write, iter(range(count or 0))
@@ -458,9 +459,10 @@ class GoingBack(unittest.TestCase):
                         self.stays_closed(ConnectionError)
                 said, code = self.asks()
                 self.assertIn("cut off", said)
+                wrote = name not in ("stop", "shut")
                 with patch.object(Path, "rename"):
-                    self.undo(code)
-                self.assertEqual(self.bodies(), self.WANTED)
+                    self.assertEqual(self.undo(code), "reset" if wrote else True)
+                self.assertEqual(self.bodies(), self.NOBODY if wrote else self.WANTED)
                 self.site.open.assert_called_once()
 
     def test_a_code_is_only_for_the_state_that_was_described(self):
@@ -492,7 +494,7 @@ class GoingBack(unittest.TestCase):
         self.site.listed.return_value = {"a"}
         self.site.admins.side_effect = [OSError, {"a"}]
         self.undo(code)
-        self.assertEqual(self.bodies(), self.WANTED)
+        self.assertEqual(self.bodies(), self.NOBODY)
 
     def test_azure_changed_since_the_move(self):
         self.opened()
@@ -502,8 +504,6 @@ class GoingBack(unittest.TestCase):
         self.assertIn("must be let in again", said)
         self.assertEqual(self.undo(code), "reset")  # one look is enough, although the first try has closed the site
         self.assertEqual(self.bodies(), self.NOBODY)
-
-    NOBODY = {**WANTED, "/people/a": "removed"}
 
     def test_when_the_two_disagree_on_access_nobody_is_let_in(self):
         """Every way a removal could be forgotten: an older copy put back, or a change by hand, before or after the first write."""
@@ -516,8 +516,10 @@ class GoingBack(unittest.TestCase):
             self.by_hand("/people/a", "removed")
         def someone_else():
             self.by_hand("/people/c", "removed")
+        def new_one_deleted():
+            self.newer = [*newer, self.row("/people/d", "approved")]
         for cut in ("use_tables", "write"):
-            for change in (put_back, by_hand, someone_else):
+            for change in (put_back, by_hand, someone_else, new_one_deleted):
                 with self.subTest(cut, change=change.__name__), patch.object(Path, "rename"):
                     self.table.items, self.newer, self.mark = dict(start), newer, "same"
                     with patch.object(self.site if cut == "use_tables" else self.azure, cut, side_effect=ConnectionError):
@@ -536,6 +538,21 @@ class GoingBack(unittest.TestCase):
                     (self.now / note).unlink()
                 for copy in self.now.glob("azure-before*.json"):
                     copy.unlink()
+
+    def test_a_lost_database_that_comes_back_half_way_lets_nobody_in(self):
+        self.opened()
+        self.by_hand("/people/a", "removed")
+        with patch.object(self.alpha, "mine", return_value="9 9"):
+            _, code = self.asks()
+            with patch.object(self.azure, "write", side_effect=ConnectionError):
+                self.stays_closed(ConnectionError, code)
+        self.assertEqual(self.undo(self.asks()[1]), "reset")
+        self.assertEqual(self.bodies(), self.NOBODY)
+
+    def test_a_private_document_of_someone_else_with_the_same_path_stays(self):
+        mine, theirs = self.row("/people/a", "approved"), {**self.row("/people/a", "approved"), "owner": "someone"}
+        new = self.alpha.nobody_in({"docs": [mine, theirs]}, {"docs": []})["docs"]
+        self.assertEqual([(row["owner"], json.loads(row["body"])["state"]) for row in new], [("someone", "approved"), ("local", "removed")])
 
     def test_another_list_of_administrators_on_a_later_try_is_a_question(self):
         self.opened()
@@ -734,7 +751,7 @@ class GoingBack(unittest.TestCase):
                 for name, there in (("opened", opened), ("was-open", was_open)):
                     if there:
                         (self.now / name).touch()
-                for name in ("trying", "opening", "left"):
+                for name in ("trying", "opening", "left", "azure-before.json"):
                     (self.now / name).unlink(missing_ok=True)
                 self.undo()
                 self.assertEqual(self.site.open.call_count, opens)

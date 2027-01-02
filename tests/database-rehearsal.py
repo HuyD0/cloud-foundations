@@ -561,11 +561,18 @@ def steps(kube, store, module, address, home, backups, base, other):
         with patch.object(site, "use_tables", side_effect=ConnectionError):
             refused(lambda: back(code), ConnectionError)
         expect(closed(), "Alpha opened too early.")
+        kept = json.loads((home / "now/azure-before.json").read_bytes())
+        states = {d["state"] for d in copying.decisions(old()).values()}
+        expect(alpha.exact(kept) == untouched and states == {"removed"}, "After a try that was cut off, someone could still get in.")
+        for step in alpha.steps_to(azure, azure.look(), kept):  # from here, as if this were the first try
+            azure.write(*step)
+        for note in ("trying", "closed", "reset", *(p.name for p in (home / "now").glob("azure-before*.json"))):
+            (home / "now" / note).unlink()
         newest = copying.form(module.TABLES, copying.contents(kube, alpha.DB, module.TABLES))
         pg.sql(kube, "CREATE TABLE drill.more (x int)", alpha.DB)
         expect("does not know" in refused(back, pg.Stop), "A table that would be left behind was not noticed.")
         pg.sql(kube, "DROP TABLE drill.more", alpha.DB)
-        expect(back(asks("cut off")) is True, "It should count as opened.")
+        expect(back(asks("not running")) is True, "It should count as opened.")
         expect(copying.form(module.TABLES, old()) == newest, "Not everything went back.")
         refused(lambda: alpha.move(site, kube, azure, home, backups), pg.Stop)
         expect(alpha.left_over(kube) and not (home / "now/journal.json").exists(), "A second move touched the records kept from the first.")

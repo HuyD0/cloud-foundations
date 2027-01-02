@@ -363,7 +363,7 @@ def nobody_in(records, other):
         people = row["path"].startswith(ACCESS[0])
         return {**row, "body": json.dumps({**said, **({"state": "removed", "out": at} if people else {"state": "revoked", "decided": at})})}
     people = {**access(other), **access(records)}
-    return {**records, "docs": [row for row in records["docs"] if row["path"] not in access(records)] + [out(row) for row in people.values()]}
+    return {**records, "docs": [row for row in records["docs"] if row not in access(records).values()] + [out(row) for row in people.values()]}
 
 
 def steps_to(azure, found, new):
@@ -397,7 +397,7 @@ def undo(site, kube, azure, home, backups, agreed=None):
     Once people were let in, the shared database is the only truth, and nothing here changes it. Azure is then an older
     copy that is made the same again. Before that, Azure is the only truth, and nothing here changes it.
     A try that was cut off is never picked up by itself: the next one looks at both again and asks a person.
-    If the two do not agree on who may enter, or someone changed one by hand, nobody is let in but the administrators.
+    If someone changed either by hand, or a try was cut off after it began to write, nobody is let in but the administrators.
     """
     now_, columns = notes(home), azure.module.TABLES
     journal = json.loads((now_ / "journal.json").read_bytes())
@@ -421,7 +421,7 @@ def undo(site, kube, azure, home, backups, agreed=None):
         pg.settle(home)
         return outcome
 
-    for word in ("lost", "reset"):
+    for word in ("reset", "lost"):
         if (now_ / word).exists():
             outcome = word
     maybe_used = (now_ / "opening").exists()  # people may have saved in Azure since, so it is never written again
@@ -523,11 +523,8 @@ def undo(site, kube, azure, home, backups, agreed=None):
             doubts.append("The shared database changed since an earlier try, while Alpha was closed.")
         before = now_ / "azure-before.json"
         if before.exists():
-            first = json.loads(before.read_bytes())
-            new = with_receipts(new, first)
-            # Each of these records is still as it was, or is what an earlier try made of it. Anything else was done by hand.
-            one, two, three = access(first), access(old), access(new)
-            reset |= any(two.get(path) not in (one.get(path), three.get(path)) for path in {*one, *two, *three})
+            new = with_receipts(new, json.loads(before.read_bytes()))
+            reset = True  # an earlier try may have changed Azure, so its records no longer tell what was done by hand
         else:
             new = with_receipts(new, old)
             if not as_it_was(home, old):

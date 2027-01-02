@@ -67,9 +67,9 @@ store that people used last is right, and it is never changed.**
   database, keeps a private copy of Azure's older records, and makes Azure the same: new progress,
   shopping lists, deletions, and every person or connection that was removed. Then it compares all
   of it, starts Alpha there, compares again and lets people in.
-- **Someone removed stays removed.** If the two stores do not agree on who may enter, or either was
-  changed by hand, everyone but the administrators loses access until an administrator lets them in
-  again. Their progress is kept.
+- **Someone removed stays removed.** If either store was changed by hand, or a try was cut off after
+  it began to write, everyone but the administrators loses access until an administrator lets them
+  in again. Their progress is kept.
 - **The shared database is lost or unreadable after `open`:** if it is only stopped, start it first.
   Otherwise `undo` can go back to Azure's older copy, with everything saved since the move missing.
   Everyone but the administrators must be let in again here too.
