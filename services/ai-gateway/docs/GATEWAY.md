@@ -15,9 +15,10 @@ It serves iPhone apps. An iPhone with a TestFlight build signed in and got an an
 | `POST /ai-gateway/anthropic/v1/messages` | Anthropic Messages, `"stream": true` | Claude's event stream: its own, unchanged, or one made from OpenAI's |
 | `POST /ai-gateway/tts/v1/speak` | One finished reply after consent | MP3 audio within the [separate speech limit](SPEECH.md) |
 | `POST /usage` | `{"events": [...]}`, how answers of the phone's own model went | `204` |
+| `GET /models` | none | the models a person may pick, with names, companies and prices, and the one that answers until they do |
 | `GET /status` | none | this install's spending and limits, day and month |
 
-Speech accepts only a Daily Drill iPhone session. The last four need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
+Speech accepts only a Daily Drill iPhone session. The last five need `Authorization: Bearer <token>`. `key_id`, `attestation`, `assertion` and `challenge` are base64.
 
 What the phone signs:
 
@@ -159,8 +160,11 @@ Errors use Anthropic's shape: `{"type":"error","error":{"type","message"},"reque
 | Key not registered | 401 | `gateway_unknown_key` |
 | Install turned off | 403 | `gateway_revoked` |
 | A spending limit is used up | 429 | `gateway_cap_reached` |
-| Too many requests, too many new installs today, or the lab is busy | 429 or 529 | |
-| The gateway, its records or the lab cannot be reached | 500 to 504 | `gateway_unavailable` |
+| Too many requests, or too many new installs today | 429 | |
+| The lab is busy | 429 or 529 | `provider google is busy` |
+| The gateway, its records or the lab cannot be reached | 500 to 504 | `gateway_unavailable`. When it was the lab: `gateway_unavailable: provider google refused` (it said no) or `did not answer` |
+| The picked model (`X-Gateway-Model`) is not in `GATEWAY_CHOICES`, or the feature runs on credit | 400 | `gateway_model_not_offered` |
+| The picked model cannot do what was asked | 400 | `gateway_model_unsuitable` |
 | The answer stopped early, inside a 200 stream | an `error` event | `gateway_stream_cut` |
 | The request itself is refused | 400, 404, 408 or 413 | |
 
@@ -212,6 +216,7 @@ With `GATEWAY_APPS` unset the gateway is off and its paths answer `404`. The set
 | `GATEWAY_TESTER` | off | JSON, written by Terraform: what a token from Entra must say, whose models it opens (`app`) and its daily limit (`day_usd`). See [above](#calling-it-from-a-computer) |
 | `GATEWAY_TESTER_MODELS` | off | Optional [tester-only model choices](#test-one-provider) for short provider checks |
 | `ANTHROPIC_MODEL` | required | The model behind every logical name, from any lab. It must have a price in `service/prices.py` |
+| `GATEWAY_CHOICES` | none | JSON list, the models a person may pick in an app: `["claude-haiku-5-5", "openai/gpt-6-luna"]`. Each needs a price and a name in `service/prices.py` |
 | `GATEWAY_MODELS` | none | JSON, to give one logical name another model: `{"play-planner": "openai/gpt-6-luna"}` |
 | `FOUNDRY_ENDPOINT` | none | `https://<account>.openai.azure.com`. Required when a chosen model is in Foundry |
 | `GOOGLE_PROJECT_ID`, `GOOGLE_WIF_AUDIENCE`, `GOOGLE_WIF_PROVIDER`, `GOOGLE_SERVICE_ACCOUNT` | none | How to sign in to Google, from `gcp/`. Required when a chosen model is Google's |
@@ -267,7 +272,7 @@ Each minute: 30 sign-in requests and 60 other requests from one address, and 60 
 
 ## Not built yet
 
-`/feedback`, `/models`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).
+`/feedback`, the weekly copy of traces to the Mac, a command to list and turn off installs, alerts, Apple's fraud check (the receipt it needs is stored).
 
 ## Optional private host
 

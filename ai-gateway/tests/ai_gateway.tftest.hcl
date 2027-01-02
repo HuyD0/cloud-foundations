@@ -272,6 +272,26 @@ run "one_feature_on_another_model" {
   }
 }
 
+run "models_a_person_may_pick" {
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+    models = { default = "m", choices = ["m", "openai/n"] }
+  }
+  assert {
+    condition     = jsondecode(local.environment.GATEWAY_CHOICES) == ["m", "openai/n"] && !contains(keys(local.environment), "GATEWAY_MODELS")
+    error_message = "The service must get the choices in their order."
+  }
+}
+
+run "refuses_a_choice_twice" {
+  command = plan
+  variables {
+    apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a"] } }
+    models = { default = "m", choices = ["m", "m"] }
+  }
+  expect_failures = [var.models]
+}
+
 run "a_model_in_foundry" {
   variables {
     apps   = { app-one = { app_id = "TEAMID1234.com.example.one", models = ["a", "b"] } }

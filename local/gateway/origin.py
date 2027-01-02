@@ -9,6 +9,7 @@ ROUTES = {
     "/attest/register": "POST",
     "/session": "POST",
     "/status": "GET",
+    "/models": "GET",
     "/usage": "POST",
     "/ai-gateway/anthropic/v1/messages": "POST",
     "/ai-gateway/tts/v1/speak": "POST",

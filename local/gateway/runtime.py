@@ -26,11 +26,20 @@ def read(name):
     return json.loads(authority.private(ROOT / name).read_bytes())
 
 
-def worker_settings():
-    """Use the same private inputs at startup and in the offline check."""
-    env = {"GATEWAY_APPS": json.dumps(read("apps.json"))}
+def worker_settings(first=None):
+    """What is read at each start, and by the offline checks. Before a first install there is no apps.json: give the profile."""
+    env = {"GATEWAY_APPS": first["GATEWAY_APPS"] if first else json.dumps(read("apps.json"))}
     if (ROOT / "credits.json").exists():
         env["GATEWAY_CREDITS"] = json.dumps(read("credits.json"))
+    if os.path.lexists(RELEASE / "models.json"):
+        # Put there by "make gateway-stage", from the commit of this release. It replaces the
+        # first choices in the profile, which stay there for an older release to go back to.
+        models = json.loads(authority.private(RELEASE / "models.json").read_bytes())
+        env |= {
+            "ANTHROPIC_MODEL": models["default"],
+            "GATEWAY_MODELS": json.dumps(models["by_feature"]),
+            "GATEWAY_CHOICES": json.dumps(models["choices"]),
+        }
     for filename, key in (("tester-models.json", "GATEWAY_TESTER_MODELS"),
                           ("alpha-apps.json", "GATEWAY_ALPHA_APPS")):
         path = ROOT / filename
@@ -40,6 +49,22 @@ def worker_settings():
     # A launch environment alone must never grant an extra phone access.
     env.setdefault("GATEWAY_ALPHA_APPS", "{}")
     return env
+
+
+def check_settings():
+    """Whether this release could start with the saved settings. Nothing is stopped or asked."""
+    from service import credits
+    from service.settings import Settings
+
+    env = read("profile.json")["env"]
+    # The profile's apps, as an install makes apps.json from them after this. They have no trace
+    # experiment yet, which provider checks need: check_tester reads those.
+    skip = {"GATEWAY_APPS", "GATEWAY_TESTER_MODELS"}
+    env |= {name: value for name, value in worker_settings(env).items() if name not in skip}
+    settings = Settings.from_env(env)
+    if settings is None:
+        raise ValueError("No apps")
+    credits.read(env.get("GATEWAY_CREDITS", ""), settings.models)
 
 
 def check_tester():
@@ -176,6 +201,8 @@ def run(action):
     if action == "check-tester":
         settings = check_tester()
         print("Valid tester choices:", ", ".join(sorted(settings.tester.test_models)))
+    elif action == "check-settings":
+        check_settings()
     elif action == "tester-send":
         import try_provider
 

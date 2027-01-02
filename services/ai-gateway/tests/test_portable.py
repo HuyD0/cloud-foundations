@@ -354,6 +354,16 @@ def test_tester_preview_uses_private_files_and_the_staged_settings(monkeypatch, 
     authority.save(path, EXAMPLE.read_bytes())
     assert runtime.worker_settings()["GATEWAY_TESTER_MODELS"] == EXAMPLE.read_text()
     assert runtime.check_tester().tester.test_models == json.loads(EXAMPLE.read_text())
+    # The release's own models take over from the first ones in the profile.
+    assert "GATEWAY_CHOICES" not in runtime.worker_settings()
+    release = tmp_path / "release"
+    release.mkdir(mode=0o700)
+    monkeypatch.setattr(runtime, "RELEASE", release)
+    repo = Path(runtime.__file__).parents[2]
+    reviewed = provision.chosen((repo / control.MODELS).read_text())
+    authority.save(release / "models.json", json.dumps(reviewed).encode())
+    chosen = runtime.check_tester()
+    assert chosen.default_model in chosen.choices and len(chosen.choices) > 1
     alpha = tmp_path / "alpha-apps.json"
     assert not runtime.check_tester().alpha_ids
     ids = {"play": apps["play"]["app_id"] + ".dev"}
@@ -438,6 +448,47 @@ def test_installed_check_sends_once_without_disclosing_content(monkeypatch, tmp_
     text = capsys.readouterr().out
     assert len(seen) == 1 and (status == 200) == ("stream complete" in text)
     assert MARKER not in text and "FAKE-TEST-VALUE" not in text and "Ready" not in text
+
+
+def test_models_that_cannot_start_stop_an_install_before_disconnecting(monkeypatch, tmp_path):
+    from test_tester import CHECKS, SETTINGS
+
+    target = tmp_path / "release"
+    target.mkdir(mode=0o700)
+    for module in (control, runtime):
+        monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(runtime, "RELEASE", target)
+    # As on the Mac, which has no settings for Foundry, and keeps trace experiments out of the
+    # profile: only apps.json has them.
+    plain = {name: value for name, value in SETTINGS.items() if name != "FOUNDRY_ENDPOINT"}
+    apps = json.loads(plain["GATEWAY_APPS"])
+    for app in apps.values():
+        app.pop("trace_experiment", None)
+    plain["GATEWAY_APPS"] = json.dumps(apps)
+    authority.save(tmp_path / "profile.json", json.dumps({"env": plain}).encode())
+    good = {"default": "claude-haiku-5-5", "choices": ["claude-haiku-5-5"], "by_feature": {}}
+    authority.save(tmp_path / "apps.json", SETTINGS["GATEWAY_APPS"].encode())
+    authority.save(target / "models.json", json.dumps(good).encode())
+    runtime.check_settings()
+    # Also before the first install, and whatever an old apps.json says.
+    (tmp_path / "apps.json").unlink()
+    runtime.check_settings()
+    # And with provider checks set up. check-tester reads that file.
+    authority.save(tmp_path / "tester-models.json", CHECKS["GATEWAY_TESTER_MODELS"].encode())
+    runtime.check_settings()
+    (tmp_path / "tester-models.json").unlink()
+    bad = good | {"choices": ["claude-haiku-5-5", "foundry/gpt-5.4-mini"]}
+    authority.save(target / "models.json", json.dumps(bad).encode(), replace=True)
+    monkeypatch.setattr(control, "stop", lambda job: pytest.fail("stopped a running service"))
+
+    def run(*args, **options):
+        assert args[-1] == "check-settings"
+        runtime.check_settings()
+
+    monkeypatch.setattr(control, "run", run)
+    monkeypatch.setattr(control, "release", lambda which="current": target)
+    with pytest.raises(Exception, match="FOUNDRY_ENDPOINT"):
+        control.activate("staged")
 
 
 def test_invalid_tester_file_stops_install_before_disconnecting(monkeypatch, tmp_path):

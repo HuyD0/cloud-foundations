@@ -49,6 +49,16 @@ def release(which="current"):
     return private(ROOT / "releases" / rev, True)
 
 
+# The models the service may use. Kept in each release, so going back brings back its own.
+MODELS = "ai-gateway/models.auto.tfvars"
+
+
+def models(rev, repo=None):
+    """The reviewed choices in that commit, as the worker reads them."""
+    text = run("git", "-C", repo or REPO, "show", f"{rev}:{MODELS}").decode()
+    return json.dumps(provision.chosen(text)).encode()
+
+
 def stage(repo, root, *, publish=True):
     def git(*args):
         return run("git", "-C", repo, *args)
@@ -56,7 +66,7 @@ def stage(repo, root, *, publish=True):
     rev = git("rev-parse", "HEAD").decode().strip()
     dest = root / "releases" / rev
     if git(
-        "status", "--porcelain", "--", "local/gateway", "services/ai-gateway/service"
+        "status", "--porcelain", "--", "local/gateway", "services/ai-gateway/service", MODELS
     ):
         raise ValueError("Commit and review the gateway first")
     if dest.exists():
@@ -80,6 +90,7 @@ def stage(repo, root, *, publish=True):
                 r"[a-z_0-9]+\.py|apple_app_attest_root\.pem|requirements\.txt", path
             ):
                 save(where / path, git("show", f"{rev}:{base}/{path}"))
+    save(dest / "models.json", models(rev, repo))
     run("uv", "venv", "--offline", "--python", "3.12", dest / "venv")
     run(
         "uv",
@@ -205,6 +216,9 @@ def activate(which):
     if config.exists() or config.is_symlink():
         # A typo or an incompatible release must not take down a working host.
         run(*command(target, "check-tester"), env=clean())
+    if (target / "models.json").exists():
+        # The same for the models, in every release that has them.
+        run(*command(target, "check-settings"), env=clean())
     # Stop ingress while changing releases. Reconnecting is always explicit.
     stop("connector")
     stop("serve")

@@ -36,10 +36,11 @@ variable "anthropic" {
 }
 
 variable "models" {
-  description = "Which model answers: a Claude model, openai/<model>, google/<model> or foundry/<deployment>. by_feature gives one name in apps' models another model than the default. Set in models.auto.tfvars, which is committed."
+  description = "Which model answers: a Claude model, openai/<model>, google/<model> or foundry/<deployment>. by_feature gives one name in apps' models another model than the default. choices are the models a person may pick in an app's settings. Set in models.auto.tfvars, which is committed."
   type = object({
     default    = string
     by_feature = optional(map(string), {})
+    choices    = optional(list(string), [])
   })
 
   # The service refuses all apps when a name here is not one an app asks for.
@@ -48,8 +49,12 @@ variable "models" {
     error_message = "Every name in by_feature must be in the models of one of the apps."
   }
   validation {
-    condition     = alltrue([for model in concat([var.models.default], values(var.models.by_feature)) : can(regex("^((openai|google|foundry)/)?[a-z0-9][a-z0-9.-]*$", model))])
+    condition     = alltrue([for model in concat([var.models.default], values(var.models.by_feature), var.models.choices) : can(regex("^((openai|google|foundry)/)?[a-z0-9][a-z0-9.-]*$", model))])
     error_message = "A model is a Claude model's name, openai/<model>, google/<model> or foundry/<deployment>."
+  }
+  validation {
+    condition     = length(distinct(var.models.choices)) == length(var.models.choices) && length(var.models.choices) <= 12
+    error_message = "choices takes up to 12 models, each once."
   }
 }
 

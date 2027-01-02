@@ -19,12 +19,15 @@ locals {
 
   audience = "api://${local.foundation.audience_client_id}"
 
+  # Every model that can be asked: the gateway's own choices and what a person may pick.
+  all_models = concat([var.models.default], values(var.models.by_feature), var.models.choices)
+
   # Foundry is connected only while a chosen model is in it.
-  uses_foundry = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "foundry/")])
+  uses_foundry = anytrue([for model in local.all_models : startswith(model, "foundry/")])
   foundry      = one(data.terraform_remote_state.foundry[*].outputs)
 
   # The speech identity and the Google models share the same Azure sign-in link.
-  uses_google = anytrue([for model in concat([var.models.default], values(var.models.by_feature)) : startswith(model, "google/")])
+  uses_google = anytrue([for model in local.all_models : startswith(model, "google/")])
   google      = one(data.terraform_remote_state.gcp[*].outputs.gemini)
 
   # Exactly what the service reads. Lab IDs are not secrets, but they stay out of this public repo.
@@ -63,6 +66,9 @@ locals {
 
     # The owner's way in from a computer. Without this setting it does not exist.
     GATEWAY_TESTER = jsonencode(merge(local.foundation.tester, { app = var.tester.app, day_usd = var.tester.day_usd }))
+    }, length(var.models.choices) == 0 ? {} : {
+
+    GATEWAY_CHOICES = jsonencode(var.models.choices)
     }, length(var.models.by_feature) == 0 ? {} : {
 
     GATEWAY_MODELS = jsonencode(var.models.by_feature)
@@ -125,7 +131,7 @@ data "terraform_remote_state" "foundry" {
     }
     postcondition {
       condition = length(setsubtract(
-        [for model in concat([var.models.default], values(var.models.by_feature)) : trimprefix(model, "foundry/") if startswith(model, "foundry/")],
+        [for model in local.all_models : trimprefix(model, "foundry/") if startswith(model, "foundry/")],
         try(self.outputs.gateway.models, []),
       )) == 0
       error_message = "models names a Foundry model that is not deployed. Add it in foundry/ and deploy that first."
